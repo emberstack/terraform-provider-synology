@@ -1,0 +1,27 @@
+{
+  "api": "SYNO.Docker.Network",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "containers",
+    "method",
+    "networkName",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "add_failed": [],
+      "add_succeed": [
+        "string"
+      ],
+      "remove_failed": [],
+      "remove_succeed": [
+        "string"
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

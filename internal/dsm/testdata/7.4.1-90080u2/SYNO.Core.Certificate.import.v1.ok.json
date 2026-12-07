@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.Certificate",
+  "http_status": 200,
+  "method": "import",
+  "request_keys": [
+    "_sid",
+    "api",
+    "cert",
+    "desc",
+    "id",
+    "inter_cert",
+    "key",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "id": "string",
+      "restart_httpd": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

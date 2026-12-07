@@ -1,0 +1,34 @@
+{
+  "api": "SYNO.Docker.Network",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "network": [
+        {
+          "containers": [
+            "string"
+          ],
+          "driver": "string",
+          "enable_ipv6": "bool",
+          "gateway": "string",
+          "id": "string",
+          "iprange": "string",
+          "ipv6_gateway": "string",
+          "ipv6_iprange": "string",
+          "ipv6_subnet": "string",
+          "name": "string",
+          "subnet": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

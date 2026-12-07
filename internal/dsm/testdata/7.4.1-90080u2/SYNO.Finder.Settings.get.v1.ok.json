@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Finder.Settings",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "db_reading_method": "string",
+      "display_vmtouch_option": "bool",
+      "enable_cppjieba_dict": "bool",
+      "enable_keyword_filter": "bool",
+      "enable_mlock": "bool",
+      "enable_preload_indices": "bool",
+      "enable_vmtouch": "bool",
+      "max_alive_db_count": "number",
+      "max_search_hit_count": "number",
+      "reader_alive_timeout": "number",
+      "synotifyd_event_mask": "number",
+      "vmtouch_reserve_mem": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

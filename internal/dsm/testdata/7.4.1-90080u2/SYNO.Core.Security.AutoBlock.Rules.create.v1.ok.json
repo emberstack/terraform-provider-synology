@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.Security.AutoBlock.Rules",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "block_days",
+    "ip",
+    "method",
+    "overwrite",
+    "type",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

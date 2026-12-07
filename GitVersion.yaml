@@ -1,0 +1,64 @@
+# GitVersion — trunk-based. `main` is the only long-lived branch, and the
+# pipeline tags and releases every push to it that changes what a consumer
+# downloads (see the `src` filter in .github/workflows/pipeline.yaml).
+#
+#   anything not below                                   -> patch
+#   `feat:` subject                                       -> minor
+#   `<type>!:` subject or `BREAKING CHANGE:` line         -> minor (while below 1.0)
+#   `+semver: major` on a line of its own, or a raised `next-version` -> major
+#
+# Taken from emberstack/terraform, with one deliberate difference: there a
+# breaking change bumps nothing, here it bumps the minor. Consumers of a
+# provider pin a minor series (`~> 0.1.0`, as the README advises), so a break
+# released as a patch would reach them on their next `init -upgrade` without
+# their asking. When 1.0 is cut, move the breaking markers to the major
+# pattern, together with cliff.toml and the README's Versions section.
+#
+# Full behaviour: DEVELOPMENT.md#versions
+
+workflow: GitHubFlow/v1
+
+# Floor for the release. Ignored once tags go past it, so it doubles as the
+# deliberate way to cut a major: set it to the new number in the same pull
+# request as the change, and the next release takes it. Once that tag exists
+# the line is below it and goes inert on its own.
+#
+# It is a switch, not a plan. While it is set and not yet reached, *every*
+# release takes it, whatever the subjects say.
+next-version: 0.1.0
+
+# A major is never inferred, only asked for. `+semver: breaking` is accepted as
+# an alias because GitVersion's own docs use both spellings.
+major-version-bump-message: '(?m)^\+semver:\s?(?:breaking|major)'
+
+# `feat:` and, while below 1.0, the two breaking markers earn a minor.
+#
+# - `feat(?:\([^)]*\))?!?:` — `!?` is load-bearing: without it `feat!:`
+#   matches nothing, since the colon has to follow `feat` or its scope.
+# - `\w+(?:\([^)]*\))?!:` — any type with `!`, such as `fix!:` or
+#   `refactor(client)!:`.
+# - `BREAKING[ -]CHANGE:` — the Conventional Commits footer, on any line.
+#
+# `(?m)` anchors each alternative at the start of any line of the message, and
+# GitVersion ignores case. cliff.toml must recognise the same markers the same
+# way, or the version and the notes describe different releases.
+#
+# There is deliberately no patch-version-bump-message: anything matching
+# neither pattern falls through to the branch increment below.
+minor-version-bump-message: '(?m)^(?:feat(?:\([^)]*\))?!?:|\w+(?:\([^)]*\))?!:|BREAKING[ -]CHANGE:|\+semver:\s?(?:feature|minor))'
+
+# `(?!)` never matches, disabling no-bump. The stock pattern (`+semver:
+# none|skip`) is evaluated before the others and short-circuits, so it would let
+# any commit cancel the bump its change earns; on a repository where every
+# release is published, a release that refuses to be numbered is not wanted.
+no-bump-message: '(?!)'
+
+branches:
+  main:
+    # ContinuousDeployment yields a clean X.Y.Z; ContinuousDelivery would append
+    # a prerelease counter per commit.
+    mode: ContinuousDeployment
+    # The floor for anything the bump messages do not match: fixes, docs,
+    # chores, dependency bumps. One bump per tag interval, not per commit: when
+    # a release covers several merges, the strongest bump among them wins.
+    increment: Patch

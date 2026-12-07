@@ -1,0 +1,163 @@
+{
+  "api": "SYNO.Core.Package.Server",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "blforcereload",
+    "blloadothers",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "banners": [
+        {
+          "background": "string",
+          "beta": "bool",
+          "css": {
+            "desc": "string",
+            "icon": "string",
+            "string": "string",
+            "title": "string",
+            "triangle": "string"
+          },
+          "descr": "string",
+          "icon": "string",
+          "keyword": "string",
+          "link": "string",
+          "sort": "number",
+          "title": "string",
+          "type": "string"
+        }
+      ],
+      "beta_packages": [
+        {
+          "beta": "bool",
+          "breakpkgs": {
+            "*": {
+              "\u003c": "string"
+            }
+          },
+          "category": [
+            "string"
+          ],
+          "changelog": "string",
+          "cluster_mode": "string",
+          "conflictpkgs": "mixed",
+          "deppkgs": "null",
+          "depsers": "string",
+          "desc": "string",
+          "dname": "string",
+          "download_count": "number",
+          "id": "string",
+          "ignore_rolling": "bool",
+          "install_on_cold_storage": "bool",
+          "is_security_version": "bool",
+          "link": "string",
+          "maintainer": "string",
+          "md5": "string",
+          "package": "string",
+          "price": "null",
+          "qinst": "bool",
+          "qstart": "bool",
+          "qupgrade": "bool",
+          "recent_download_count": "number",
+          "replaceforcepkgs": "null",
+          "replacepkgs": "null",
+          "sha256": "string",
+          "silent_install": "bool",
+          "silent_uninstall": "bool",
+          "silent_upgrade": "bool",
+          "size": "number",
+          "snapshot": [],
+          "source": "string",
+          "start": "bool",
+          "thumbnail": [
+            "string"
+          ],
+          "thumbnail_retina": [
+            "string"
+          ],
+          "type": "number",
+          "version": "string"
+        }
+      ],
+      "categories": [
+        {
+          "descr": "string",
+          "dname": "string",
+          "id": "string",
+          "isCompilation": "bool"
+        }
+      ],
+      "packages": [
+        {
+          "auto_upgrade_from": "string",
+          "beta": "bool",
+          "breakpkgs": "mixed|null",
+          "category": [
+            "string"
+          ],
+          "changelog": "string",
+          "cluster_mode": "string",
+          "conflictpkgs": "mixed|null",
+          "ctl_stop": "string",
+          "ctl_uninstall": "string",
+          "deppkgs": "mixed",
+          "depsers": "string",
+          "desc": "string",
+          "distributor": "string",
+          "distributor_url": "string",
+          "dname": "string",
+          "download_count": "null|number",
+          "id": "string",
+          "ignore_rolling": "bool",
+          "install_on_cold_storage": "bool",
+          "install_type": "string",
+          "is_security_version": "bool",
+          "link": "string",
+          "maintainer": "string",
+          "maintainer_url": "string",
+          "md5": "string",
+          "offline_install": "bool",
+          "package": "string",
+          "price": "null",
+          "provides": "string",
+          "qinst": "bool",
+          "qstart": "bool",
+          "qupgrade": "bool",
+          "recent_download_count": "null|number",
+          "replace_message": "string",
+          "replaceforcepkgs": "mixed|null",
+          "replacepkgs": "mixed|null",
+          "sha256": "string",
+          "silent_install": "bool",
+          "silent_uninstall": "bool",
+          "silent_upgrade": "bool",
+          "size": "number",
+          "snapshot": [
+            "string"
+          ],
+          "source": "string",
+          "start": "bool",
+          "startable": "string",
+          "support_conf_folder": "bool",
+          "support_url": "string",
+          "thirdparty": "bool",
+          "thumbnail": [
+            "string"
+          ],
+          "thumbnail_retina": [
+            "string"
+          ],
+          "type": "number",
+          "version": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

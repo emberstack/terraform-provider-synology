@@ -1,0 +1,27 @@
+{
+  "api": "SYNO.API.Auth",
+  "http_status": 200,
+  "method": "login",
+  "request_keys": [
+    "account",
+    "api",
+    "enable_syno_token",
+    "format",
+    "method",
+    "passwd",
+    "session",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "account": "string",
+      "device_id": "string",
+      "ik_message": "string",
+      "is_portal_port": "bool",
+      "sid": "string",
+      "synotoken": "string"
+    },
+    "success": "bool"
+  },
+  "version": 7
+}

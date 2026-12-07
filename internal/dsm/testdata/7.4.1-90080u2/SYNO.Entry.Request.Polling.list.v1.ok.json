@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Entry.Request.Polling",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "extra_group_tasks",
+    "method",
+    "task_id_prefix",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "admin": [
+        "string"
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

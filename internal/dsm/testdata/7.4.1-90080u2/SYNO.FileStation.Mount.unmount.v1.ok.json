@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.FileStation.Mount",
+  "http_status": 200,
+  "method": "unmount",
+  "request_keys": [
+    "_sid",
+    "api",
+    "is_mount_point",
+    "method",
+    "mount_point",
+    "mount_type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "UseDefPath": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

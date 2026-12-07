@@ -1,0 +1,33 @@
+{
+  "api": "SYNO.Core.User",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "offset": "number",
+      "total": "number",
+      "users": [
+        {
+          "2fa_status": "bool",
+          "description": "string",
+          "email": "string",
+          "expired": "string",
+          "name": "string",
+          "passwd_never_expire": "bool",
+          "uid": "number"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

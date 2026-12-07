@@ -1,0 +1,54 @@
+{
+  "api": "SYNO.Core.Share",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "shareType",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "shares": [
+        {
+          "compression_ratio_tips": "bool",
+          "desc": "string",
+          "enable_recycle_bin": "bool",
+          "enable_share_compress": "bool",
+          "enable_share_cow": "bool",
+          "enc_auto_mount": "bool",
+          "encryption": "number",
+          "hidden": "bool",
+          "hide_unreadable": "bool",
+          "is_aclmode": "bool",
+          "is_applying_settings": "bool",
+          "is_cold_storage_share": "bool",
+          "is_missing_share": "bool",
+          "is_offline_share": "bool",
+          "is_share_moving": "bool",
+          "is_usb_share": "bool",
+          "name": "string",
+          "quota_value": "number",
+          "recycle_bin_admin_only": "bool",
+          "share_quota_logical_size": "number",
+          "share_quota_status": "string",
+          "share_quota_used": "number",
+          "support_compression_ratio": "bool",
+          "task_id": "string",
+          "uuid": "string",
+          "vol_path": "string",
+          "worm_def_lock_duration": "number",
+          "worm_def_lock_mode": "string",
+          "worm_lock_wait_time": "number",
+          "worm_subvol_mode": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

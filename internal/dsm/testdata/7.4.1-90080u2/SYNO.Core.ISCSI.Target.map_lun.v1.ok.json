@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Core.ISCSI.Target",
+  "http_status": 200,
+  "method": "map_lun",
+  "request_keys": [
+    "_sid",
+    "api",
+    "lun_uuids",
+    "method",
+    "target_id",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

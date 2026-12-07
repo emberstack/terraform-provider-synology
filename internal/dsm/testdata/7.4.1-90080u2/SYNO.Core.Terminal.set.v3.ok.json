@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Terminal",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_ssh",
+    "enable_telnet",
+    "method",
+    "ssh_cipher",
+    "ssh_kex",
+    "ssh_mac",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 3
+}

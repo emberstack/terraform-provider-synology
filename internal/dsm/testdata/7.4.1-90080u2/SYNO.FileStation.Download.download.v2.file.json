@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.FileStation.Download",
+  "http_status": 200,
+  "method": "download",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "mode",
+    "path",
+    "version"
+  ],
+  "response": {
+    "file_bytes": "number"
+  },
+  "response_headers": {
+    "content_disposition": true,
+    "content_type": "application/octet-stream"
+  },
+  "version": 2
+}

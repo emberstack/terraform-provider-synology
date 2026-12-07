@@ -1,0 +1,39 @@
+{
+  "api": "SYNO.Docker.Image",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "show_dsm",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "images": [
+        {
+          "created": "number",
+          "description": "string",
+          "digest": "string",
+          "id": "string",
+          "remote_digest": "string",
+          "repository": "string",
+          "size": "number",
+          "tags": [
+            "string"
+          ],
+          "upgradable": "bool",
+          "virtual_size": "number"
+        }
+      ],
+      "limit": "number",
+      "offset": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.FileStation.List",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "folder_path",
+    "limit",
+    "method",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "files": [
+        {
+          "isdir": "bool",
+          "name": "string",
+          "path": "string"
+        }
+      ],
+      "offset": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

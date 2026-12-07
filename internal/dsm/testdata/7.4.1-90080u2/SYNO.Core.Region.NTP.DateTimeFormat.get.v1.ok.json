@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.Region.NTP.DateTimeFormat",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "date_format": "string",
+      "time_format": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

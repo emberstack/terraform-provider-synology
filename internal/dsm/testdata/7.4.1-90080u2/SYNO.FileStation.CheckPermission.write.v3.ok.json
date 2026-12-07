@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.FileStation.CheckPermission",
+  "http_status": 200,
+  "method": "write",
+  "request_keys": [
+    "_sid",
+    "api",
+    "filename",
+    "method",
+    "overwrite",
+    "path",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "blSkip": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

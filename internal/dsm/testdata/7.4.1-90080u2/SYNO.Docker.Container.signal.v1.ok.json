@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.Docker.Container",
+  "http_status": 200,
+  "method": "signal",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "signal",
+    "version"
+  ],
+  "response": {
+    "data": {},
+    "success": "bool"
+  },
+  "version": 1
+}

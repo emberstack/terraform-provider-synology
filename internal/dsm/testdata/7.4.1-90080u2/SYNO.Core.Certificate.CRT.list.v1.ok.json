@@ -1,0 +1,72 @@
+{
+  "api": "SYNO.Core.Certificate.CRT",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "certificates": [
+        {
+          "desc": "string",
+          "id": "string",
+          "is_broken": "bool",
+          "is_default": "bool",
+          "issuer": {
+            "city": "string",
+            "common_name": "string",
+            "country": "string",
+            "organization": "string"
+          },
+          "key_types": "string",
+          "renewable": "bool",
+          "self_signed_cacrt_info": {
+            "issuer": {
+              "city": "string",
+              "common_name": "string",
+              "country": "string",
+              "organization": "string"
+            },
+            "subject": {
+              "city": "string",
+              "common_name": "string",
+              "country": "string",
+              "organization": "string"
+            }
+          },
+          "services": [
+            {
+              "display_name": "string",
+              "display_name_i18n": "string",
+              "isPkg": "bool",
+              "multiple_cert": "bool",
+              "owner": "string",
+              "service": "string",
+              "subscriber": "string",
+              "user_setable": "bool"
+            }
+          ],
+          "signature_algorithm": "string",
+          "subject": {
+            "city": "string",
+            "common_name": "string",
+            "country": "string",
+            "organization": "string",
+            "sub_alt_name": [
+              "string"
+            ]
+          },
+          "user_deletable": "bool",
+          "valid_from": "string",
+          "valid_till": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,33 @@
+{
+  "api": "SYNO.Docker.Registry",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "offset": "number",
+      "registries": [
+        {
+          "enable_registry_mirror": "bool",
+          "enable_trust_SSC": "bool",
+          "mirror_urls": [],
+          "name": "string",
+          "syno": "bool",
+          "url": "string",
+          "username": "string"
+        }
+      ],
+      "total": "number",
+      "using": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

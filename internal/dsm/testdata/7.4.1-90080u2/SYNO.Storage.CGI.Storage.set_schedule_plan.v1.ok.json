@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Storage.CGI.Storage",
+  "http_status": 200,
+  "method": "set_schedule_plan",
+  "request_keys": [
+    "_sid",
+    "api",
+    "interval",
+    "method",
+    "runTimeOption",
+    "scheEnabled",
+    "schedule_plan",
+    "set_new_schedule",
+    "start_time",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

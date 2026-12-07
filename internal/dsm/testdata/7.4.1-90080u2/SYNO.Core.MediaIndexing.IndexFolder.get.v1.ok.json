@@ -1,0 +1,28 @@
+{
+  "api": "SYNO.Core.MediaIndexing.IndexFolder",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "folders": [
+        {
+          "default": "bool",
+          "exist": "bool",
+          "name": "string",
+          "path": "string",
+          "types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

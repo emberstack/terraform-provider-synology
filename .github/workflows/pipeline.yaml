@@ -1,0 +1,481 @@
+name: Pipeline
+
+# Trunk-based: `main` is the only long-lived branch, and every push to it that
+# changes what a consumer downloads is released, signed, to the Terraform
+# Registry. Versions come from GitVersion.yaml, notes from cliff.toml, the
+# release build from .goreleaser.yml. Layout from emberstack/terraform:
+# discovery -> build -> gate -> release. DEVELOPMENT.md#releases explains it.
+#
+# Every action is pinned to a commit, with its version in a comment for
+# Renovate: the release job holds the signing key, so nothing that runs before
+# or beside it may change under a moved tag.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # Break glass: re-runs the pipeline against the current head of the selected
+  # branch. Takes no inputs: the version is always derived, and the tag check
+  # makes a dispatch on an already-released commit a no-op.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The newest Terraform, so the action tests (1.14 or later) and the identity
+  # imports (1.12 or later) run. Renovate keeps the three versions current.
+  TERRAFORM_VERSION: "1.17.3"
+  GOLANGCI_LINT_VERSION: "v2.15.0"
+  GORELEASER_VERSION: "v2.20.3"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  discovery:
+    name: discovery
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # paths-filter reads a pull request's changed files from the API, which
+      # `contents: read` alone does not allow.
+      pull-requests: read
+    outputs:
+      version: ${{ steps.computed.outputs.version }}
+      tag: ${{ steps.computed.outputs.tag }}
+      release: ${{ steps.computed.outputs.release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # GitVersion needs the full history and every tag.
+          fetch-depth: 0
+
+      - name: Setup GitVersion
+        uses: gittools/actions/gitversion/setup@7417b1089e2c7de93510f1901d656ddf60bb024f # v4.7.0
+        with:
+          versionSpec: 6.x
+          preferLatestVersion: true
+
+      - name: Determine version
+        id: gitversion
+        uses: gittools/actions/gitversion/execute@7417b1089e2c7de93510f1901d656ddf60bb024f # v4.7.0
+        with:
+          configFilePath: GitVersion.yaml
+
+      # Change detection covers the range the release covers: everything since
+      # the last tag, not just the latest push. Diffing one push would let a
+      # change whose build failed be released by a later README-only push.
+      - name: Resolve release baseline
+        id: baseline
+        run: |
+          set -euo pipefail
+          bootstrap=false
+          if tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null); then
+            sha=$(git rev-list -n1 "$tag")
+            echo "Baseline: ${tag} (${sha})"
+          else
+            # Nothing released yet, so everything is unreleased, and no diff
+            # can say so: a diff from the root commit cannot see what the root
+            # itself added. Keep a baseline paths-filter can resolve and force
+            # the filter below instead. Dormant once v0.1.0 exists.
+            sha=$(git rev-list --max-parents=0 HEAD | tail -1)
+            bootstrap=true
+            echo "Baseline: no v* tag yet; bootstrap run, everything is unreleased"
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "bootstrap=${bootstrap}" >> "$GITHUB_OUTPUT"
+
+      # What a consumer downloads: the binary (Go code and its modules), the
+      # documentation the registry shows for each version, the manifest and the
+      # release build. Examples and templates reach consumers only through
+      # docs/, which the build's docs check keeps in step with them. `base` is
+      # ignored on pull_request, where the action diffs against the base branch.
+      - name: Detect changes
+        id: changes
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          base: ${{ steps.baseline.outputs.sha }}
+          filters: |
+            src:
+              - '**/*.go'
+              - 'go.mod'
+              - 'go.sum'
+              - 'docs/**'
+              - 'terraform-registry-manifest.json'
+              - '.goreleaser.yml'
+
+      - name: Evaluate release
+        id: computed
+        env:
+          DERIVED: ${{ steps.gitversion.outputs.GitVersion_MajorMinorPatch }}
+          # The filter emits the *string* `false`, which is truthy in an
+          # expression, so the bootstrap override has to be spelled out.
+          SRC: ${{ steps.baseline.outputs.bootstrap == 'true' && 'true' || steps.changes.outputs.src }}
+        run: |
+          set -euo pipefail
+
+          version="$DERIVED"
+          tag="v${version}"
+
+          # The registry requires `v` and a semantic version. GitVersion emits
+          # bare versions, so assert the tag here, where it is built. This also
+          # catches an empty $DERIVED, which `set -u` does not.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Refusing to release malformed tag '${tag}'."
+            exit 1
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+          release=true
+          note=""
+          if [ "${GITHUB_REF}" != "refs/heads/main" ] || [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            release=false
+            note="not a push to \`main\`, so this run validates only"
+          elif [ "${SRC}" != "true" ]; then
+            # Nothing a consumer downloads moved. The commits are not lost: the
+            # next release's notes cover every commit since the last tag.
+            release=false
+            note="nothing a consumer downloads changed, so these commits ride out with the next release"
+          else
+            # Check the remote rather than this checkout: another run may have
+            # tagged since the clone.
+            existing=$(git ls-remote --tags origin "refs/tags/${tag}" | awk '{print $1}')
+            if [ -n "$existing" ]; then
+              release=false
+              if [ "$existing" = "$GITHUB_SHA" ]; then
+                note="\`${tag}\` is already tagged at this commit"
+              else
+                note="\`${tag}\` already exists on a different commit, and a published tag is never moved"
+                echo "::warning::${tag} already exists at ${existing}, not ${GITHUB_SHA}; refusing to move it."
+              fi
+            fi
+          fi
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+
+          if [ "$release" = "true" ]; then
+            verdict="Yes: \`${tag}\` will be signed and published"
+          else
+            verdict="No: ${note}"
+          fi
+
+          {
+            echo "## Discovery"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| **Version** | \`${tag}\` |"
+            echo "| **Release** | ${verdict} |"
+            echo "| **Consumer-facing files changed** | $([ "${SRC}" = "true" ] && echo Yes || echo No) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs on every change. Steps after the first are gated on `!cancelled()`, so
+  # a failing step still lets the others report: one push shows every problem.
+  build:
+    name: build
+    needs: discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The tests and the docs generator drive the real Terraform CLI.
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Check go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: go build ./...
+
+      - name: Vet
+        if: ${{ !cancelled() }}
+        run: go vet ./...
+
+      # Releases ship 386 and arm binaries, and nothing else in CI runs as
+      # 32-bit. Vet type-checks every package, tests included, for linux/386,
+      # which catches a constant that overflows a 32-bit int.
+      - name: Vet as 32-bit
+        if: ${{ !cancelled() }}
+        run: GOOS=linux GOARCH=386 go vet ./...
+
+      - name: Lint
+        if: ${{ !cancelled() }}
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+      # Offline tests against the fake DSM. REVIEW_PROVIDER_DIR lets the tests
+      # that drive the real Terraform CLI run on a fresh build instead of
+      # skipping. TF_ACC stays unset: no acceptance test runs here.
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/provider"
+          go build -o "$dir/terraform-provider-synology" .
+          REVIEW_PROVIDER_DIR="$dir" go test ./... -count=1 -timeout 30m
+
+      # `git status` rather than `git diff`: a page the schema now produces but
+      # the commit lacks is untracked, and `git diff` would not see it.
+      - name: Check docs
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          go tool tfplugindocs generate --provider-name synology --rendered-provider-name "Synology DSM"
+          changes=$(git status --porcelain -- docs)
+          if [ -n "$changes" ]; then
+            echo "::error::docs/ is out of date. Run \`task docs\` and commit the result."
+            echo "$changes"
+            git --no-pager diff -- docs | head -200
+            exit 1
+          fi
+          go tool tfplugindocs validate --provider-name synology
+
+      - name: Check example formatting
+        if: ${{ !cancelled() }}
+        run: terraform fmt -check -recursive -diff examples
+
+      # The whole release build for every platform, unsigned and unpublished:
+      # a target that does not compile fails here, on the pull request, rather
+      # than in the release job.
+      - name: Snapshot release build
+        if: ${{ !cancelled() }}
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --snapshot --clean --skip=sign
+
+  # The single required check for branch protection. It always runs, so it
+  # always reports, and it is the one definition of "everything passed" that
+  # `release` depends on.
+  gate:
+    name: gate
+    needs: [discovery, build]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check results
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
+            echo "::error::One or more pipeline jobs failed"
+            exit 1
+          fi
+          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "::error::One or more pipeline jobs were cancelled"
+            exit 1
+          fi
+          echo "All pipeline jobs passed."
+
+  # Builds, signs and uploads a draft, verifies it, then publishes it.
+  # Publishing creates the tag at the built commit and lets the registry's
+  # webhook take the version in, so the registry never sees a half-uploaded
+  # release, and a failure before the last step leaves no tag and no version
+  # used up. A published release is never changed: consumers' lock files hold
+  # its checksums.
+  release:
+    name: release
+    needs: [discovery, gate]
+    if: needs.discovery.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The signing secrets live in this environment, which only `main` may use,
+    # so no pull request run can read them.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.discovery.outputs.tag }}
+      VERSION: ${{ needs.discovery.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git-cliff needs every tag to find the last release.
+          fetch-depth: 0
+
+      - name: Check for a concurrent tag
+        id: guard
+        run: |
+          set -euo pipefail
+          # discovery checked too, but the build ran in between.
+          existing=$(git ls-remote --tags origin "refs/tags/${TAG}" | awk '{print $1}')
+          if [ -n "$existing" ]; then
+            echo "::warning::${TAG} appeared during the build; not releasing."
+            {
+              echo "## Release"
+              echo
+              echo "Skipped. \`${TAG}\` was tagged by another run while this build was in progress."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the signing secrets
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.ES_TERRAFORM_IO_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.ES_TERRAFORM_IO_GPG_PASSPHRASE }}
+        run: |
+          missing=()
+          [ -n "$GPG_PRIVATE_KEY" ] || missing+=(ES_TERRAFORM_IO_GPG_PRIVATE_KEY)
+          [ -n "$GPG_PASSPHRASE" ] || missing+=(ES_TERRAFORM_IO_GPG_PASSPHRASE)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::The 'release' environment has no ${missing[*]}. Nothing was built or published. See DEVELOPMENT.md#signing-key-and-secrets."
+            exit 1
+          fi
+
+      # No build cache in the job that signs: it builds from a clean module
+      # download rather than from anything an earlier run left.
+      - name: Setup Go
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # `--unreleased` is everything since the last tag, the range the version
+      # covers; `--tag` supplies the version the template prints.
+      - name: Generate release notes
+        if: steps.guard.outputs.skip != 'true'
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          config: cliff.toml
+          args: --unreleased --tag ${{ needs.discovery.outputs.tag }} --strip header
+        env:
+          OUTPUT: release-notes.md
+          GITHUB_REPO: ${{ github.repository }}
+          # Read-only. Adds pull request numbers, titles and authors, and lifts
+          # the API rate limit git-cliff pages through.
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # GoReleaser refuses a dirty tree, and the notes file is one.
+      - name: Move the notes out of the checkout
+        if: steps.guard.outputs.skip != 'true'
+        run: mv release-notes.md "$RUNNER_TEMP/release-notes.md"
+
+      - name: Import the signing key
+        id: gpg
+        if: steps.guard.outputs.skip != 'true'
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
+        with:
+          gpg_private_key: ${{ secrets.ES_TERRAFORM_IO_GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.ES_TERRAFORM_IO_GPG_PASSPHRASE }}
+
+      # GoReleaser takes the version from a tag on HEAD. This one stays local:
+      # the tag on GitHub is created by publishing the draft, at the same commit.
+      - name: Tag locally
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          git tag "$TAG" "$GITHUB_SHA"
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::The checkout is not clean; GoReleaser would refuse it."
+            git status --porcelain
+            exit 1
+          fi
+
+      - name: Build, sign and upload a draft release
+        if: steps.guard.outputs.skip != 'true'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}
+          GORELEASER_CURRENT_TAG: ${{ needs.discovery.outputs.tag }}
+
+      - name: Verify the draft
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name=terraform-provider-synology
+          sums="${name}_${VERSION}_SHA256SUMS"
+          manifest="${name}_${VERSION}_manifest.json"
+          cd dist
+
+          # The signature is what `terraform init` checks against the key the
+          # registry holds.
+          gpg --verify "${sums}.sig" "$sums"
+
+          # Every archive is listed, and matches. nullglob makes a build with no
+          # archives an empty list, so the check below reports it.
+          shopt -s nullglob
+          archives=("${name}_${VERSION}"_*.zip)
+          zips=${#archives[@]}
+          listed=$(grep -c '\.zip$' "$sums" || true)
+          if [ "$zips" -eq 0 ] || [ "$zips" -ne "$listed" ]; then
+            echo "::error::${zips} archives built, ${listed} in ${sums}."
+            exit 1
+          fi
+          grep '\.zip$' "$sums" | sha256sum --check --strict
+
+          # The manifest is listed under its release name, with the repository
+          # file's checksum.
+          want=$(sha256sum ../terraform-registry-manifest.json | cut -d' ' -f1)
+          grep -qx "${want}  ${manifest}" "$sums" || { echo "::error::${manifest} is missing from ${sums} or does not match."; exit 1; }
+
+          # The draft holds exactly the archives, the checksums, the signature
+          # and the manifest.
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [ "$draft" != "true" ]; then
+            echo "::error::${TAG} is not a draft (isDraft=${draft}); refusing to touch it."
+            exit 1
+          fi
+          expected=$(printf '%s\n' "${archives[@]}" "$sums" "${sums}.sig" "$manifest" | sort)
+          actual=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::The draft's assets differ from the build."
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+          echo "Verified: signature, ${zips} archives, checksums, manifest, and the draft's ${zips}+3 assets."
+
+      - name: Publish the release
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" \
+            --draft=false \
+            --latest \
+            --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
+          # Publishing created the tag; it must point at the commit just built.
+          tagged=$(git ls-remote --tags origin "refs/tags/${TAG}" | awk '{print $1}')
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::${TAG} points at '${tagged}', not ${GITHUB_SHA}."
+            exit 1
+          fi
+
+          {
+            echo "## Release"
+            echo
+            echo "Published **[\`${TAG}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG})** from \`${GITHUB_SHA:0:7}\`, signed by \`${{ steps.gpg.outputs.fingerprint }}\`."
+          } >> "$GITHUB_STEP_SUMMARY"

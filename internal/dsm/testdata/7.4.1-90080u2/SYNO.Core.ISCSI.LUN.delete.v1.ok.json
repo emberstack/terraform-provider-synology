@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.Core.ISCSI.LUN",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "is_soft_feas_ignored",
+    "method",
+    "uuid",
+    "uuids",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

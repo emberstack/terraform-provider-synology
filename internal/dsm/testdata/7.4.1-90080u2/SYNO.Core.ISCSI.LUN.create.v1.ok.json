@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.ISCSI.LUN",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "description",
+    "dev_attribs",
+    "location",
+    "method",
+    "name",
+    "size",
+    "type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "lun_id": "number",
+      "uuid": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

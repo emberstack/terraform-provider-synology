@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Core.Hardware.PowerRecovery",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "rc_power_config",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

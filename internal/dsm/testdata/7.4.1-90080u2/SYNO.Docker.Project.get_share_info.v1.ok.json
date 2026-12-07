@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Docker.Project",
+  "http_status": 200,
+  "method": "get_share_info",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "path",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "compose_path": "string",
+      "content": "string",
+      "is_docker_compose_yml_exist": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

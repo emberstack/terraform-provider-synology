@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.ActionPriv",
+  "error_code": 3,
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "type",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

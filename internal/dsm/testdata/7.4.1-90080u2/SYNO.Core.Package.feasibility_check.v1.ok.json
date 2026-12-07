@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Core.Package",
+  "http_status": 200,
+  "method": "feasibility_check",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "packages",
+    "type",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

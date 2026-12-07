@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.ISCSI.Target",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "auth_type",
+    "iqn",
+    "method",
+    "mutual_password",
+    "mutual_user",
+    "password",
+    "target_id",
+    "user",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

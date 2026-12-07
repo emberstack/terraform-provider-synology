@@ -1,0 +1,53 @@
+{
+  "api": "SYNO.Core.ISCSI.Target",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "targets": [
+        {
+          "auth_type": "number",
+          "connected_sessions": [],
+          "has_data_checksum": "bool",
+          "has_header_checksum": "bool",
+          "iqn": "string",
+          "is_default_target": "bool",
+          "is_enabled": "bool",
+          "mapped_luns": [
+            {
+              "lun_uuid": "string",
+              "mapping_index": "number"
+            }
+          ],
+          "mapping_index": "number",
+          "max_recv_seg_bytes": "number",
+          "max_send_seg_bytes": "number",
+          "max_sessions": "number",
+          "mutual_password": "string",
+          "mutual_user": "string",
+          "name": "string",
+          "network_portals": [
+            {
+              "interface_name": "string",
+              "ip": "string",
+              "port": "number"
+            }
+          ],
+          "password": "string",
+          "status": "string",
+          "target_id": "number",
+          "user": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

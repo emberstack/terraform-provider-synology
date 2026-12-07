@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.FileServ.FTP.Security",
+  "error_code": 1905,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "anonymous_chroot",
+    "anonymous_chroot_share",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

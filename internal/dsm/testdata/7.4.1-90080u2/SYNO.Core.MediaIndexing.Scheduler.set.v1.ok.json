@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.MediaIndexing.Scheduler",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "duration",
+    "method",
+    "mode",
+    "start",
+    "version",
+    "week"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

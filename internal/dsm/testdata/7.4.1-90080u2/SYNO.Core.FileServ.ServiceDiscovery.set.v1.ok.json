@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Core.FileServ.ServiceDiscovery",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_smb_time_machine",
+    "method",
+    "time_machine_shares",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.Region.NTP",
+  "http_status": 200,
+  "method": "listzone",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "zonedata": [
+        {
+          "display": "string",
+          "offset": "number",
+          "value": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

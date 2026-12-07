@@ -1,0 +1,36 @@
+{
+  "api": "SYNO.FileStation.CopyMove",
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "taskid",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "dest_folder_path": "string",
+      "errors": [
+        {
+          "code": "number",
+          "path": "string"
+        }
+      ],
+      "finished": "bool",
+      "path": "string",
+      "processed_num": "number",
+      "processing_path": "string",
+      "progress": "number",
+      "skipstatus": {
+        "status": "string"
+      },
+      "status": "string",
+      "total": "number",
+      "transfer_rate": "string"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.FileServ.Rsync.Account",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "account_list": [
+        {
+          "description": "string",
+          "name": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

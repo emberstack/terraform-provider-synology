@@ -1,0 +1,34 @@
+{
+  "api": "SYNO.Core.FileServ.NFS.SharePrivilege",
+  "http_status": 200,
+  "method": "load",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "share_name",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "rule": [
+        {
+          "async": "bool",
+          "client": "string",
+          "crossmnt": "bool",
+          "insecure": "bool",
+          "privilege": "string",
+          "root_squash": "string",
+          "security_flavor": {
+            "kerberos": "bool",
+            "kerberos_integrity": "bool",
+            "kerberos_privacy": "bool",
+            "sys": "bool"
+          }
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

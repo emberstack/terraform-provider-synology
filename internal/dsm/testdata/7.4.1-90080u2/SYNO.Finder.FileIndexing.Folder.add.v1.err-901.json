@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Finder.FileIndexing.Folder",
+  "error_code": 901,
+  "http_status": 200,
+  "method": "add",
+  "request_keys": [
+    "_sid",
+    "api",
+    "folder",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

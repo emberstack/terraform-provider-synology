@@ -1,0 +1,46 @@
+{
+  "api": "SYNO.Core.Package",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "packages": [
+        {
+          "additional": {
+            "autoupdate": "bool",
+            "autoupdate_important": "bool",
+            "beta": "bool",
+            "ctl_uninstall": "bool",
+            "dsm_apps": "string",
+            "install_type": "string",
+            "installed_info": {
+              "is_brick": "bool",
+              "is_broken": "bool",
+              "path": "string"
+            },
+            "is_uninstall_pages": "bool",
+            "startable": "bool",
+            "status": "string",
+            "status_code": "number",
+            "status_description": "string",
+            "status_origin": "string"
+          },
+          "id": "string",
+          "name": "string",
+          "timestamp": "number",
+          "version": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

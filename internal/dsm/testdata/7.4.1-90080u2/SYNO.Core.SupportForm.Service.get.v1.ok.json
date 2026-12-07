@@ -1,0 +1,33 @@
+{
+  "api": "SYNO.Core.SupportForm.Service",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "app_list": [
+        {
+          "enable": "bool",
+          "id": "string",
+          "name": "string"
+        }
+      ],
+      "enable_support_channel": "bool",
+      "expiredate": "null",
+      "fan_debug_en": "bool",
+      "fan_num": "number",
+      "hibernation_debug_en": "bool",
+      "hibernation_debug_level": "number",
+      "log_level_up": "bool",
+      "sns_identifier_key": "null",
+      "sysstat_dump_en": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Share",
+  "error_code": 402,
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

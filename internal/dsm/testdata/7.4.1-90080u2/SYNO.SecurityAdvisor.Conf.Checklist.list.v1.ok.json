@@ -1,0 +1,36 @@
+{
+  "api": "SYNO.SecurityAdvisor.Conf.Checklist",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "group",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "items": [
+        {
+          "analyzer": "string",
+          "category": "string",
+          "config": {
+            "thresh_fails": "number",
+            "thresh_minutes": "number"
+          },
+          "enable": "bool",
+          "is_learning": "bool",
+          "label": "string",
+          "remain_days": "number",
+          "remain_hours": "number",
+          "severity": "string",
+          "str_id": "string",
+          "str_section": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

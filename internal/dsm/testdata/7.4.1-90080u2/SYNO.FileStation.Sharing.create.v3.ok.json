@@ -1,0 +1,55 @@
+{
+  "api": "SYNO.FileStation.Sharing",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "date_available",
+    "date_expired",
+    "expire_times",
+    "method",
+    "password",
+    "path",
+    "protect_groups",
+    "protect_type",
+    "protect_users",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "has_folder": "bool",
+      "links": [
+        {
+          "app": {
+            "enable_upload": "bool",
+            "is_folder": "bool"
+          },
+          "date_available": "string",
+          "date_expired": "string",
+          "enable_upload": "bool",
+          "expire_times": "number",
+          "has_password": "bool",
+          "id": "string",
+          "isFolder": "bool",
+          "limit_size": "number",
+          "link_owner": "string",
+          "name": "string",
+          "path": "string",
+          "project_name": "string",
+          "protect_groups": [],
+          "protect_type": "string",
+          "protect_users": [],
+          "qrcode": "string",
+          "request_info": "string",
+          "request_name": "string",
+          "status": "string",
+          "uid": "number",
+          "url": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

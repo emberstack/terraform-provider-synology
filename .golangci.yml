@@ -1,0 +1,70 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - unconvert
+  settings:
+    # The layers import downwards only: client <- dsm <- kit <- service <-
+    # provider. Tests may cross them.
+    depguard:
+      rules:
+        client:
+          files: ["**/internal/client/**", "!$test"]
+          deny:
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/
+              desc: the client knows no API family and no Terraform machinery
+            - pkg: github.com/hashicorp/terraform-plugin-framework
+              desc: the client knows nothing of Terraform
+        dsm:
+          files: ["**/internal/dsm/**", "!**/internal/dsm/dsmtest/**", "!$test"]
+          deny:
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/kit
+              desc: API families know nothing of Terraform
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/service
+              desc: API families sit below the service layer
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/provider
+              desc: API families sit below the provider
+            - pkg: github.com/hashicorp/terraform-plugin-framework
+              desc: API families know nothing of Terraform
+        kit:
+          files: ["**/internal/kit/**", "!$test"]
+          deny:
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/dsm
+              desc: kit is shared by every family and knows none of them
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/service
+              desc: kit sits below the service layer
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/provider
+              desc: kit sits below the provider
+        service:
+          files: ["**/internal/service/**", "!$test"]
+          deny:
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/provider
+              desc: services sit below the provider
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/testing
+              desc: test support is for tests only
+  exclusions:
+    rules:
+      # Acceptance checks report DSM's state together with the read's error,
+      # which is usually nil ("found false, <nil>"). %w cannot format a nil
+      # error, and nothing unwraps these messages: they are only shown. Only
+      # this one errorlint check, and only in acceptance tests.
+      - path: _acc_test\.go$
+        linters:
+          - errorlint
+        text: non-wrapping format verb
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/emberstack/terraform-provider-synology

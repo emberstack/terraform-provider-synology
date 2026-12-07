@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Security.Firewall.Adapter",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "adapter_names": [
+        "string"
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

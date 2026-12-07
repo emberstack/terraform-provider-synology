@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Core.SyslogClient.FileTransfer",
+  "http_status": 200,
+  "method": "set_level",
+  "request_keys": [
+    "_sid",
+    "api",
+    "loglevel",
+    "method",
+    "protocol",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

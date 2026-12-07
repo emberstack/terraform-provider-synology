@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Core.AppPortal.AccessControl",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "entries": [
+        {
+          "UUID": "string",
+          "name": "string",
+          "rules": [
+            {
+              "access": "bool",
+              "address": "string"
+            }
+          ]
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

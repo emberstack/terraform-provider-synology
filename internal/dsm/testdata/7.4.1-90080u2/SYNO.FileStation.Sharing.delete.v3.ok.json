@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.FileStation.Sharing",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 3
+}

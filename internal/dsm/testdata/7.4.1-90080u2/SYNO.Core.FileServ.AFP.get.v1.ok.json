@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.FileServ.AFP",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_afp": "bool",
+      "enable_disconnect_quick": "bool",
+      "enable_umask": "bool",
+      "time_machine": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

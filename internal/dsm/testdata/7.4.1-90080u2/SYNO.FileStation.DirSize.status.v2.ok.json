@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.FileStation.DirSize",
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "taskid",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "finished": "bool",
+      "num_dir": "number",
+      "num_file": "number",
+      "total_size": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

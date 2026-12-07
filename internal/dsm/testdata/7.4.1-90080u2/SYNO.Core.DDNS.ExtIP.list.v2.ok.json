@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.DDNS.ExtIP",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "ip": "string",
+        "ipv6": "string",
+        "type": "string"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 2
+}

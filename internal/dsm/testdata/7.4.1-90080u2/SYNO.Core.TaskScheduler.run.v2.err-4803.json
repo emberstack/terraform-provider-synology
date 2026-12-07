@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "error_code": 4803,
+  "http_status": 200,
+  "method": "run",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "tasks",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "msg": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

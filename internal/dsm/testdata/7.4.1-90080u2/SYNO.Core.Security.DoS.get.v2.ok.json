@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.Security.DoS",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "configs",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "adapter": "string",
+        "dos_protect_enable": "bool"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 2
+}

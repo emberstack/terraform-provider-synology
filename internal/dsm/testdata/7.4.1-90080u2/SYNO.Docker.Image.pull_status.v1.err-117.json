@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Docker.Image",
+  "error_code": 117,
+  "http_status": 200,
+  "method": "pull_status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "task_id",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.API.Auth",
+  "http_status": 200,
+  "method": "logout",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "session",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 7
+}

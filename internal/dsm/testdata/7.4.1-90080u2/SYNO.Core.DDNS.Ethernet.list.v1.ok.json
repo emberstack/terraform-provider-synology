@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.DDNS.Ethernet",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "ifname": "string",
+        "ip": "string",
+        "ipv6": []
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Docker.Project",
+  "error_code": 2200,
+  "http_status": 200,
+  "method": "update",
+  "request_keys": [
+    "_sid",
+    "api",
+    "content",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

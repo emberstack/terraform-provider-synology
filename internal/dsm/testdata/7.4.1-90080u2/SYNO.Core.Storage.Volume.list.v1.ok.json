@@ -1,0 +1,49 @@
+{
+  "api": "SYNO.Core.Storage.Volume",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "location",
+    "method",
+    "offset",
+    "option",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "offset": "number",
+      "total": "number",
+      "volumes": [
+        {
+          "atime_checked": "bool",
+          "atime_opt": "string",
+          "container": "string",
+          "crashed": "bool",
+          "deduped": "bool",
+          "description": "string",
+          "display_name": "string",
+          "fs_type": "string",
+          "is_encrypted": "bool",
+          "location": "string",
+          "pool_path": "string",
+          "raid_type": "string",
+          "readonly": "bool",
+          "single_volume": "bool",
+          "size_free_byte": "string",
+          "size_total_byte": "string",
+          "status": "string",
+          "volume_attribute": "string",
+          "volume_id": "number",
+          "volume_path": "string",
+          "volume_quota_status": "string",
+          "volume_quota_update_progress": "number"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

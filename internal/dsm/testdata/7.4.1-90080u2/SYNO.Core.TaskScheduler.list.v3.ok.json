@@ -1,0 +1,37 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "sort_by",
+    "sort_direction",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "tasks": [
+        {
+          "action": "string",
+          "can_delete": "bool",
+          "can_edit": "bool",
+          "can_run": "bool",
+          "enable": "bool",
+          "id": "number",
+          "name": "string",
+          "next_trigger_time": "string",
+          "owner": "string",
+          "real_owner": "string",
+          "type": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

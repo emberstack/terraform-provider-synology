@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.Notification.Mail.Conf",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_mail",
+    "enable_oauth",
+    "method",
+    "send_welcome_mail",
+    "sender_mail",
+    "sender_name",
+    "smtp_auth",
+    "smtp_info",
+    "subject_prefix",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 2
+}

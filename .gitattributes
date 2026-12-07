@@ -1,0 +1,4 @@
+# Normalise line endings to LF on commit. Go sources, generated docs and pinned
+# fixtures are LF; without this, a Windows checkout with core.autocrlf unset
+# commits CRLF.
+* text=auto eol=lf

@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Core.Service.PortInfo",
+  "http_status": 200,
+  "method": "load",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "port_info": [
+        {
+          "desc": "string",
+          "dst_port": [
+            "string"
+          ],
+          "name": "string",
+          "port_id": "string",
+          "protocol": "string",
+          "src_port": "mixed|null"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

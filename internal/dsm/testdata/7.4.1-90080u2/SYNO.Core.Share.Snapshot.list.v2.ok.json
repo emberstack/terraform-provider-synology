@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.Share.Snapshot",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "filter",
+    "limit",
+    "method",
+    "name",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "snapshots": [],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

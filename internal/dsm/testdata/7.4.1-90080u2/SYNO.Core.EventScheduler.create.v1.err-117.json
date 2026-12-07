@@ -1,0 +1,30 @@
+{
+  "api": "SYNO.Core.EventScheduler",
+  "error_code": 117,
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "depend_on_task",
+    "enable",
+    "event",
+    "method",
+    "notify_enable",
+    "notify_if_error",
+    "notify_mail",
+    "operation",
+    "operation_type",
+    "owner",
+    "task_name",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

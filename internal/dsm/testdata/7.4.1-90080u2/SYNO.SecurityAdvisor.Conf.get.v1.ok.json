@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.SecurityAdvisor.Conf",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_daily_report": "bool",
+      "enable_monthly_report": "bool",
+      "location": "string",
+      "location_exists": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.Group.Member",
+  "error_code": 3205,
+  "http_status": 200,
+  "method": "change",
+  "request_keys": [
+    "_sid",
+    "add_member",
+    "api",
+    "group",
+    "method",
+    "remove_member",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

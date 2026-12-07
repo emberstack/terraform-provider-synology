@@ -1,0 +1,28 @@
+{
+  "api": "SYNO.FileStation.Delete",
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "taskid",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "finished": "bool",
+      "found_dir_num": "number",
+      "found_file_num": "number",
+      "found_file_size": "number",
+      "has_dir": "bool",
+      "path": "string",
+      "processed_num": "number",
+      "processing_path": "string",
+      "progress": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

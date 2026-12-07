@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.SecurityScan.Conf",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "defaultGroup": "string",
+      "enableSchedule": "bool",
+      "hour": "number",
+      "minute": "number",
+      "scheduleTaskId": "number",
+      "success": "bool",
+      "weekday": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

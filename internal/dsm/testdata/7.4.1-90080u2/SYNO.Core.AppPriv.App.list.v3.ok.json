@@ -1,0 +1,34 @@
+{
+  "api": "SYNO.Core.AppPriv.App",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "applications": [
+        {
+          "app_id": "string",
+          "grant_by_default": "bool",
+          "grant_type": [
+            "string"
+          ],
+          "isInternal": "bool",
+          "name": "string",
+          "service_type": "string",
+          "supportIP": "bool"
+        }
+      ],
+      "offset": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

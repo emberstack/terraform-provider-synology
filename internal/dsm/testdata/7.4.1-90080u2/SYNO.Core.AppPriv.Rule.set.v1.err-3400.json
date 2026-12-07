@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.AppPriv.Rule",
+  "error_code": 3400,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "rules",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

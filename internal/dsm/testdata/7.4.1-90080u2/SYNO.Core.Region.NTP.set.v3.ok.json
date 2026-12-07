@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Region.NTP",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "date_format",
+    "enable_ntp",
+    "method",
+    "server",
+    "time_format",
+    "timezone",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 3
+}

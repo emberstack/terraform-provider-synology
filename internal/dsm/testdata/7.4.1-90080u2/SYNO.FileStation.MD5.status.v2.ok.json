@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.FileStation.MD5",
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "taskid",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "finished": "bool",
+      "md5": "string"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

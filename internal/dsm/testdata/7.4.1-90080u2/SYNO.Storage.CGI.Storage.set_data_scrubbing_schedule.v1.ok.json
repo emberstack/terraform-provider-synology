@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Storage.CGI.Storage",
+  "http_status": 200,
+  "method": "set_data_scrubbing_schedule",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "sche_pool_order",
+    "schedule_spaces",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

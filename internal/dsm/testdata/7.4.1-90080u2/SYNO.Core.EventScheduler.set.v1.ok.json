@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.EventScheduler",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "depend_on_task",
+    "enable",
+    "event",
+    "method",
+    "notify_enable",
+    "notify_if_error",
+    "notify_mail",
+    "operation",
+    "operation_type",
+    "owner",
+    "task_name",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.FileServ.NFS.AdvancedSetting",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "custom_port_enable": "number",
+      "nfs_v4_domain": "string",
+      "nlm_port": "number",
+      "read_size": "number",
+      "statd_port": "number",
+      "unix_pri_enable": "bool",
+      "write_size": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

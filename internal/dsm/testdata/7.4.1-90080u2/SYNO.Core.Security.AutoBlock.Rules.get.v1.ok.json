@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.Security.AutoBlock.Rules",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "ip",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "expire_date": "number",
+      "record_date": "number",
+      "type": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

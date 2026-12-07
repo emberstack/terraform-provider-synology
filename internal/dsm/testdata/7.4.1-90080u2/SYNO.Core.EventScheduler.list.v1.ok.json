@@ -1,0 +1,43 @@
+{
+  "api": "SYNO.Core.EventScheduler",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "depend_on_task": "string",
+        "description": "string",
+        "enable": "bool",
+        "event": "string",
+        "extra": {},
+        "last_exit_info": {
+          "exit_code": "number",
+          "exit_type": "string"
+        },
+        "last_start_time": "string",
+        "last_stop_time": "string",
+        "notify_enable": "bool",
+        "notify_if_error": "bool",
+        "notify_mail": "string",
+        "operation": "string",
+        "operation_type": "string",
+        "owner": {
+          "*": "string"
+        },
+        "run_the_same_time": "bool",
+        "status": {
+          "running": []
+        },
+        "task_name": "string"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.FileStation.Mount",
+  "http_status": 200,
+  "method": "mount_iso",
+  "request_keys": [
+    "_sid",
+    "api",
+    "auto_mount",
+    "method",
+    "mount_point",
+    "source",
+    "user_set",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

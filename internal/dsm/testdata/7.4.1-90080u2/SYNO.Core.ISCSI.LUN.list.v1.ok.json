@@ -1,0 +1,55 @@
+{
+  "api": "SYNO.Core.ISCSI.LUN",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "types",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "luns": [
+        {
+          "allocated_size": "number",
+          "block_size": "number",
+          "create_from": "string",
+          "description": "string",
+          "dev_attribs": [
+            {
+              "dev_attrib": "string",
+              "enable": "number"
+            }
+          ],
+          "dev_attribs_bitmap": "number",
+          "dev_config": "string",
+          "dev_qos": {
+            "dev_limit": "number",
+            "dev_reservation": "number",
+            "dev_weight": "number",
+            "iops_enable": "number"
+          },
+          "direct_io_pattern": "number",
+          "is_action_locked": "bool",
+          "is_mapped": "bool",
+          "location": "string",
+          "lun_id": "number",
+          "max_snapshot_count": "number",
+          "name": "string",
+          "restored_time": "number",
+          "size": "number",
+          "status": "string",
+          "type": "number",
+          "type_str": "string",
+          "uuid": "string",
+          "vpd_unit_sn": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

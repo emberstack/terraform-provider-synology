@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.FileStation.Upload",
+  "http_status": 200,
+  "method": "upload",
+  "request_keys": [
+    "_sid",
+    "api",
+    "create_parents",
+    "file",
+    "method",
+    "overwrite",
+    "path",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "blSkip": "bool",
+      "file": "string",
+      "pid": "number",
+      "progress": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

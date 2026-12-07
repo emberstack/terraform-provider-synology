@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.Group",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "description",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "gid": "number",
+      "name": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

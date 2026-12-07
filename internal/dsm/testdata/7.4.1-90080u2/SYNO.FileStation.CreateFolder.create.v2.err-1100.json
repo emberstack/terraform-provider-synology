@@ -1,0 +1,28 @@
+{
+  "api": "SYNO.FileStation.CreateFolder",
+  "error_code": 1100,
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "folder_path",
+    "force_parent",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": [
+        {
+          "code": "number",
+          "path": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.ResourceMonitor.EventRule",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id_list",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Region.Language",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "codepage": "string",
+      "language": "string",
+      "maillang": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

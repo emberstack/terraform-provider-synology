@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.Package.Eula",
+  "http_status": 200,
+  "method": "check",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "package",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "has_eula": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

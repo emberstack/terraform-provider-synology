@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.Security.Firewall.Geoip",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "countries": [
+        {
+          "country_code": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

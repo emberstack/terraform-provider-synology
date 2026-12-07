@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.Core.TaskScheduler.Root",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "SynoConfirmPWToken",
+    "_sid",
+    "api",
+    "enable",
+    "extra",
+    "id",
+    "method",
+    "name",
+    "owner",
+    "real_owner",
+    "schedule",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "id": "number"
+    },
+    "success": "bool"
+  },
+  "version": 4
+}

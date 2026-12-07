@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Core.Notification.Advance.FilterSettings.Template",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "template_id",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

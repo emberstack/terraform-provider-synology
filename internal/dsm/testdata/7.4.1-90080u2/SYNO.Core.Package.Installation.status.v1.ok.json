@@ -1,0 +1,55 @@
+{
+  "api": "SYNO.Core.Package.Installation",
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "task_id",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "action": "string",
+      "beta": "bool",
+      "betaIncoming": "bool",
+      "blqinst": "bool",
+      "error": {
+        "code": "number"
+      },
+      "finished": "bool",
+      "id": "string",
+      "installReboot": "bool",
+      "installing": "bool",
+      "language": "string",
+      "last_stage": "string",
+      "name": "string",
+      "package": "string",
+      "packageName": "string",
+      "pid": "number",
+      "progress": "number",
+      "remote_link": "string",
+      "scripts": [
+        {
+          "code": "number",
+          "message": "string",
+          "type": "string"
+        }
+      ],
+      "size": "string",
+      "spk": "string",
+      "stage": "string",
+      "status": "string",
+      "status_code": "number",
+      "status_description": "string",
+      "success": "bool",
+      "taskid": "string",
+      "tmp_folder": "string",
+      "username": "string",
+      "version": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

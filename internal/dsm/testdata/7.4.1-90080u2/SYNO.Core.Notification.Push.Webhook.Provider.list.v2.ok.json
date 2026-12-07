@@ -1,0 +1,47 @@
+{
+  "api": "SYNO.Core.Notification.Push.Webhook.Provider",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "count": "number",
+      "list": [
+        {
+          "profile_id": "number",
+          "target_config": {
+            "interval": "number",
+            "needssl": "bool",
+            "port": "number",
+            "prefix": "string",
+            "provider": "string",
+            "req_header": "string",
+            "req_method": "string",
+            "req_param": "string",
+            "sepchar": "string",
+            "type": "string",
+            "url": "string",
+            "use_default_lang": "bool"
+          },
+          "target_id": "number",
+          "target_name": "string",
+          "target_type": "string",
+          "template_config": {
+            "default_enabled_rule_level": "string",
+            "default_type": "string",
+            "is_default": "bool"
+          },
+          "template_id": "number",
+          "template_name": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

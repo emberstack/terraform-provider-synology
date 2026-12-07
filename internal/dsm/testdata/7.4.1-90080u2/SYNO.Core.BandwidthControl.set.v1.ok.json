@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.BandwidthControl",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "bandwidths",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "results": [
+        "bool"
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

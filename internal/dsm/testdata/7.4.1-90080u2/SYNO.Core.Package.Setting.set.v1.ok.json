@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.Package.Setting",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_dsm",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_dsm": "bool",
+      "enable_email": "bool",
+      "update_channel": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

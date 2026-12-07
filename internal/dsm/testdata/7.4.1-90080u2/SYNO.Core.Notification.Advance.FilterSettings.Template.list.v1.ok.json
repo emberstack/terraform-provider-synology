@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Core.Notification.Advance.FilterSettings.Template",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "templates": [
+        {
+          "config": {
+            "default_enabled_rule_level": "string",
+            "default_type": "string",
+            "is_default": "bool"
+          },
+          "name": "string",
+          "template_id": "number",
+          "used_by": []
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.FileStation.Delete",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "path",
+    "recursive",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 2
+}

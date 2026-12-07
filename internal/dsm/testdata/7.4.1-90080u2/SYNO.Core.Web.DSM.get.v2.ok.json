@@ -1,0 +1,37 @@
+{
+  "api": "SYNO.Core.Web.DSM",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_avahi": "bool",
+      "enable_custom_domain": "bool",
+      "enable_hsts": "bool",
+      "enable_https_redirect": "bool",
+      "enable_max_connections": "bool",
+      "enable_reuseport": "bool",
+      "enable_server_header": "bool",
+      "enable_spdy": "bool",
+      "enable_ssdp": "bool",
+      "fqdn": "null",
+      "http_port": "number",
+      "https_port": "number",
+      "main_app": "string",
+      "max_connections": "number",
+      "max_connections_limit": {
+        "lower": "number",
+        "upper": "number"
+      },
+      "server_header": "string",
+      "support_reuseport": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

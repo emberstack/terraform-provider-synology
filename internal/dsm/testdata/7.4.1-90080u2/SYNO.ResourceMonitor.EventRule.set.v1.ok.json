@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.ResourceMonitor.EventRule",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "id",
+    "method",
+    "resource",
+    "service",
+    "severity",
+    "threshold",
+    "type",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

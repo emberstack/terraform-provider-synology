@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Core.AppPortal.ReverseProxy",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "entry",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

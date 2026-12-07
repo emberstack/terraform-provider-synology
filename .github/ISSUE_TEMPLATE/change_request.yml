@@ -1,0 +1,45 @@
+name: New feature or change
+description: Propose a new resource, data source or action, or a change to an existing one
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What are you proposing?
+      options:
+        - A new resource, data source or action
+        - A new attribute on an existing one
+        - A change to an existing attribute, default or behaviour
+    validations:
+      required: true
+
+  - type: input
+    id: type
+    attributes:
+      label: Type
+      description: The existing type, or the proposed name for a new one.
+      placeholder: synology_<area>_<thing>
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What can you not do today?
+      description: >-
+        The DSM setting you want to manage (its place in DSM's UI helps, such as Control Panel >
+        Shared Folder > Edit > Advanced), and why the current provider cannot express it.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: breaking
+    attributes:
+      label: Compatibility
+      description: >-
+        Every merge that changes the provider publishes a version. Anything that alters an existing
+        attribute, default, identity or import ID breaks configurations or state, and ships as a
+        minor release that consumers have to opt into. Additive changes with defaults are much easier
+        to land.
+      options:
+        - label: This changes an existing attribute, default, resource identity or import ID

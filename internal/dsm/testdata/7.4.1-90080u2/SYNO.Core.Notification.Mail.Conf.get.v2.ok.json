@@ -1,0 +1,35 @@
+{
+  "api": "SYNO.Core.Notification.Mail.Conf",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_mail": "bool",
+      "enable_oauth": "bool",
+      "in_use": [],
+      "profiles": [],
+      "send_welcome_mail": "bool",
+      "sender_mail": "string",
+      "sender_name": "string",
+      "smtp_auth": {
+        "enable": "bool",
+        "user": "string"
+      },
+      "smtp_info": {
+        "port": "number",
+        "server": "string",
+        "ssl": "bool",
+        "verifyCert": "bool"
+      },
+      "subject_prefix": "string"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

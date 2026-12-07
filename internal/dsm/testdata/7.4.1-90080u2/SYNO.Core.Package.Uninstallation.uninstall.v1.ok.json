@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.Package.Uninstallation",
+  "http_status": 200,
+  "method": "uninstall",
+  "request_keys": [
+    "_sid",
+    "api",
+    "dsm_apps",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "message": "string",
+      "worker_message": []
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

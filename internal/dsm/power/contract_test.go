@@ -1,0 +1,70 @@
+package power_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/power"
+	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
+	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
+)
+
+// contract is how power recovery and disk hibernation answer: each set sends
+// the values DSM already has, so the DSM is left as it was.
+func contract(t *testing.T, c *client.Client) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	r, err := power.GetRecovery(ctx, c)
+	if err != nil || r.RestorePower == nil {
+		t.Fatalf("get power recovery = %+v, %v", r, err)
+	}
+
+	if err := power.SetRecovery(ctx, c, *r.RestorePower, r); err != nil {
+		t.Errorf("set power recovery: %v", err)
+	}
+
+	h, err := power.GetHibernation(ctx, c)
+	if err != nil || h.InternalIdle == nil || h.USBIdle == nil || h.Log == nil {
+		t.Fatalf("get hibernation = %+v, %v", h, err)
+	}
+
+	if err := power.SetHibernation(ctx, c, h); err != nil {
+		t.Errorf("set hibernation: %v", err)
+	}
+
+	// A partial set keeps the keys it does not carry.
+	if err := power.SetHibernation(ctx, c, power.Hibernation{Log: h.Log}); err != nil {
+		t.Errorf("set hibernation log only: %v", err)
+	}
+
+	if got, err := power.GetHibernation(ctx, c); err != nil || *got.InternalIdle != *h.InternalIdle || *got.USBIdle != *h.USBIdle {
+		t.Errorf("after a partial set hibernation reads %+v, %v; want the idle times kept", got, err)
+	}
+}
+
+func TestPowerContract(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	c, recordings := dsmtest.FakeClient(t, f)
+
+	contract(t, c)
+
+	if err := c.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	dsmtest.CheckShapes(t, recordings, "SYNO.Core.Hardware.PowerRecovery.", "SYNO.Core.Hardware.Hibernation.")
+}
+
+func TestAccPowerContract(t *testing.T) {
+	acctest.PreCheckSettings(t)
+
+	c, _ := acctest.Setup(t)
+
+	contract(t, c)
+}

@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.SyslogClient.FileTransfer",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "afp": "bool",
+      "cifs": "bool",
+      "filestation": "bool",
+      "ftp": "bool",
+      "tftp": "bool",
+      "webdav": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

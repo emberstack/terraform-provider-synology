@@ -1,0 +1,48 @@
+{
+  "api": "SYNO.Core.AppPortal.ReverseProxy",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "entries": [
+        {
+          "UUID": "string",
+          "backend": {
+            "fqdn": "string",
+            "port": "number",
+            "protocol": "number"
+          },
+          "customize_headers": [
+            {
+              "name": "string",
+              "value": "string"
+            }
+          ],
+          "description": "string",
+          "frontend": {
+            "acl": "null|string",
+            "fqdn": "string",
+            "https": {
+              "hsts": "bool"
+            },
+            "port": "number",
+            "protocol": "number"
+          },
+          "proxy_connect_timeout": "number",
+          "proxy_http_version": "number",
+          "proxy_intercept_errors": "bool",
+          "proxy_read_timeout": "number",
+          "proxy_send_timeout": "number"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

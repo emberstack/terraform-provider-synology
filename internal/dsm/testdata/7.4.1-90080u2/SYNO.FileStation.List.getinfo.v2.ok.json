@@ -1,0 +1,55 @@
+{
+  "api": "SYNO.FileStation.List",
+  "http_status": 200,
+  "method": "getinfo",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "path",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "files": [
+        {
+          "additional": {
+            "mount_point_type": "string",
+            "owner": {
+              "gid": "number",
+              "group": "string",
+              "uid": "number",
+              "user": "string"
+            },
+            "perm": {
+              "acl": {
+                "append": "bool",
+                "del": "bool",
+                "exec": "bool",
+                "read": "bool",
+                "write": "bool"
+              },
+              "is_acl_mode": "bool",
+              "posix": "number"
+            },
+            "real_path": "string",
+            "size": "number",
+            "time": {
+              "atime": "number",
+              "crtime": "number",
+              "ctime": "number",
+              "mtime": "number"
+            }
+          },
+          "code": "number",
+          "isdir": "bool",
+          "name": "string",
+          "path": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

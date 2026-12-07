@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.FileStation.CheckPermission",
+  "error_code": 411,
+  "http_status": 200,
+  "method": "write",
+  "request_keys": [
+    "_sid",
+    "api",
+    "filename",
+    "method",
+    "overwrite",
+    "path",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

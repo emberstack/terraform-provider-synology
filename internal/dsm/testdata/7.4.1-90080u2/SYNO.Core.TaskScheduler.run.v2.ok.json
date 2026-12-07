@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "http_status": 200,
+  "method": "run",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "tasks",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 2
+}

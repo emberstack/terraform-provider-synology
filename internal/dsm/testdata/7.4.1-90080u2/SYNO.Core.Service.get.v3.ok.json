@@ -1,0 +1,28 @@
+{
+  "api": "SYNO.Core.Service",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "service": [
+        {
+          "additional": {
+            "active_status": "string"
+          },
+          "display_name_section_key": "string",
+          "enable_status": "string",
+          "service_id": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

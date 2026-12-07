@@ -424,3 +424,34 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# --- Provider ---
+
+# Provider binary for dev_overrides (task build).
+/bin/
+
+# Release archives (GoReleaser, task release:snapshot).
+/dist/
+
+# Reply shapes a recording run writes (task test-acc-record).
+/.shapes/
+
+# Terraform runs against the examples.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# The Visual Studio rules above would hide Go packages that take a DSM
+# family's name, so they are re-included here.
+!**/[Ll]og/
+!**/[Ll]ogs/
+!**/[Pp]ackages/
+!**/[Pp]ackages/*
+!**/[Bb]ackup*/
+!**/[Oo]ut/
+!**/[Rr]elease/
+!**/[Dd]ebug/
+!**/publish/
+!**/artifacts/

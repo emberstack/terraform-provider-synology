@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Package.Control",
+  "http_status": 200,
+  "method": "stop",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "message": "string",
+      "worker_message": []
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

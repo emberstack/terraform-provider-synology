@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.BandwidthControl.Protocol",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "protocol",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "policy": "string",
+      "protocol": "string",
+      "schedule_plan": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

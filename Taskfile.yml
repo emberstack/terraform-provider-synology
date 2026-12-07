@@ -1,0 +1,80 @@
+version: "3"
+
+vars:
+  BINARY: terraform-provider-synology{{exeExt}}
+  # Where a recording run writes reply shapes, for fixtures:pin.
+  SHAPES: '{{.SHAPES | default (print .ROOT_DIR "/.shapes")}}'
+
+tasks:
+  build:
+    desc: Build the provider into bin/ for dev_overrides
+    cmds:
+      - go build -o bin/{{.BINARY}} .
+
+  test:
+    desc: Offline tests, against the fake DSM; no network
+    cmds:
+      - go test ./... -count=1
+
+  test-acc:
+    desc: Read-only acceptance tests against the DSM in SYNOLOGY_ENDPOINT; write tests skip
+    env:
+      TF_ACC: "1"
+    cmds:
+      - go test -p 1 ./... -count=1 -run '{{.RUN | default "TestAcc"}}' -timeout 60m -v
+
+  test-acc-write:
+    desc: All acceptance tests; creates, changes and deletes tfacc- objects on the DSM in SYNOLOGY_ENDPOINT (use a test DSM)
+    env:
+      TF_ACC: "1"
+      SYNOLOGY_ACC_WRITE: "1"
+      SYNOLOGY_ACC_WRITE_PREFIX: tfacc-
+    cmds:
+      - go test -p 1 ./... -count=1 -run '{{.RUN | default "TestAcc"}}' -timeout 60m -v
+
+  test-acc-record:
+    desc: All acceptance tests, recording every reply's shape into SHAPES (default .shapes) for fixtures:pin
+    env:
+      TF_ACC: "1"
+      SYNOLOGY_ACC_WRITE: "1"
+      SYNOLOGY_ACC_WRITE_PREFIX: tfacc-
+      SYNOLOGY_RECORD_SHAPES: "{{.SHAPES}}"
+    cmds:
+      - go test -p 1 ./... -count=1 -run '{{.RUN | default "TestAcc"}}' -timeout 60m -v
+
+  fixtures:pin:
+    desc: Pin the reply shapes a recording run wrote to SHAPES as the fixtures the offline contract tests compare with
+    cmds:
+      - go run ./tools/pinfixtures -from "{{.SHAPES}}"
+
+  lint:
+    desc: Vet and lint (needs golangci-lint v2)
+    cmds:
+      - go vet ./...
+      - golangci-lint run ./...
+
+  fmt:
+    desc: Format Go sources and examples
+    cmds:
+      - go fmt ./...
+      - terraform fmt -recursive examples
+
+  docs:
+    desc: Generate docs/ from the schema, templates/ and examples/
+    cmds:
+      - go tool tfplugindocs generate --provider-name synology --rendered-provider-name "Synology DSM"
+
+  docs:check:
+    desc: Fail when docs/ is out of date (a changed page, or a new one Git does not have) or invalid
+    cmds:
+      - task: docs
+      - git diff --exit-code -- docs
+      # git diff does not see untracked files, so a new page needs its own check.
+      - test -z "$(git ls-files --others --exclude-standard -- docs)" || { echo "pages Git does not have:"; git ls-files --others --exclude-standard -- docs; exit 1; }
+      - go tool tfplugindocs validate --provider-name synology
+
+  release:snapshot:
+    desc: Build every release archive and the checksums into dist/, unsigned and unpublished (needs GoReleaser v2)
+    cmds:
+      - goreleaser check
+      - goreleaser release --snapshot --clean --skip=sign

@@ -1,0 +1,41 @@
+{
+  "api": "SYNO.Core.Share.PermissionReport",
+  "error_code": 3304,
+  "http_status": 200,
+  "method": "export_status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "task_id",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "auto_remove": "bool",
+        "error": {
+          "code": "number"
+        },
+        "finish": "bool",
+        "info": {
+          "api": "string",
+          "group": "string",
+          "method": "string",
+          "param": {
+            "folders": [
+              "string"
+            ],
+            "save_path": "string"
+          },
+          "prefix": "string",
+          "version": "number"
+        },
+        "success": "bool"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

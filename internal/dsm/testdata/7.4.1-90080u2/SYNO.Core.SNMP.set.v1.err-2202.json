@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.SNMP",
+  "error_code": 2202,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_snmp",
+    "enable_snmp_v1v2",
+    "enable_snmp_v3",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

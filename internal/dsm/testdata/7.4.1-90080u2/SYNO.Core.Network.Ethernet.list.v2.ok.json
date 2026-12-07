@@ -1,0 +1,42 @@
+{
+  "api": "SYNO.Core.Network.Ethernet",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "block": "number",
+        "dns": "string",
+        "duplex": "bool",
+        "enable_ha_ip": "bool",
+        "enable_vlan": "bool",
+        "gateway": "string",
+        "ha_local_ip": "string",
+        "ha_local_mask": "string",
+        "ifname": "string",
+        "ip": "string",
+        "ipv6": [],
+        "is_default_gateway": "bool",
+        "is_main_ha_ip": "bool",
+        "mask": "string",
+        "max_supported_speed": "number",
+        "mtu": "number",
+        "mtu_config": "number",
+        "nat": "bool",
+        "speed": "number",
+        "status": "string",
+        "type": "string",
+        "use_dhcp": "bool",
+        "vlan_id": "number"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 2
+}

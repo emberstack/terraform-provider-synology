@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.FileStation.Upload",
+  "error_code": 408,
+  "http_status": 200,
+  "method": "upload",
+  "request_keys": [
+    "_sid",
+    "api",
+    "create_parents",
+    "file",
+    "method",
+    "overwrite",
+    "path",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

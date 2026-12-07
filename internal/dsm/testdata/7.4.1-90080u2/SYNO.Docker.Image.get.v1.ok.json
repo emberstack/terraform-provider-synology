@@ -1,0 +1,38 @@
+{
+  "api": "SYNO.Docker.Image",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "identity",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "author": "string",
+      "cmd": [
+        "string"
+      ],
+      "digest": "string",
+      "docker_version": "string",
+      "entrypoint": [],
+      "env": [
+        {
+          "key": "string",
+          "value": "string"
+        }
+      ],
+      "id": "string",
+      "image": "string",
+      "ports": [],
+      "size": "number",
+      "tag": "string",
+      "virtual_size": "number",
+      "volumes": []
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

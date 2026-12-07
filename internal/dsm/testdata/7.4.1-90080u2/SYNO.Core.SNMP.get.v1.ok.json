@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Core.SNMP",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "auth_type": "string",
+      "contact": "string",
+      "enable_privacy": "bool",
+      "enable_snmp": "bool",
+      "enable_snmp_v1v2": "bool",
+      "enable_snmp_v3": "bool",
+      "location": "string",
+      "name": "string",
+      "node0_name": "string",
+      "node1_name": "string",
+      "rocommunity": "string",
+      "rouser": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Docker.Network",
+  "error_code": 1809,
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "disable_masquerade",
+    "enable_ipv6",
+    "gateway",
+    "iprange",
+    "method",
+    "name",
+    "subnet",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "conflictNet": "string",
+        "errors": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,32 @@
+{
+  "api": "SYNO.FileStation.Mount.List",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "isoList": [
+        {
+          "actor": "string",
+          "auto_mount": "string",
+          "date": "number",
+          "mount_point": "string",
+          "source": "string",
+          "type": "string"
+        }
+      ],
+      "mountConfig": {
+        "enable_iso_mount": "bool",
+        "enable_remote_mount": "bool"
+      },
+      "remoteList": []
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

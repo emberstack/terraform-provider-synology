@@ -1,0 +1,45 @@
+{
+  "api": "SYNO.Core.Terminal",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_ssh": "bool",
+      "enable_telnet": "bool",
+      "forbid_console": "bool",
+      "ssh_cipher": [
+        {
+          "hardware_support": "bool",
+          "in_use": "bool",
+          "name": "string",
+          "security_level": "number"
+        }
+      ],
+      "ssh_kex": [
+        {
+          "hardware_support": "bool",
+          "in_use": "bool",
+          "name": "string",
+          "security_level": "number"
+        }
+      ],
+      "ssh_mac": [
+        {
+          "hardware_support": "bool",
+          "in_use": "bool",
+          "name": "string",
+          "security_level": "number"
+        }
+      ],
+      "ssh_port": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

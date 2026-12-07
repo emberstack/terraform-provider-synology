@@ -1,0 +1,78 @@
+{
+  "api": "SYNO.Docker.Container",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "containers": [
+        {
+          "Image": "string",
+          "ImageID": "string",
+          "Labels": {
+            "*": "string"
+          },
+          "NetworkSettings": {
+            "Networks": {
+              "*": {
+                "Aliases": "null",
+                "DriverOpts": "null",
+                "EndpointID": "string",
+                "Gateway": "string",
+                "GlobalIPv6Address": "string",
+                "GlobalIPv6PrefixLen": "number",
+                "IPAMConfig": "null",
+                "IPAddress": "string",
+                "IPPrefixLen": "number",
+                "IPv6Gateway": "string",
+                "Links": "null",
+                "MacAddress": "string",
+                "NetworkID": "string"
+              }
+            }
+          },
+          "State": {
+            "Dead": "bool",
+            "Error": "string",
+            "ExitCode": "number",
+            "FinishedAt": "string",
+            "OOMKilled": "bool",
+            "Paused": "bool",
+            "Pid": "number",
+            "Restarting": "bool",
+            "Running": "bool",
+            "StartedAt": "string",
+            "Status": "string"
+          },
+          "cmd": "string",
+          "created": "number",
+          "enable_service_portal": "bool",
+          "exporting": "bool",
+          "finish_time": "null",
+          "id": "string",
+          "image": "string",
+          "is_ddsm": "bool",
+          "is_package": "bool",
+          "name": "string",
+          "services": "null",
+          "status": "string",
+          "up_status": "string",
+          "up_time": "null"
+        }
+      ],
+      "limit": "number",
+      "offset": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

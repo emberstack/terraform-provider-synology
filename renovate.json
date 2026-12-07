@@ -1,0 +1,100 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+
+  "extends": ["config:recommended"],
+
+  "labels": ["dependencies", "maintenance"],
+  "baseBranchPatterns": ["main"],
+  "timezone": "Europe/Bucharest",
+
+  "minimumReleaseAge": "3 days",
+  "prCreation": "immediate",
+  "internalChecksFilter": "strict",
+
+  "prHourlyLimit": 2,
+  "prConcurrentLimit": 5,
+  "recreateWhen": "auto",
+  "rebaseWhen": "conflicted",
+  "rebaseLabel": "rebase",
+
+  "branchPrefix": "chore/renovate/",
+
+  "separateMinorPatch": true,
+  "commitMessagePrefix": "chore(deps):",
+  "commitMessageExtra": "to {{#if isMajor}}v{{{newMajor}}}{{else}}{{#if isSingleVersion}}v{{{newVersion}}}{{else}}{{{newValue}}}{{/if}}{{/if}} ({{updateType}})",
+
+  "dependencyDashboard": true,
+  "vulnerabilityAlerts": { "enabled": true },
+
+  "enabledManagers": ["github-actions", "gomod", "custom.regex"],
+
+  "postUpdateOptions": ["gomodTidy"],
+
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The tool versions CI installs. They are plain YAML env values, so no built-in manager sees them; without this the pipeline would sit on an ageing Terraform, linter and release builder",
+      "managerFilePatterns": ["/^\\.github/workflows/pipeline\\.yaml$/"],
+      "matchStrings": ["TERRAFORM_VERSION:\\s*\"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "hashicorp/terraform",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/pipeline\\.yaml$/"],
+      "matchStrings": ["GOLANGCI_LINT_VERSION:\\s*\"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "golangci/golangci-lint",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/pipeline\\.yaml$/"],
+      "matchStrings": ["GORELEASER_VERSION:\\s*\"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "goreleaser/goreleaser",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+
+  "packageRules": [
+    {
+      "description": "Renovate self-update, isolated from everything else so a bad bump to the bot cannot ride in with an unrelated batch",
+      "matchDepNames": ["renovatebot/github-action"],
+      "groupName": "renovate-self-update",
+      "automerge": false,
+      "schedule": ["before 10am on monday"]
+    },
+    {
+      "description": "Workflow actions are pinned to commits with the version in a comment; Renovate keeps both. One weekly batch, reviewed by hand: the release job holds the signing key, so an action bump is a supply-chain change",
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["!renovatebot/github-action"],
+      "pinDigests": true,
+      "groupName": "github-actions",
+      "automerge": false,
+      "schedule": ["before 10am on monday"]
+    },
+    {
+      "description": "Go modules. No automerge: a module bump changes the binary, so every merge of one is a patch release",
+      "matchManagers": ["gomod"],
+      "automerge": false
+    },
+    {
+      "description": "The Terraform plugin libraries move together and change what Terraform sees of the provider, so they travel as one reviewed batch",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/hashicorp/terraform-plugin-**"],
+      "groupName": "terraform-plugin libraries"
+    },
+    {
+      "description": "The go directive in go.mod is the Go every contributor and CI builds with; raising it is a deliberate change, so it waits for a tick on the dashboard",
+      "matchDatasources": ["golang-version"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Label pull requests for abandoned dependencies so they are obvious in review",
+      "matchJsonata": ["isAbandoned = true"],
+      "addLabels": ["abandoned-dependency"]
+    }
+  ],
+
+  "abandonmentThreshold": "1 year"
+}

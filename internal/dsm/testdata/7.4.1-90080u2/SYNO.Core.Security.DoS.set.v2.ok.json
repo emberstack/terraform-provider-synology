@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Core.Security.DoS",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "configs",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 2
+}

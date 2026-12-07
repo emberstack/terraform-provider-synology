@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.Certificate",
+  "error_code": 5514,
+  "http_status": 200,
+  "method": "import",
+  "request_keys": [
+    "_sid",
+    "api",
+    "cert",
+    "desc",
+    "id",
+    "key",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

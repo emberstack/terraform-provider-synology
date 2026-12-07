@@ -1,0 +1,33 @@
+{
+  "api": "SYNO.Core.Security.AutoBlock.Rules",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "ip_info": [
+        {
+          "country": "string",
+          "expire_date": "number",
+          "expire_formated_date": "string",
+          "ip": "string",
+          "is_public_ip": "bool",
+          "record_date": "number",
+          "record_formated_date": "string"
+        }
+      ],
+      "offset": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

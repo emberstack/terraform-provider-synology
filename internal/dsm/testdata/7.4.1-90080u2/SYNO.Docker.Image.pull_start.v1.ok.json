@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Docker.Image",
+  "http_status": 200,
+  "method": "pull_start",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "password",
+    "registry",
+    "repository",
+    "tag",
+    "username",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "task_id": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

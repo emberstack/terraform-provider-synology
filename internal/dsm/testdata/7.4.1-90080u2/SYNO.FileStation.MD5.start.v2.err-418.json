@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.FileStation.MD5",
+  "error_code": 418,
+  "http_status": 200,
+  "method": "start",
+  "request_keys": [
+    "_sid",
+    "api",
+    "file_path",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.TFTP",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "endip",
+    "method",
+    "root_path",
+    "startip",
+    "timeout",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

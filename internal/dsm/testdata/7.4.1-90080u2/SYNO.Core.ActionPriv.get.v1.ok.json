@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.ActionPriv",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "privileges": [
+        {
+          "priv_id": "string",
+          "state": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

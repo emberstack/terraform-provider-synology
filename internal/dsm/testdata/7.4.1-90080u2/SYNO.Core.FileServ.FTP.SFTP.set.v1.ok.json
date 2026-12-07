@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Core.FileServ.FTP.SFTP",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "method",
+    "portnum",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

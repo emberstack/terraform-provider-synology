@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.FileStation.Download",
+  "http_status": 404,
+  "method": "download",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "mode",
+    "path",
+    "version"
+  ],
+  "response": {
+    "non_json_bytes": "number"
+  },
+  "response_headers": {
+    "content_disposition": false,
+    "content_type": "text/html"
+  },
+  "version": 2
+}

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.FileStation.MD5",
+  "error_code": 599,
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "taskid",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.Core.Network.Interface",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "ifname": "string",
+        "ip": "string",
+        "mask": "string",
+        "speed": "number",
+        "status": "string",
+        "type": "string",
+        "use_dhcp": "bool"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 1
+}

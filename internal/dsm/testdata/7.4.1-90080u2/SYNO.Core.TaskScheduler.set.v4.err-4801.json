@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "error_code": 4801,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "extra",
+    "id",
+    "method",
+    "name",
+    "owner",
+    "schedule",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 4
+}

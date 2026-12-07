@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.FileServ.FTP.Security",
+  "http_status": 200,
+  "method": "list_ftp_share",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "share": [
+        "string"
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,54 @@
+{
+  "api": "SYNO.Core.ACL",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "file_path",
+    "include_noname_rules",
+    "method",
+    "type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "acl": [
+        {
+          "inherit": {
+            "all_descendants": "bool",
+            "child_files": "bool",
+            "child_folders": "bool",
+            "this_folder": "bool"
+          },
+          "level": "number",
+          "owner_id": "number",
+          "owner_name": "string",
+          "owner_type": "string",
+          "permission": {
+            "append_data": "bool",
+            "change_perm": "bool",
+            "delete": "bool",
+            "delete_sub": "bool",
+            "exe_file": "bool",
+            "read_attr": "bool",
+            "read_data": "bool",
+            "read_ext_attr": "bool",
+            "read_perm": "bool",
+            "take_ownership": "bool",
+            "write_attr": "bool",
+            "write_data": "bool",
+            "write_ext_attr": "bool"
+          },
+          "permission_type": "string"
+        }
+      ],
+      "acl_editable": "bool",
+      "change_permission": "bool",
+      "is_acl": "bool",
+      "is_inherited": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

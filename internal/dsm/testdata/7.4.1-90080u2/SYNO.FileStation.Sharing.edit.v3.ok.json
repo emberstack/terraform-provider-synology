@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.FileStation.Sharing",
+  "http_status": 200,
+  "method": "edit",
+  "request_keys": [
+    "_sid",
+    "api",
+    "date_available",
+    "date_expired",
+    "expire_times",
+    "id",
+    "method",
+    "protect_groups",
+    "protect_type",
+    "protect_users",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 3
+}

@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.ACL",
+  "http_status": 200,
+  "method": "status",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "task_id",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "finished": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

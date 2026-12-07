@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.Security.Firewall.Profile",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "global": {
+        "policy": "string",
+        "rules": []
+      },
+      "name": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

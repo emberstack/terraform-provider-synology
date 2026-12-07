@@ -1,0 +1,40 @@
+{
+  "api": "SYNO.Core.Package.Setting",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "option",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "autoupdateall": "bool",
+      "autoupdateimportant": "bool",
+      "enable_autoupdate": "bool",
+      "enable_dsm": "bool",
+      "enable_email": "bool",
+      "mailset": "bool",
+      "show_disable_autoupdate": "bool",
+      "trust_level": "number",
+      "update_channel": "bool",
+      "volume_count": "number",
+      "volume_list": [
+        {
+          "desc": "string",
+          "display": "string",
+          "mount_point": "string",
+          "size_free": "string",
+          "size_total": "string",
+          "vol_desc": "string",
+          "volume_features": []
+        }
+      ],
+      "volume_status": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

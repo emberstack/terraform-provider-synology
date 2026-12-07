@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.BandwidthControl",
+  "error_code": 5301,
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "owner_type",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "msg": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

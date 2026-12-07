@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.FileServ.FTP.Security",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "anonymous": "bool",
+      "anonymous_chroot": "bool",
+      "anonymous_chroot_share": "string",
+      "enable_umask": "bool",
+      "user_chroot": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.FileServ.NFS.SharePrivilege",
+  "error_code": 2370,
+  "http_status": 200,
+  "method": "load",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "share_name",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

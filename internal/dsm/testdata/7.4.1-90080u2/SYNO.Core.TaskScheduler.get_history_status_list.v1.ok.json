@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "http_status": 200,
+  "method": "get_history_status_list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "exit_code": "number",
+        "exit_type": "string",
+        "start_time": "string",
+        "stop_time": "string",
+        "timestamp": "string"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 1
+}

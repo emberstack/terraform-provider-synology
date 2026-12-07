@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Storage.Disk",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "disks": []
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

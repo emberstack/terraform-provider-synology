@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.Storage.CGI.BtrfsDedupe",
+  "http_status": 200,
+  "method": "get_schedule_plan",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "schedule_plan": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

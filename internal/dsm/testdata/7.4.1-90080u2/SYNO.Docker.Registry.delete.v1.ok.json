@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Docker.Registry",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,59 @@
+name: Bug report
+description: A resource, data source or action does not behave as documented
+labels: [bug]
+body:
+  - type: input
+    id: type
+    attributes:
+      label: Resource, data source or action
+      description: The full type name.
+      placeholder: synology_share
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: The provider version, your Terraform version, and the DSM version with its update number (Control Panel > Info Center, or `synology_system_info`).
+      placeholder: 0.1.0 / Terraform 1.17.3 / DSM 7.4.1-90080 Update 2
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: >-
+        The smallest configuration that reproduces it. **Never paste a password, token, private key or
+        sharing-link URL, and redact real hostnames, IP addresses, domains, account and shared-folder
+        names and serial numbers**: this is a public repository. `nas.example.com` and
+        `tfacc-` names are fine stand-ins.
+      render: hcl
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Plan or apply output
+      description: >-
+        Redact as above. With `TF_LOG=DEBUG`, the provider's own log lines are the useful part; it
+        never logs secrets or DSM's reply bodies, but check before pasting.
+      render: text
+
+  - type: checkboxes
+    id: drift
+    attributes:
+      label: Is this a perpetual diff?
+      description: >-
+        A plan that never converges: every run shows the same change with no configuration change.
+      options:
+        - label: A plan repeats the same change on every run

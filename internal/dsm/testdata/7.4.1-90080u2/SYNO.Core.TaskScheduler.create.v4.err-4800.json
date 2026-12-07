@@ -1,0 +1,27 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "error_code": 4800,
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "extra",
+    "method",
+    "name",
+    "owner",
+    "real_owner",
+    "schedule",
+    "type",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": "string"
+    },
+    "success": "bool"
+  },
+  "version": 4
+}

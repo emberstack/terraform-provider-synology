@@ -1,0 +1,38 @@
+{
+  "api": "SYNO.Finder.FileIndexing.Folder",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "direction",
+    "method",
+    "offset",
+    "sort_by",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "folder": [
+        {
+          "audio": "bool",
+          "document": "bool",
+          "group": "string",
+          "name": "string",
+          "owner": "string",
+          "path": "string",
+          "paused": "bool",
+          "photo": "bool",
+          "privileged": "bool",
+          "share_path_before_pause": "string",
+          "video": "bool",
+          "volume_to_be_clean": "string"
+        }
+      ],
+      "offset": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

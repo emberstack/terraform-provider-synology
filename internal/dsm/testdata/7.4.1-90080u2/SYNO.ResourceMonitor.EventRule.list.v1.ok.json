@@ -1,0 +1,32 @@
+{
+  "api": "SYNO.ResourceMonitor.EventRule",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "rules": [
+        {
+          "enable": "bool",
+          "hash": "string",
+          "id": "string",
+          "name": "string",
+          "resource": "number",
+          "service": "string",
+          "severity": "number",
+          "threshold": "number",
+          "type": "number"
+        }
+      ],
+      "support_internal": "number",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

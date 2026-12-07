@@ -1,0 +1,30 @@
+{
+  "api": "SYNO.Core.Notification.Advance.FilterSettings",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "All": [
+        {
+          "appid": "string",
+          "format": "string",
+          "group": "string",
+          "level": "string",
+          "name": "string",
+          "source": "string",
+          "tag": "string",
+          "title": "string",
+          "warnPercent": "number"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.FileServ.SMB",
+  "error_code": 2001,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_dirsort",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

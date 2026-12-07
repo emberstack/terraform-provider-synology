@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.Core.User.UsernamePolicy",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": [
+      "string"
+    ],
+    "success": "bool"
+  },
+  "version": 1
+}

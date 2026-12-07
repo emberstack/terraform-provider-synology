@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.Share.Snapshot",
+  "error_code": 402,
+  "http_status": 200,
+  "method": "get_share_conf",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "sharesnapinfo",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

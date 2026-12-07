@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.FileServ.SMB",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_delete_vetofiles",
+    "enable_dirsort",
+    "enable_durable_handles",
+    "enable_op_lock",
+    "enable_samba",
+    "enable_smb2_leases",
+    "enable_smb3_directory_leasing",
+    "enable_vetofile",
+    "method",
+    "smb3_directory_leasing_scope",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 3
+}

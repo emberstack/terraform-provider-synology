@@ -1,0 +1,33 @@
+{
+  "api": "SYNO.Core.EventScheduler",
+  "http_status": 200,
+  "method": "result_list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "task_name",
+    "version"
+  ],
+  "response": {
+    "data": [
+      {
+        "event_fire_time": "string",
+        "exit_info": {
+          "exit_code": "number",
+          "exit_type": "string"
+        },
+        "extra": {},
+        "pid": "number",
+        "result_id": "number",
+        "run_time_env": {},
+        "start_time": "string",
+        "stop_time": "string",
+        "task_name": "string",
+        "trigger_event": "string"
+      }
+    ],
+    "success": "bool"
+  },
+  "version": 1
+}

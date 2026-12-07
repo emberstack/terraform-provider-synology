@@ -1,0 +1,31 @@
+{
+  "api": "SYNO.ResourceMonitor.EventRule",
+  "error_code": 6106,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "method",
+    "resource",
+    "service",
+    "severity",
+    "threshold",
+    "type",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "err_key": "string",
+        "err_line": "number",
+        "err_msg": "string",
+        "err_session": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

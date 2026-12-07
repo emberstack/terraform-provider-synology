@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.RecycleBin",
+  "http_status": 200,
+  "method": "start",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "is_cleaning": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

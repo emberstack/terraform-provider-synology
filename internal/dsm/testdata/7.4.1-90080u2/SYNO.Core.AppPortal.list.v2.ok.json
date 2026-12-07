@@ -1,0 +1,38 @@
+{
+  "api": "SYNO.Core.AppPortal",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "additional",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "portal": [
+        {
+          "acl": "null",
+          "additional": {
+            "default_setting": {
+              "alias": "string",
+              "fqdn": "string",
+              "hsts": "bool",
+              "http_port": "number",
+              "https_port": "number"
+            }
+          },
+          "alias": "string",
+          "display_name": "string",
+          "enable_redirect": "bool",
+          "fqdn": "null",
+          "hsts": "bool",
+          "id": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

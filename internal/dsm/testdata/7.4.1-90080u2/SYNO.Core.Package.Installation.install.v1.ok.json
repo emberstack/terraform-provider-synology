@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.Package.Installation",
+  "http_status": 200,
+  "method": "install",
+  "request_keys": [
+    "_sid",
+    "api",
+    "beta",
+    "blqinst",
+    "installrunpackage",
+    "is_syno",
+    "method",
+    "name",
+    "version",
+    "volume_path"
+  ],
+  "response": {
+    "data": {
+      "progress": "number",
+      "taskid": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

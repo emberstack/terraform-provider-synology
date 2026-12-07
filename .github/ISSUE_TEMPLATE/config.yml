@@ -1,0 +1,4 @@
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/emberstack/terraform-provider-synology/security/advisories/new
+    about: Report it privately, never in a public issue. See SECURITY.md.

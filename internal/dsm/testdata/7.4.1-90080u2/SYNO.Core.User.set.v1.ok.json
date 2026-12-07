@@ -1,0 +1,27 @@
+{
+  "api": "SYNO.Core.User",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "cannot_chg_passwd",
+    "description",
+    "email",
+    "expired",
+    "method",
+    "name",
+    "passwd_never_expire",
+    "password",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "name": "string",
+      "password_last_change": "number",
+      "uid": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

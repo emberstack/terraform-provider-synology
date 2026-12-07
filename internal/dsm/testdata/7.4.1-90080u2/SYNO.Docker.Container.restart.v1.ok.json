@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Docker.Container",
+  "http_status": 200,
+  "method": "restart",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "cpu": "number",
+      "memory": "number",
+      "memoryPercent": "number",
+      "name": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.Core.Network.OVS",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_ovs": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

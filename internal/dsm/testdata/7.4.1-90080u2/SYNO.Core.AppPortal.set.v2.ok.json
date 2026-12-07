@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.AppPortal",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "acl",
+    "alias",
+    "api",
+    "display_name",
+    "enable_redirect",
+    "fqdn",
+    "hsts",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 2
+}

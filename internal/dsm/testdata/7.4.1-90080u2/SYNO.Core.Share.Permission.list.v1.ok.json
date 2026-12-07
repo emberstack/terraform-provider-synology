@@ -1,0 +1,35 @@
+{
+  "api": "SYNO.Core.Share.Permission",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "action",
+    "api",
+    "limit",
+    "method",
+    "name",
+    "offset",
+    "user_group_type",
+    "version",
+    "with_inherit"
+  ],
+  "response": {
+    "data": {
+      "items": [
+        {
+          "inherit": "string",
+          "is_admin": "bool",
+          "is_custom": "bool",
+          "is_deny": "bool",
+          "is_readonly": "bool",
+          "is_writable": "bool",
+          "name": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

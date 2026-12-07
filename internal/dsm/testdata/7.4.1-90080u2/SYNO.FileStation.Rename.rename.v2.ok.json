@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.FileStation.Rename",
+  "http_status": 200,
+  "method": "rename",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "path",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "files": [
+        {
+          "isdir": "bool",
+          "name": "string",
+          "path": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

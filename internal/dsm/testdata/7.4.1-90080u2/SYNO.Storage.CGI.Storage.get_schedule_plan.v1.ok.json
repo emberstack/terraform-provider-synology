@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Storage.CGI.Storage",
+  "http_status": 200,
+  "method": "get_schedule_plan",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "schedule": {
+        "interval": "number",
+        "next_start_time": "number",
+        "run_time_option": "string",
+        "sche_is_running": "bool",
+        "sche_pool_order": [
+          "string"
+        ],
+        "schedule_enabled": "number",
+        "schedule_plan": "string",
+        "start_time": "number"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

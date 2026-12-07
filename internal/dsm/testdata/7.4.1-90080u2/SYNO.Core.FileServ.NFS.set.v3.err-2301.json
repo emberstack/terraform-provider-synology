@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.FileServ.NFS",
+  "error_code": 2301,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_nfs_v4",
+    "enabled_minor_ver",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

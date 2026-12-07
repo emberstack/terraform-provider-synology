@@ -1,0 +1,31 @@
+{
+  "api": "SYNO.Core.AppPriv.Rule",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "app_id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "rules": [
+        {
+          "allow_ip": [
+            "string"
+          ],
+          "app_id": "string",
+          "deny_ip": [
+            "string"
+          ],
+          "entity_name": "string",
+          "entity_type": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

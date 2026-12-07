@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Notification.Advance.FilterSettings.Template",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "settings",
+    "template_name",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "template_id": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

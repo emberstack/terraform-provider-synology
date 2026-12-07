@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.SupportService.Setting",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "fast_support": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,52 @@
+{
+  "api": "SYNO.Core.Quota",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "subject_type",
+    "support_share_quota",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "group_quota": [
+        {
+          "deduped": "bool",
+          "quota_status": "string",
+          "shares": [
+            {
+              "description": "string",
+              "name": "string",
+              "quota": "number"
+            }
+          ],
+          "support_share_quota": "bool",
+          "volume": "string"
+        }
+      ],
+      "user_quota": [
+        {
+          "deduped": "bool",
+          "quota_status": "string",
+          "shares": [
+            {
+              "description": "string",
+              "group_limit": "number",
+              "name": "string",
+              "quota": "number",
+              "used": "number"
+            }
+          ],
+          "support_share_quota": "bool",
+          "volume": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

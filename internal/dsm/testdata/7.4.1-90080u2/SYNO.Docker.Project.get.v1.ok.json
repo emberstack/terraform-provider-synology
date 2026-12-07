@@ -1,0 +1,40 @@
+{
+  "api": "SYNO.Docker.Project",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "containerIds": [
+        "string"
+      ],
+      "containers": [
+        "mixed"
+      ],
+      "content": "string",
+      "created_at": "string",
+      "enable_service_portal": "bool",
+      "id": "string",
+      "is_package": "bool",
+      "name": "string",
+      "path": "string",
+      "service_portal_name": "string",
+      "service_portal_port": "number",
+      "service_portal_protocol": "string",
+      "services": "null",
+      "share_path": "string",
+      "state": "string",
+      "status": "string",
+      "updated_at": "string",
+      "version": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

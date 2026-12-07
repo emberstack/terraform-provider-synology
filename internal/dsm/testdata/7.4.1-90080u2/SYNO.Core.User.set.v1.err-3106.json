@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.User",
+  "error_code": 3106,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "description",
+    "email",
+    "method",
+    "name",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

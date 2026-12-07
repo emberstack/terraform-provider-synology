@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Backup.Config.AutoBackup",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable": "bool",
+      "enc_method": "string",
+      "last_status": "string",
+      "myds_account": "string",
+      "pwd": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.Certificate.CRT",
+  "http_status": 200,
+  "method": "delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "ids",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "restart_httpd": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

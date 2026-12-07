@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.MediaIndexing.ThumbnailQuality",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "packages": [],
+      "thumbnail_quality": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

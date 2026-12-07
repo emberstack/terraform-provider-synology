@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.ACL",
+  "http_status": 200,
+  "method": "check_self_denied",
+  "request_keys": [
+    "_sid",
+    "acl_recur",
+    "api",
+    "change_acl",
+    "dirPaths",
+    "file_path",
+    "files",
+    "inherited",
+    "method",
+    "rules",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "is_denied": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

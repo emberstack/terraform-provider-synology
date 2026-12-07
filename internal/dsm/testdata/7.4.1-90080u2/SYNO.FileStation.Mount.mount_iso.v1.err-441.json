@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.FileStation.Mount",
+  "error_code": 441,
+  "http_status": 200,
+  "method": "mount_iso",
+  "request_keys": [
+    "_sid",
+    "api",
+    "auto_mount",
+    "method",
+    "mount_point",
+    "source",
+    "user_set",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

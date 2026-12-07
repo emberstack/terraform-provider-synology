@@ -1,0 +1,55 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "real_owner",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "action": "string",
+      "can_edit_name": "bool",
+      "can_edit_owner": "bool",
+      "enable": "bool",
+      "extra": {
+        "notify_enable": "bool",
+        "notify_if_error": "bool",
+        "notify_mail": "string",
+        "script": "string"
+      },
+      "id": "number",
+      "name": "string",
+      "owner": "string",
+      "real_owner": "string",
+      "schedule": {
+        "date": "string",
+        "date_type": "number",
+        "hour": "number",
+        "last_work_hour": "number",
+        "minute": "number",
+        "monthly_week": [
+          "string"
+        ],
+        "repeat_date": "number",
+        "repeat_hour": "number",
+        "repeat_hour_store_config": [
+          "number"
+        ],
+        "repeat_min": "number",
+        "repeat_min_store_config": [
+          "number"
+        ],
+        "version": "number",
+        "week_day": "string"
+      },
+      "type": "string"
+    },
+    "success": "bool"
+  },
+  "version": 4
+}

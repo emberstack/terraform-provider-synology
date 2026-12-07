@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Backup.Service.NetworkBackup",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable": "bool",
+      "enable_custom_config": "bool",
+      "enable_rsync_account": "bool",
+      "rsync_sshd_port": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

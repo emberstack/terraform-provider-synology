@@ -1,0 +1,28 @@
+{
+  "api": "SYNO.Core.Region.NTP",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "date": "string",
+      "date_format": "string",
+      "enable_ntp": "string",
+      "hour": "number",
+      "minute": "number",
+      "now": "string",
+      "second": "number",
+      "server": "string",
+      "time_format": "string",
+      "timestamp": "number",
+      "timezone": "string"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

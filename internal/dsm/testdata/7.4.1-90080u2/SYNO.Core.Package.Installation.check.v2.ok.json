@@ -1,0 +1,42 @@
+{
+  "api": "SYNO.Core.Package.Installation",
+  "http_status": 200,
+  "method": "check",
+  "request_keys": [
+    "_sid",
+    "api",
+    "blCheckDep",
+    "blupgrade",
+    "breakpkgs",
+    "conflictpkgs",
+    "deppkgs",
+    "depsers",
+    "id",
+    "install_on_cold_storage",
+    "install_type",
+    "method",
+    "replacepkgs",
+    "size",
+    "ver",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "is_occupied": "bool",
+      "volume_count": "number",
+      "volume_list": [
+        {
+          "desc": "string",
+          "display": "string",
+          "mount_point": "string",
+          "size_free": "string",
+          "size_total": "string",
+          "vol_desc": "string",
+          "volume_features": []
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

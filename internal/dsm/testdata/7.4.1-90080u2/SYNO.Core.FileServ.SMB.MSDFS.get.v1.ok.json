@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.Core.FileServ.SMB.MSDFS",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "max_rules": "number",
+      "rules": [
+        {
+          "enabled": "bool",
+          "link_name": "string",
+          "link_to": "string",
+          "source_folder": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

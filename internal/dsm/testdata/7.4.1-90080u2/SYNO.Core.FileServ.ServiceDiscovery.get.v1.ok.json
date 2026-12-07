@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.FileServ.ServiceDiscovery",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_afp_time_machine": "bool",
+      "enable_smb_time_machine": "bool",
+      "time_machine_disable_shares": [],
+      "time_machine_shares": [
+        "string"
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.Core.FileServ.FTP.ChrootUser",
+  "http_status": 200,
+  "method": "load",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "rules": [
+        {
+          "name": "string",
+          "path": "string",
+          "path_exist": "bool",
+          "type": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

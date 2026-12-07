@@ -1,0 +1,41 @@
+{
+  "api": "SYNO.Core.CurrentConnection",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "limit",
+    "method",
+    "offset",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "items": [
+        {
+          "can_be_kicked": "bool",
+          "descr": "string",
+          "did": "string",
+          "first_login_time": "string",
+          "from": "string",
+          "is_amfa": "bool",
+          "is_current_connected": "bool",
+          "is_otp_trusted": "bool",
+          "location": "string",
+          "pid": "number",
+          "protocol": "string",
+          "time": "string",
+          "type": "string",
+          "user_agent": "string",
+          "user_can_be_disabled": "bool",
+          "who": "string"
+        }
+      ],
+      "systime": "string",
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

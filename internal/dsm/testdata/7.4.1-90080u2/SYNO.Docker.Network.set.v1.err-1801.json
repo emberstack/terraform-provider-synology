@@ -1,0 +1,35 @@
+{
+  "api": "SYNO.Docker.Network",
+  "error_code": 1801,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "containers",
+    "method",
+    "networkName",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "add_failed": [
+          {
+            "container": "string",
+            "errMsg": "string",
+            "statusCode": "number"
+          }
+        ],
+        "add_succeed": [],
+        "remove_failed": [],
+        "remove_succeed": [
+          "string"
+        ]
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

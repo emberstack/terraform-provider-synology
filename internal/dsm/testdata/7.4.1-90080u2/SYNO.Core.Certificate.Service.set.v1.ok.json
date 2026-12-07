@@ -1,0 +1,19 @@
+{
+  "api": "SYNO.Core.Certificate.Service",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "settings",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "restart_httpd": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

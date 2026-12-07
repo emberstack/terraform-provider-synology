@@ -1,0 +1,96 @@
+# GoReleaser — https://goreleaser.com
+#
+# Builds the release the Terraform Registry reads: one zip per platform, the
+# SHA256SUMS file, its detached binary GPG signature and the manifest, under the
+# names the registry requires. Three choices are deliberate:
+#
+# - No `go mod tidy` hook. A release must build the commit CI tested, not a
+#   tree the release itself rewrote; CI fails an untidy go.mod instead.
+# - The release is created as a draft. The pipeline verifies the uploaded
+#   assets and only then publishes it, which creates the tag and lets the
+#   registry's webhook see a complete release (DEVELOPMENT.md#the-release-job).
+# - No changelog: the pipeline passes git-cliff's notes (cliff.toml).
+#
+# Local check without signing or publishing: `task release:snapshot`.
+
+version: 2
+
+builds:
+  - env:
+      # No cgo: static binaries that run wherever Terraform does, including
+      # HCP Terraform and CI images without system libraries.
+      - CGO_ENABLED=0
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      # main.version is what the provider reports to Terraform.
+      - "-s -w -X main.version={{ .Version }}"
+    goos:
+      - freebsd
+      - windows
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - "386"
+      - arm
+      - arm64
+      - s390x
+    ignore:
+      # darwin/arm is no Go target at all; listed so the matrix says so
+      # rather than leaving GoReleaser to drop it.
+      - goos: darwin
+        goarch: arm
+      - goos: darwin
+        goarch: "386"
+      - goos: darwin
+        goarch: s390x
+      - goos: freebsd
+        goarch: s390x
+      - goos: windows
+        goarch: arm
+      - goos: windows
+        goarch: s390x
+    # The registry requires terraform-provider-<name>_v<version> inside the zip.
+    binary: "{{ .ProjectName }}_v{{ .Version }}"
+
+archives:
+  - formats:
+      - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
+
+signs:
+  # The registry wants a binary (not ASCII-armored) detached signature of the
+  # checksums file. GPG_FINGERPRINT comes from the key the pipeline imports.
+  - artifacts: checksum
+    args:
+      - "--batch"
+      - "--local-user"
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - "--output"
+      - "${signature}"
+      - "--detach-sign"
+      - "${artifact}"
+
+release:
+  draft: true
+  # A failed run leaves its draft behind; the next run for the same version
+  # replaces it instead of adding a second one.
+  replace_existing_draft: true
+  # The tag does not exist on GitHub until the draft is published. This is the
+  # commit GitHub creates it at.
+  target_commitish: "{{ .FullCommit }}"
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
+
+changelog:
+  disable: true

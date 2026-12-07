@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.FileServ.FTP",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "custom_port",
+    "custom_port_range",
+    "enable_flow_ctrl",
+    "enable_ftp",
+    "enable_ftps",
+    "max_conn_per_ip",
+    "maxuploadrate",
+    "method",
+    "portnum",
+    "timeout",
+    "utf8_mode",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 3
+}

@@ -1,0 +1,62 @@
+{
+  "api": "SYNO.Core.System",
+  "http_status": 200,
+  "method": "info",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "type",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "cpu_clock_speed": "number",
+      "cpu_cores": "string",
+      "cpu_family": "string",
+      "cpu_series": "string",
+      "cpu_vendor": "string",
+      "dns": "string",
+      "enabled_domain": "bool",
+      "enabled_ntp": "bool",
+      "enabled_samba": "bool",
+      "external_pci_slot_info": [],
+      "firmware_date": "string",
+      "firmware_ver": "string",
+      "gateway": "string",
+      "hostname": "string",
+      "model": "string",
+      "nif": [
+        {
+          "addr": "string",
+          "duplex": "bool",
+          "id": "string",
+          "mac": "string",
+          "mask": "string",
+          "mtu": "number",
+          "speed": "number",
+          "status": "string",
+          "type": "string",
+          "use_dhcp": "bool"
+        }
+      ],
+      "ntp_server": "string",
+      "ram_size": "number",
+      "rp1": "number",
+      "rp2": "number",
+      "sata_dev": [],
+      "serial": "string",
+      "support_esata": "string",
+      "support_rp": "bool",
+      "time": "string",
+      "time_zone": "string",
+      "time_zone_desc": "string",
+      "up_time": "string",
+      "usb_dev": [],
+      "wins": "string",
+      "workgroup": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Docker.Project",
+  "http_status": 200,
+  "method": "log",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": "string",
+    "success": "bool"
+  },
+  "version": 1
+}

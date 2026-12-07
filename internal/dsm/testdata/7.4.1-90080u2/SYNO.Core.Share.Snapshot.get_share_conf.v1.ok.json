@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.Share.Snapshot",
+  "http_status": 200,
+  "method": "get_share_conf",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "sharesnapinfo",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "enable_snapshot_browsing": "bool",
+      "snapshot_local_time_format": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

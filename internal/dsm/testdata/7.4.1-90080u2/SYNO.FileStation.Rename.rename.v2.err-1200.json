@@ -1,0 +1,27 @@
+{
+  "api": "SYNO.FileStation.Rename",
+  "error_code": 1200,
+  "http_status": 200,
+  "method": "rename",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "path",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": [
+        {
+          "code": "number",
+          "path": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

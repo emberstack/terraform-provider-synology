@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Storage.CGI.Storage",
+  "http_status": 200,
+  "method": "get_space_reclaim_schedule",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "delay_end_time": "number",
+      "run_time_option": "string",
+      "schedule_table": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,17 @@
+{
+  "api": "SYNO.Core.Share.PermissionReport",
+  "http_status": 200,
+  "method": "export_stop",
+  "request_keys": [
+    "_sid",
+    "api",
+    "bg_taskid",
+    "method",
+    "task_id",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

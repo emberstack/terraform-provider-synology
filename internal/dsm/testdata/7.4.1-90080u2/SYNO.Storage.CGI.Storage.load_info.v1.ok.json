@@ -1,0 +1,236 @@
+{
+  "api": "SYNO.Storage.CGI.Storage",
+  "http_status": 200,
+  "method": "load_info",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "detected_pools": [],
+      "disks": [],
+      "env": {
+        "batchtask": {
+          "max_task": "number",
+          "remain_task": "number"
+        },
+        "bay_number": "string",
+        "cache_max_ssd_num": "number",
+        "data_scrubbing": {
+          "sche_enabled": "string",
+          "sche_pool_order": [
+            "string"
+          ],
+          "sche_status": "string"
+        },
+        "dedupeMemoryCheck": "bool",
+        "eunits": [],
+        "fs_acting": "bool",
+        "hideExtraLineCharts": "bool",
+        "is_space_actioning": "bool",
+        "limit_fs_bytes_high_end": "string",
+        "limit_fs_bytes_peta": "string",
+        "m2_card_info": [],
+        "max_fs_bytes": "string",
+        "model_name": "string",
+        "multipathMismatch": "bool",
+        "multipathStatus": "string",
+        "multipathSupport": "bool",
+        "multipathTypeMismatch": "bool",
+        "showpooltab": "bool",
+        "space_size_limit": {
+          "allocatable_size": "number",
+          "is_limited": "bool",
+          "size_limit": "number"
+        },
+        "storageMachineInfo": [
+          {
+            "imgCfg": "string",
+            "isInternal": "bool",
+            "isSAS": "bool",
+            "machineSerial": "string",
+            "machineStatus": "string",
+            "modelName": "string",
+            "nameStr": "string",
+            "order": "number",
+            "ports": []
+          }
+        ],
+        "support": {
+          "ebox": "bool",
+          "raid_cross": "bool",
+          "sysdef": "bool"
+        },
+        "support_volume_encryption": "bool",
+        "unique_key": "string"
+      },
+      "missing_pools": [],
+      "overview_data": {
+        "incompatible_eunit": [],
+        "pools_to_show": {
+          "detected_pool": [],
+          "storage_pool": []
+        },
+        "sample_level_str": {
+          "attention": "string",
+          "danger": "string",
+          "normal": "string"
+        },
+        "space_affect_by_eunit_lost": "bool",
+        "space_affect_by_location_mismatch": "bool",
+        "status_level": "string"
+      },
+      "ports": [],
+      "storagePools": [],
+      "volumes": [
+        {
+          "atime_checked": "bool",
+          "atime_opt": "string",
+          "cacheStatus": "string",
+          "cache_advisor_running": "bool",
+          "cache_disks": [],
+          "can_assemble": "bool",
+          "can_do": {},
+          "compatibility": "bool",
+          "container": "string",
+          "data_scrubbing": {
+            "can_do_manual": "bool",
+            "can_do_schedule": "bool",
+            "reason": "string"
+          },
+          "dedup_info": {
+            "btn_alert": "string",
+            "last_run_time": "number",
+            "saving_status": "string",
+            "show": "bool",
+            "show_config_btn": "bool",
+            "status": "string",
+            "total": "number",
+            "used": "number"
+          },
+          "deploy_path": "string",
+          "desc": "string",
+          "device_type": "string",
+          "disk_failure_number": "number",
+          "disks": [],
+          "drive_type": "number",
+          "exist_before_update": "bool",
+          "fs_type": "string",
+          "id": "string",
+          "is_acting": "bool",
+          "is_actioning": "bool",
+          "is_backgroundbuilding": "bool",
+          "is_encrypted": "bool",
+          "is_hcl_migrated": "bool",
+          "is_inode_full": "bool",
+          "is_locked": "bool",
+          "is_scheduled": "bool",
+          "is_vault_contain_key": "bool",
+          "is_writable": "bool",
+          "last_done_time": "number",
+          "limited_disk_number": "number",
+          "max_fs_size": "string",
+          "metadata_cache_hard_lower_bound_byte": "number",
+          "metadata_cache_option_show": "bool",
+          "missing_drives": [],
+          "next_schedule_time": "number",
+          "notes": [],
+          "num_id": "number",
+          "pool_path": "string",
+          "progress": {
+            "cur_step": "number",
+            "is_resync_speed_limited": "bool",
+            "percent": "string",
+            "remaining_time": "number",
+            "step": "string",
+            "total_step": "number"
+          },
+          "raidType": "string",
+          "reduction_info": {
+            "config_alert": "string",
+            "config_show_btn": "bool",
+            "inline_compression_num": "number",
+            "mode": "string",
+            "reduction_share_num": "number",
+            "run_btn_state": "string",
+            "run_progress": "string",
+            "saving_status": "string",
+            "show": "bool",
+            "status": "string",
+            "total": "number",
+            "used": "number"
+          },
+          "repair_action": "string",
+          "scrubbingStatus": "string",
+          "show_assemble_btn": "bool",
+          "size": {
+            "free_inode": "string",
+            "total": "string",
+            "total_device": "string",
+            "total_inode": "string",
+            "used": "string"
+          },
+          "space_path": "string",
+          "space_status": {
+            "detail": "string",
+            "show_attention": "bool",
+            "show_danger": "bool",
+            "show_flag_detail": "string",
+            "status": "string",
+            "summary_status": "string"
+          },
+          "ssd_trim": {
+            "support": "string"
+          },
+          "status": "string",
+          "suggestions": [],
+          "summary_status": "string",
+          "timebackup": "bool",
+          "used_by_gluster": "bool",
+          "uuid": "string",
+          "vol_attribute": "string",
+          "vol_desc": "string",
+          "vol_path": "string",
+          "vspace_can_do": {
+            "drbd": {
+              "resize": {
+                "can_do": "bool",
+                "errCode": "number",
+                "stopService": "bool"
+              }
+            },
+            "flashcache": {
+              "apply": {
+                "can_do": "bool",
+                "errCode": "number",
+                "stopService": "bool"
+              },
+              "remove": {
+                "can_do": "bool",
+                "errCode": "number",
+                "stopService": "bool"
+              },
+              "resize": {
+                "can_do": "bool",
+                "errCode": "number",
+                "stopService": "bool"
+              }
+            },
+            "snapshot": {
+              "resize": {
+                "can_do": "bool",
+                "errCode": "number",
+                "stopService": "bool"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

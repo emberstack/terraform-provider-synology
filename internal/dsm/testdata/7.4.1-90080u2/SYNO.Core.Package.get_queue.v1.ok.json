@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.Core.Package",
+  "http_status": 200,
+  "method": "get_queue",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "operations",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "steps": [
+        {
+          "beta": "bool",
+          "operation": "string",
+          "pkg": "string",
+          "version": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

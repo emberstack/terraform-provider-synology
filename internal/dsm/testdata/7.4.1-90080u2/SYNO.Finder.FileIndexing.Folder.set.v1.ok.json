@@ -1,0 +1,16 @@
+{
+  "api": "SYNO.Finder.FileIndexing.Folder",
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "folder",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

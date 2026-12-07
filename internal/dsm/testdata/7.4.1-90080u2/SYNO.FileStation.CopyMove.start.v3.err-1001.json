@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.FileStation.CopyMove",
+  "error_code": 1001,
+  "http_status": 200,
+  "method": "start",
+  "request_keys": [
+    "_sid",
+    "accurate_progress",
+    "api",
+    "dest_folder_path",
+    "method",
+    "path",
+    "remove_src",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": [
+        {
+          "code": "number",
+          "path": "string"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

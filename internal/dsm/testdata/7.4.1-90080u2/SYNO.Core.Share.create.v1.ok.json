@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Share",
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "shareinfo",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "name": "string"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

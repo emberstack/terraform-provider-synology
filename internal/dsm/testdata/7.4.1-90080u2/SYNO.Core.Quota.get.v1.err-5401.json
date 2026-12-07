@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.Quota",
+  "error_code": 5401,
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "name",
+    "subject_type",
+    "support_share_quota",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.Core.AppPortal.Config",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "show_titlebar": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}
