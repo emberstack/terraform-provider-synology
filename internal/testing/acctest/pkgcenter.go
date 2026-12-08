@@ -119,3 +119,52 @@ func sweepPackage(t *testing.T, c *client.Client, id string) error {
 
 	return nil
 }
+
+// packageCenterKeys are the Package Center settings tests change.
+var packageCenterKeys = []string{"enable_dsm", "enable_autoupdate", "autoupdateall", "autoupdateimportant"}
+
+// PackageCenterSnapshot restores Package Center's desktop notifications and
+// automatic-update policy when the test ends, key by key as DSM held them,
+// and returns the settings before the test. It skips the test while DSM's
+// policy is chosen per package, which the test could not put back.
+func PackageCenterSnapshot(t *testing.T, c *client.Client) dsmpkgcenter.Settings {
+	t.Helper()
+
+	before, err := dsmpkgcenter.GetSettings(context.Background(), c)
+	if err != nil {
+		t.Fatalf("reading Package Center's settings before the test: %v", err)
+	}
+
+	if before.AutoUpdate == dsmpkgcenter.AutoUpdateCustom || before.AutoUpdate == "" {
+		t.Skipf("Package Center's automatic-update policy is %q, which the test could not restore", before.AutoUpdate)
+	}
+
+	SettingsSnapshot(t, func(ctx context.Context) (map[string]bool, error) {
+		var all map[string]any
+		if err := c.Call(ctx, dsmpkgcenter.MethodSettings, client.Params{"option": ""}, &all); err != nil {
+			return nil, err
+		}
+
+		keys := map[string]bool{}
+
+		for _, k := range packageCenterKeys {
+			v, ok := all[k].(bool)
+			if !ok {
+				return nil, kit.Problemf("Package Center's settings have no boolean %s", k)
+			}
+
+			keys[k] = v
+		}
+
+		return keys, nil
+	}, func(ctx context.Context, keys map[string]bool) error {
+		params := client.Params{}
+		for k, v := range keys {
+			params[k] = v
+		}
+
+		return c.Call(ctx, dsmpkgcenter.MethodSetSettings, params, nil)
+	})
+
+	return before
+}

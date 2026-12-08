@@ -57,6 +57,8 @@ func TestPackageSettingsLifecycle(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(settingsRes, "id", "package_center"),
 					resource.TestCheckResourceAttr(settingsRes, "notify_on_desktop", "true"),
+					// enable_autoupdate decides, whatever autoupdateimportant says.
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "off"),
 					calls(f, "SYNO.Core.Package.Setting.set", 0),
 				),
 			},
@@ -130,4 +132,131 @@ func TestPackageSettingsNeedTheSettingsOptIn(t *testing.T) {
 	if got := f.Calls("SYNO.Core.Package.Setting.set"); got != 0 {
 		t.Errorf("%d settings writes reached DSM", got)
 	}
+}
+
+// policyKeys checks the three keys DSM keeps the automatic-update policy in.
+func policyKeys(f *dsmfake.Fake, enable, all, important bool) resource.TestCheckFunc {
+	return resource.ComposeAggregateTestCheckFunc(
+		setting(f, "enable_autoupdate", enable), setting(f, "autoupdateall", all), setting(f, "autoupdateimportant", important),
+	)
+}
+
+func policyConfig(f *dsmfake.Fake, policy string) string {
+	return settingsConfig(f, "  auto_update = \""+policy+"\"\n")
+}
+
+func TestPackageSettingsAutoUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	policySent := []string{"autoupdateall", "autoupdateimportant", "enable_autoupdate"}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, provider.EnvAccWritePrefix, "tfacc-", provider.EnvAccWriteSettings, "1")),
+		Steps: []resource.TestStep{
+			{
+				// DSM already has the policy: nothing is sent.
+				Config: policyConfig(f, "off"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "off"),
+					resource.TestCheckResourceAttr(settingsRes, "notify_on_desktop", "true"),
+					calls(f, "SYNO.Core.Package.Setting.set", 0),
+				),
+			},
+			{
+				Config: policyConfig(f, "important"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "important"),
+					policyKeys(f, true, false, true),
+					sentOnly(f, policySent...),
+					// What the provider does not manage stays.
+					setting(f, "enable_dsm", true),
+					setting(f, "update_channel", true),
+					setting(f, "enable_email", false),
+				),
+			},
+			{
+				// Off keeps autoupdateimportant as it was, as DSM does.
+				Config: policyConfig(f, "off"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "off"),
+					policyKeys(f, false, false, true),
+					sentOnly(f, policySent...),
+				),
+			},
+			{
+				Config: policyConfig(f, "all"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "all"),
+					policyKeys(f, true, true, false),
+					sentOnly(f, policySent...),
+				),
+			},
+			{
+				// Both settings go in one write.
+				Config: settingsConfig(f, "  notify_on_desktop = false\n  auto_update = \"off\"\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "off"),
+					resource.TestCheckResourceAttr(settingsRes, "notify_on_desktop", "false"),
+					policyKeys(f, false, false, false),
+					setting(f, "enable_dsm", false),
+					sentOnly(f, append(policySent, "enable_dsm")...),
+					calls(f, "SYNO.Core.Package.Setting.set", 4),
+				),
+			},
+			{
+				// A policy changed in DSM is put back.
+				PreConfig: func() {
+					f.SetPackageSetting("enable_autoupdate", true)
+					f.SetPackageSetting("autoupdateall", true)
+				},
+				Config: settingsConfig(f, "  notify_on_desktop = false\n  auto_update = \"off\"\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					policyKeys(f, false, false, false),
+					sentOnly(f, policySent...),
+					calls(f, "SYNO.Core.Package.Setting.set", 5),
+				),
+			},
+		},
+	})
+}
+
+func TestPackageSettingsCustomAutoUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	// A policy chosen per package.
+	f.SetPackageSetting("enable_autoupdate", true)
+	f.SetPackageSetting("autoupdateimportant", false)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, provider.EnvAccWritePrefix, "tfacc-", provider.EnvAccWriteSettings, "1")),
+		Steps: []resource.TestStep{
+			{
+				// Unset, it shows as custom and nothing is sent.
+				Config: settingsConfig(f, ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "custom"),
+					calls(f, "SYNO.Core.Package.Setting.set", 0),
+				),
+			},
+			{
+				Config:      policyConfig(f, "custom"),
+				ExpectError: regexp.MustCompile(`Invalid auto_update`),
+			},
+			{
+				Config:      policyConfig(f, "latest"),
+				ExpectError: regexp.MustCompile(`Invalid auto_update`),
+			},
+			{
+				// Another policy replaces it.
+				Config: policyConfig(f, "important"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", "important"),
+					policyKeys(f, true, false, true),
+					calls(f, "SYNO.Core.Package.Setting.set", 1),
+				),
+			},
+		},
+	})
 }

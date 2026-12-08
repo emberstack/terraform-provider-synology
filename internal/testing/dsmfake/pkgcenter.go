@@ -32,6 +32,22 @@ var pkgAPIs = []string{
 	"SYNO.Core.Package.Uninstallation", "SYNO.Core.Package.Eula", "SYNO.Core.Package.Setting",
 }
 
+// pkgSettable are the Package Center settings the provider writes.
+var pkgSettable = map[string]bool{"enable_dsm": true, "enable_autoupdate": true, "autoupdateall": true, "autoupdateimportant": true}
+
+// countKeys counts the keys of m among keys.
+func countKeys(m map[string]any, keys ...string) int {
+	n := 0
+
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			n++
+		}
+	}
+
+	return n
+}
+
 type fakePackage struct {
 	id, name, version, status, installType, path, dsmApps string
 	startable, ctlUninstall, uninstallPages               bool
@@ -331,12 +347,16 @@ func (f *Fake) pkgCenter(w http.ResponseWriter, api, method string, form url.Val
 		reply["volume_count"], reply["volume_list"], reply["volume_status"] = len(s.volumes), s.volumeList(), "unknown"
 		replyOK(w, reply)
 	case "SYNO.Core.Package.Setting.set":
+		sent := map[string]any{}
+
 		for key := range form {
 			if key == "api" || key == "version" || key == "method" || key == "_sid" {
 				continue
 			}
 
-			if _, known := s.settings[key]; !known || key == "mailset" || key == "trust_level" {
+			// The update channel, email notifications, per-package
+			// policies and what DSM computes are never written.
+			if !pkgSettable[key] {
 				f.t.Errorf("dsmfake: SYNO.Core.Package.Setting.set with %q, which the provider never sends", key)
 				replyFail(w, 101)
 
@@ -349,8 +369,25 @@ func (f *Fake) pkgCenter(w http.ResponseWriter, api, method string, form url.Val
 				return
 			}
 
-			s.settings[key] = v
+			sent[key] = v
 		}
+
+		// A policy is sent as Package Center's Auto-update tab sends it:
+		// its three keys together.
+		if n := countKeys(sent, "enable_autoupdate", "autoupdateall", "autoupdateimportant"); n != 0 && n != 3 {
+			f.t.Errorf("dsmfake: SYNO.Core.Package.Setting.set with %d of the three automatic-update keys", n)
+			replyFail(w, 101)
+
+			return
+		}
+
+		// Turning automatic updates off, DSM keeps autoupdateimportant as it
+		// was.
+		if sent["enable_autoupdate"] == false {
+			delete(sent, "autoupdateimportant")
+		}
+
+		maps.Copy(s.settings, sent)
 
 		replyOK(w, map[string]any{"enable_dsm": s.settings["enable_dsm"], "enable_email": s.settings["enable_email"], "update_channel": "stable"})
 	default:
@@ -638,4 +675,13 @@ func (f *Fake) PackageSetting(key string) any {
 	defer f.mu.Unlock()
 
 	return f.packages().settings[key]
+}
+
+// SetPackageSetting changes a Package Center setting, as a change made in
+// DSM would.
+func (f *Fake) SetPackageSetting(key string, v any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.packages().settings[key] = v
 }

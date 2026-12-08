@@ -96,8 +96,42 @@ func Uninstall(ctx context.Context, c *client.Client, p Package) error {
 	return c.Call(ctx, MethodUninstall, client.Params{"id": p.ID, "dsm_apps": p.DSMApps}, nil)
 }
 
-// SetNotifyOnDesktop sets whether DSM shows Package Center's notifications
-// on the desktop. Only that setting is sent.
-func SetNotifyOnDesktop(ctx context.Context, c *client.Client, on bool) error {
-	return c.Call(ctx, MethodSetSettings, client.Params{"enable_dsm": on}, nil)
+// SettingsChange is a write of Package Center's settings. A nil
+// NotifyOnDesktop and an empty AutoUpdate are not sent.
+type SettingsChange struct {
+	NotifyOnDesktop *bool
+	AutoUpdate      AutoUpdate
+}
+
+// autoUpdateKeys are the keys Package Center's Auto-update tab sends for a
+// policy: enable_autoupdate, autoupdateall, autoupdateimportant.
+var autoUpdateKeys = map[AutoUpdate][3]bool{
+	AutoUpdateOff:       {false, false, false},
+	AutoUpdateImportant: {true, false, true},
+	AutoUpdateAll:       {true, true, false},
+}
+
+// SetSettings sends the settings ch carries, and nothing else: never the
+// update channel, the email notifications or per-package policies.
+func SetSettings(ctx context.Context, c *client.Client, ch SettingsChange) error {
+	params := client.Params{}
+
+	if ch.NotifyOnDesktop != nil {
+		params["enable_dsm"] = *ch.NotifyOnDesktop
+	}
+
+	if ch.AutoUpdate != "" {
+		keys, ok := autoUpdateKeys[ch.AutoUpdate]
+		if !ok {
+			return fmt.Errorf("pkgcenter: the automatic-update policy %q cannot be written", ch.AutoUpdate)
+		}
+
+		params["enable_autoupdate"], params["autoupdateall"], params["autoupdateimportant"] = keys[0], keys[1], keys[2]
+	}
+
+	if len(params) == 0 {
+		return nil
+	}
+
+	return c.Call(ctx, MethodSetSettings, params, nil)
 }

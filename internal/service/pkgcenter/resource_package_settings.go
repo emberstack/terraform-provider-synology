@@ -2,9 +2,11 @@ package pkgcenter
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -26,9 +28,10 @@ const (
 )
 
 var (
-	_ resource.ResourceWithConfigure   = (*packageSettingsResource)(nil)
-	_ resource.ResourceWithIdentity    = (*packageSettingsResource)(nil)
-	_ resource.ResourceWithImportState = (*packageSettingsResource)(nil)
+	_ resource.ResourceWithConfigure      = (*packageSettingsResource)(nil)
+	_ resource.ResourceWithIdentity       = (*packageSettingsResource)(nil)
+	_ resource.ResourceWithImportState    = (*packageSettingsResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*packageSettingsResource)(nil)
 )
 
 // NewPackageSettingsResource returns the synology_package_settings resource.
@@ -43,6 +46,7 @@ type packageSettingsResource struct {
 type packageSettingsModel struct {
 	ID              types.String `tfsdk:"id"`
 	NotifyOnDesktop types.Bool   `tfsdk:"notify_on_desktop"`
+	AutoUpdate      types.String `tfsdk:"auto_update"`
 }
 
 func (r *packageSettingsResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -51,9 +55,10 @@ func (r *packageSettingsResource) Metadata(_ context.Context, req resource.Metad
 
 func (r *packageSettingsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Package Center's settings (Package Center > Settings > General). The provider manages whether Package Center's " +
-			"notifications show on the DSM desktop; automatic updates, the beta channel and email notifications are left as they are, " +
-			"and only the settings configured here are sent. " + kit.SettingsDescription(settingsGroup),
+		Description: "Package Center's settings (Package Center > Settings). The provider manages whether Package Center's " +
+			"notifications show on the DSM desktop and the automatic-update policy; the update channel, email notifications and " +
+			"per-package update choices are left as they are, and only the settings configured here are sent. " +
+			kit.SettingsDescription(settingsGroup),
 		Attributes: map[string]schema.Attribute{
 			"id": kit.SettingsIDAttribute(settingsGroup),
 			"notify_on_desktop": schema.BoolAttribute{
@@ -61,6 +66,15 @@ func (r *packageSettingsResource) Schema(_ context.Context, _ resource.SchemaReq
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
+			},
+			"auto_update": schema.StringAttribute{
+				Description: "Package Center's automatic-update policy (Package Center > Settings > Auto-update): `off` disables " +
+					"automatic updates, `important` updates every package to its important versions, which fix critical bugs or " +
+					"security vulnerabilities, and `all` updates every package to its latest version. DSM's `custom` policy, " +
+					"chosen per package, is shown as `custom` and cannot be configured; configuring another policy replaces it.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{kit.KeepUnset()},
 			},
 		},
 	}
@@ -76,9 +90,38 @@ func (r *packageSettingsResource) Configure(_ context.Context, req resource.Conf
 	r.data = data
 }
 
-// shows reports whether s shows every setting config sets.
-func shows(s dsmpkgcenter.Settings, config packageSettingsModel) bool {
-	return config.NotifyOnDesktop.IsNull() || s.NotifyOnDesktop == config.NotifyOnDesktop.ValueBool()
+func (r *packageSettingsResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config packageSettingsModel
+
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if v := config.AutoUpdate; !v.IsNull() && !v.IsUnknown() {
+		switch dsmpkgcenter.AutoUpdate(v.ValueString()) {
+		case dsmpkgcenter.AutoUpdateOff, dsmpkgcenter.AutoUpdateImportant, dsmpkgcenter.AutoUpdateAll:
+		default:
+			resp.Diagnostics.AddAttributeError(path.Root("auto_update"), "Invalid auto_update",
+				fmt.Sprintf("auto_update must be \"off\", \"important\" or \"all\"; got %q.", v.ValueString()))
+		}
+	}
+}
+
+// change returns what makes s show every setting config sets; it carries
+// nothing when s already does.
+func change(s dsmpkgcenter.Settings, config packageSettingsModel) dsmpkgcenter.SettingsChange {
+	var ch dsmpkgcenter.SettingsChange
+
+	if v := config.NotifyOnDesktop; !v.IsNull() && s.NotifyOnDesktop != v.ValueBool() {
+		ch.NotifyOnDesktop = v.ValueBoolPointer()
+	}
+
+	if v := config.AutoUpdate; !v.IsNull() && s.AutoUpdate != dsmpkgcenter.AutoUpdate(v.ValueString()) {
+		ch.AutoUpdate = dsmpkgcenter.AutoUpdate(v.ValueString())
+	}
+
+	return ch
 }
 
 func (r *packageSettingsResource) apply(ctx context.Context, config packageSettingsModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
@@ -90,13 +133,14 @@ func (r *packageSettingsResource) apply(ctx context.Context, config packageSetti
 		Lock:   func() func() { return dsm.Serialize(c, settingsLock) },
 		Read:   func(ctx context.Context) (dsmpkgcenter.Settings, error) { return dsmpkgcenter.GetSettings(ctx, c) },
 		Write: func(ctx context.Context, current dsmpkgcenter.Settings) (bool, error) {
-			if shows(current, config) {
+			ch := change(current, config)
+			if ch == (dsmpkgcenter.SettingsChange{}) {
 				return false, nil
 			}
 
-			return true, dsmpkgcenter.SetNotifyOnDesktop(ctx, c, config.NotifyOnDesktop.ValueBool())
+			return true, dsmpkgcenter.SetSettings(ctx, c, ch)
 		},
-		Shows: func(s dsmpkgcenter.Settings) bool { return shows(s, config) },
+		Shows: func(s dsmpkgcenter.Settings) bool { return change(s, config) == dsmpkgcenter.SettingsChange{} },
 	})
 	if !ok {
 		return
@@ -107,7 +151,12 @@ func (r *packageSettingsResource) apply(ctx context.Context, config packageSetti
 }
 
 func settingsModel(s dsmpkgcenter.Settings) packageSettingsModel {
-	return packageSettingsModel{ID: types.StringValue(settingsGroup), NotifyOnDesktop: types.BoolValue(s.NotifyOnDesktop)}
+	m := packageSettingsModel{ID: types.StringValue(settingsGroup), NotifyOnDesktop: types.BoolValue(s.NotifyOnDesktop), AutoUpdate: types.StringNull()}
+	if s.AutoUpdate != "" {
+		m.AutoUpdate = types.StringValue(string(s.AutoUpdate))
+	}
+
+	return m
 }
 
 func (r *packageSettingsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

@@ -124,34 +124,31 @@ func TestAccPackageSettings(t *testing.T) {
 	acctest.PreCheckSettings(t)
 
 	c, _ := acctest.Setup(t)
-	acctest.SettingsSnapshot(t, func(ctx context.Context) (dsmpkgcenter.Settings, error) {
-		return dsmpkgcenter.GetSettings(ctx, c)
-	}, func(ctx context.Context, s dsmpkgcenter.Settings) error {
-		return dsmpkgcenter.SetNotifyOnDesktop(ctx, c, s.NotifyOnDesktop)
-	})
+	before := acctest.PackageCenterSnapshot(t, c)
 
-	before, err := dsmpkgcenter.GetSettings(context.Background(), c)
-	if err != nil {
-		t.Fatal(err)
+	// The test moves to important, or to off when DSM has important.
+	flipped, policy := strconv.FormatBool(!before.NotifyOnDesktop), dsmpkgcenter.AutoUpdateImportant
+	if before.AutoUpdate == policy {
+		policy = dsmpkgcenter.AutoUpdateOff
 	}
 
-	flipped := strconv.FormatBool(!before.NotifyOnDesktop)
-	config := func(v string) string {
-		return acctest.LiveConfig("resource \"synology_package_settings\" \"test\" {\n  notify_on_desktop = " + v + "\n}\n")
+	config := func(notify string, policy dsmpkgcenter.AutoUpdate) string {
+		return acctest.LiveConfig("resource \"synology_package_settings\" \"test\" {\n  notify_on_desktop = " + notify + "\n  auto_update = \"" + string(policy) + "\"\n}\n")
 	}
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: config(flipped),
+				Config: config(flipped, policy),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(settingsRes, "id", "package_center"),
 					resource.TestCheckResourceAttr(settingsRes, "notify_on_desktop", flipped),
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", string(policy)),
 					func(*terraform.State) error {
 						s, err := dsmpkgcenter.GetSettings(context.Background(), c)
-						if err == nil && strconv.FormatBool(s.NotifyOnDesktop) != flipped {
-							err = fmt.Errorf("DSM shows notify_on_desktop %v", s.NotifyOnDesktop)
+						if err == nil && (strconv.FormatBool(s.NotifyOnDesktop) != flipped || s.AutoUpdate != policy) {
+							err = fmt.Errorf("DSM shows notify_on_desktop %v, auto_update %q", s.NotifyOnDesktop, s.AutoUpdate)
 						}
 
 						return err
@@ -166,8 +163,11 @@ func TestAccPackageSettings(t *testing.T) {
 				ImportStateVerifyIdentifierAttribute: "id",
 			},
 			{
-				Config: config(strconv.FormatBool(before.NotifyOnDesktop)),
-				Check:  resource.TestCheckResourceAttr(settingsRes, "notify_on_desktop", strconv.FormatBool(before.NotifyOnDesktop)),
+				Config: config(strconv.FormatBool(before.NotifyOnDesktop), before.AutoUpdate),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(settingsRes, "notify_on_desktop", strconv.FormatBool(before.NotifyOnDesktop)),
+					resource.TestCheckResourceAttr(settingsRes, "auto_update", string(before.AutoUpdate)),
+				),
 			},
 		},
 	})

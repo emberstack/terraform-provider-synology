@@ -183,7 +183,9 @@ upload without the session cookie, with a part after the file or with a file par
 or a parameter that is not JSON text on a JSON-format API. Family fakes add checks of their own: the
 File Station fake fails the test on `CopyMove.start` with `overwrite`, `Sharing.list` with
 `filter_type`, `Delete.start` without `recursive` and `mount_iso` without `user_set`; the identity
-fakes on any write to an `everyone` rule and on `set_all_mustchgpwd`. Uploads are routed to the
+fakes on any write to an `everyone` rule and on `set_all_mustchgpwd`; the Package Center fake on a
+settings write of any key but `enable_dsm` and the three auto-update keys, or of only some of those
+three. Uploads are routed to the
 family of their API (a family file registers its upload handler with `registerUpload`). It answers
 an unknown API with code 102, a method it does not implement with 103, and an unsupported version
 with 104.
@@ -219,7 +221,7 @@ with a dot, such as `SYNO.Core.Share.list`.
 | `AddDockerContainer`, `RemoveDockerContainer`, `DockerContainer`, `SetDockerContainerRunning`; `AddDockerNetwork`, `DockerNetwork`, `ConnectDockerNetwork`, `DisconnectDockerNetwork`, `ReplaceDockerNetwork`, `RemoveDockerNetwork`; `AddDockerRegistry`, `DockerRegistry`, `SetDockerRegistry`, `RemoveDockerRegistry`, `UseDockerRegistry`, `RegistryPassword`; `AddDockerImage`, `DockerImage`, `MoveDockerImageTag`, `RemoveDockerImage` | Docker containers, networks, registry entries (`RegistryPassword` compares, never returns) and images. A project's containers appear in `SYNO.Docker.Container` `list` while it is built; a pull of a tag starting with `tfacc-missing` fails, and a deleted project's images go with it, as in DSM. The fake answers `SYNO.Entry.Request.Polling` `list` for pull tasks, whose ids have DSM's form `@administrators/SYNO_DOCKER_IMAGE_PULL<hex>`. |
 | `BeforeDockerCall(apiMethod, fn)`, `SetPullPolls(n)`, `ReadPullEndsElsewhere`, `PullTasks`, `SetEmptyPullTaskReply`, `SetRegistryWriteHold(d)`, `RegistryOverlaps` | A function run before the next call of a `SYNO.Docker.*` method other than a project's; pulls that report themselves unfinished n times; the reply reporting a pull's end read by someone else, so `pull_status` answers 117; how many pull tasks DSM holds; the pull-task list's data without any task, in place of DSM's `{admin: null}`, for the shapes only Container Manager's UI accepts; registry writes that wait d, with the registry requests arriving meanwhile counted. |
 | `AddScheduledTask`, `ScheduledTask`, `ScheduledTaskIDs`, `RenameScheduledTask`, `SetScheduledScript`, `SetScheduledSchedule`, `RemoveScheduledTask`, `ScheduledTaskRuns`, `AddTriggeredTask`, `TriggeredTask`, `SetTriggeredScript`, `SetTriggeredDepends`, `RemoveTriggeredTask`, `TriggeredTaskRuns` | Task Scheduler tasks and their runs. A fake run ends at once with exit code N for a script `exit N`; a script starting with `sleep` shows as running on the first history read. |
-| `InstallPackage`, `RemovePackage`, `SetPackageStatus`, `SetPackageDependency`, `SetPackageUninstallable`, `PackageStatus`, `AddPackageVolume`, `SetPackageCenterBusy`, `RefuseInstall`, `FailInstall`, `FailInstallKeep`, `BreakInstall`, `StartAfterInstall`, `InstallVersion`, `PackageSetting` | Package Center. The fake has File Station (system), Text Editor and Container Manager installed, and a catalogue with PDF Viewer, Document Viewer (conflicts with it, needs Container Manager), Contacts (needs two packages that are not installed), a paid package, a wizard-only package, a licensed one, one from another source and one whose dependency is not in the catalogue. An install task finishes on its first `status` poll or package `list`. |
+| `InstallPackage`, `RemovePackage`, `SetPackageStatus`, `SetPackageDependency`, `SetPackageUninstallable`, `PackageStatus`, `AddPackageVolume`, `SetPackageCenterBusy`, `RefuseInstall`, `FailInstall`, `FailInstallKeep`, `BreakInstall`, `StartAfterInstall`, `InstallVersion`, `PackageSetting`, `SetPackageSetting` | Package Center. The fake has File Station (system), Text Editor and Container Manager installed, and a catalogue with PDF Viewer, Document Viewer (conflicts with it, needs Container Manager), Contacts (needs two packages that are not installed), a paid package, a wizard-only package, a licensed one, one from another source and one whose dependency is not in the catalogue. An install task finishes on its first `status` poll or package `list`. A settings write that turns automatic updates off keeps `autoupdateimportant` as it was, as DSM does. |
 | `MakeDefaultCertificate`, `RestartWebServerOnce`, `CertificateIDs`, `CertificateDescription`, `CertificateCommonName`, `RemoveCertificate`, `CertificateOf`, `BindCertificate`; `ReverseProxyRules`, `SetReverseProxyRule`, `RemoveReverseProxyRule`, `AccessControlProfiles`, `RemoveAccessControlProfile`, `AppAlias`, `SetAppAlias`, `PortalTitleBar`; `SetDSMWeb`, `ExternalAccess`, `SetExternalAccess` | Certificates, the login portal and DSM's web service; the constant `DefaultCertificateID` names the default certificate. The certificate import fake checks that the key matches the certificate (5514) and that an intermediate signed it (5512, 5517), applies `FailOnce`, `FailAfterOnce` and `IgnoreOnce` to the upload, and answers 119 without the session cookie, as DSM does. |
 | `FileServiceSetting(api, key)`, `SetFileServiceSetting(api, key, v)`, `FTPChrootRules`, `AddFTPChrootRule`, `RsyncAccounts`, `AddRsyncAccount`, `RemoveRsyncAccount`, `OfferFTPShare(name)` | File-service settings (transfer-log levels under the API `levels`), FTP chroot rules and rsync accounts. `OfferFTPShare` makes DSM offer a shared folder for anonymous FTP; DSM does not offer every one, and the fake offers none until told. The fake applies DSM's own changes: op locks off turns the SMB leases off, directory leasing on without a scope sets `all`, and a deleted user's rsync account and a deleted shared folder's Time Machine entry and TFTP root folder disappear. |
 | `SecuritySetting`, `SetSecuritySetting`, `DoSProtection`, `SetDoSProtection`, `AddAutoBlockEntry`, `RemoveAutoBlockEntry`, `AutoBlockEntries`, `SetFirewallProfile`, `AlertThreshold`, `SetAlertThreshold`, `SNMPPassword`, `TerminalAlgorithmsInUse` | Security settings, Auto Block lists, firewall profiles, SNMP (`SNMPPassword` compares) and the SSH algorithms in use. |
@@ -284,13 +286,18 @@ Tests that find the test DSM in another state skip or fail before writing. It sh
   The leftover's other mail settings (server, port, sender, subject prefix) cannot be recovered and
   are restored as found.
 - Document Viewer not installed: it conflicts with PDF Viewer, and the package tests skip while it is.
+- Package Center's auto-update policy set to anything but *Customize package update policy*: the
+  Package Center settings tests skip on that one, since they could not put the per-package choices
+  back.
 - ISO mounts allowed (File Station > Settings > Mount, on by default).
 - Password strength rules that the tests' passwords pass: 36 characters with upper and lower case,
   a digit and a special character, without the user name.
 
 A write run changes the test DSM. The settings tests restore what they change, except where noted:
 
-- The settings tests change the file services, Package Center's desktop notifications, File
+- The settings tests change the file services, Package Center's desktop notifications and
+  auto-update policy (the contract sets each policy for a moment, *all packages to the latest
+  versions* included), File
   Station's login-portal alias and the portal's title bar, DSM's external access address, the
   password strength rules, FTP's speed-limit switch, the time zone, the SSH service, Auto Block,
   Account Protection, DoS protection, Security Advisor, SNMP, the storage schedules and the system
@@ -470,9 +477,9 @@ they change. In those families, the tests of named objects are plain write tests
 `TestAccUniversalSearchFolder`, `TestAccSecurityAutoBlockEntry`, `TestAccSpeedLimit`,
 `TestAccPackage` and `TestAccAppPortalReverseProxy`; the others are settings tests, contracts such
 as `TestAccPkgCenterSettingsContract` and `TestAccStorageScheduleContract` included. The security,
-SNMP and Terminal groups are snapshotted by helpers of their own (`acctest.AutoBlockSnapshot`,
-`AccountProtectionSnapshot`, `DoSSnapshot`, `AdvisorSnapshot`, `AlertSnapshot`, `SNMPSnapshot`,
-`TerminalSnapshot`). The shares family needs no settings write: NFS rules are kept whether the NFS
+SNMP, Terminal and Package Center groups are snapshotted by helpers of their own
+(`acctest.AutoBlockSnapshot`, `AccountProtectionSnapshot`, `DoSSnapshot`, `AdvisorSnapshot`,
+`AlertSnapshot`, `SNMPSnapshot`, `TerminalSnapshot`, `PackageCenterSnapshot`). The shares family needs no settings write: NFS rules are kept whether the NFS
 service runs or not. The Security Advisor restore writes the baseline only when a test changed it,
 because any write of it resets the custom checklist's real-time checks.
 

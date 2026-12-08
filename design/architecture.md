@@ -930,7 +930,7 @@ Every API is `entry.cgi` with request format JSON. A package is named by its id 
 | `SYNO.Core.Package.Uninstallation` `uninstall` v1 | `id`, `dsm_apps` as listed | `{message, worker_message}` once done | `id`, allow-listed |
 | `SYNO.Core.Package.Eula` `check` v1 | `package` | `{has_eula}`, plus `content` and `content_hash` when it has one (v2 answers 103) | |
 | `SYNO.Core.Package.Setting` `get` v1 | `option`: `""` | `{enable_dsm, enable_email, enable_autoupdate, autoupdateall, autoupdateimportant, update_channel (bool), mailset, show_disable_autoupdate, trust_level, volume_count, volume_list, volume_status}` | |
-| `SYNO.Core.Package.Setting` `set` v1 | `enable_dsm` only | `{enable_dsm, enable_email, update_channel: "stable"}` | settings |
+| `SYNO.Core.Package.Setting` `set` v1 | `enable_dsm`; `enable_autoupdate`, `autoupdateall` and `autoupdateimportant`, always together | `{enable_dsm, enable_email, update_channel: "stable"}` | settings |
 
 | Code | Meaning |
 |---|---|
@@ -1299,7 +1299,7 @@ Plan-time validation runs the encoder's rules: the UI's schedule choices only, a
 | Update | Waits while DSM works on the package; for a `running` change, refuses an operation whose queue touches other packages, runs `start_check` or `stop_check`, starts or stops, and reads until `running` or `stop`. Only a configured `running` is acted on: unset, an update for another attribute never starts or stops the package, and the plan shows `status` as known after apply, since DSM may start or stop the package meanwhile |
 | Delete | Refuses protection, system packages, `ctl_uninstall: false`, packages with an uninstall wizard (`is_uninstall_pages`; the wizard's answers are not sent) and a queue that would uninstall dependents; runs `uninstall_check`, uninstalls, reads until DSM no longer lists it, reloads the API list |
 
-`synology_package_settings` is a settings resource (group `package_center`): only `enable_dsm`, as `notify_on_desktop`, is written, alone, through a typed function, so no path can send the update channel or the automatic-update keys.
+`synology_package_settings` is a settings resource (group `package_center`): only `enable_dsm`, as `notify_on_desktop`, and the three automatic-update keys, as `auto_update`, are written, through a typed function, so no path can send the update channel, the email keys or per-package update lists. `auto_update` is read as Package Center's Auto-update tab reads it: `enable_autoupdate` false is `off`; otherwise `autoupdateall` true is `all`, `autoupdateimportant` true is `important`, and neither is `custom`, a policy chosen per package, which is read but never written. A policy is written as the tab writes it, its three keys together: `off` as false, false, false (DSM keeps `autoupdateimportant` as it was); `important` as true, false, true; `all` as true, true, false.
 
 ### Certificate and login portal resources
 
@@ -1693,7 +1693,9 @@ These are the DSM 7.4.1-90080 Update 2 behaviours the code relies on, and what t
 | `installrunpackage: false` leaves the package `stop` once installed; `true` leaves it `running` | `running = false` installs without starting; a start or stop follows only when DSM shows otherwise |
 | `status` of a finished task carries `success` and `error.code`; of an unknown task, `finished: true` only | `finished` alone is not success; the list decides |
 | `uninstall` of a package that is not installed succeeds | The read-back decides |
-| `Setting` `set` keeps every key it is not sent, and answers `update_channel: "stable"` while `get` keeps reporting `update_channel: true` | Sends `enable_dsm` alone |
+| `Setting` `set` keeps every key it is not sent, and answers `update_channel: "stable"` while `get` keeps reporting `update_channel: true` | Sends `enable_dsm` and the automatic-update keys only |
+| The Auto-update tab shows *Disable auto-update* only while `get` reports `show_disable_autoupdate`, which the test DSM does | `off` is written like the other policies; untested where the option is hidden |
+| A `set` of `off` (false, false, false) keeps `autoupdateimportant` as it was: true after `important`, false after `all`; `important` and `all` are stored as sent | `off` is read from `enable_autoupdate` alone |
 | A default volume cannot be set on the test DSM (a Virtual DSM whose one volume holds the packages): `Setting` `set` `default_vol` and `Setting.Volume` `set` both answer 4502, `Setting.Volume` `get` 4501 (`volume_status: unknown`); clearing with `default_vol: ""` succeeds | No `default_volume` |
 | `get_queue` of start, stop or uninstall of PDF Viewer is one step | Refuses more than one |
 
@@ -1823,7 +1825,7 @@ These are the DSM 7.4.1-90080 Update 2 behaviours the code relies on, and what t
 - `synology_filestation_folder` deletes only empty folders unless `force_destroy` is set. Parent folders created through `create_parents` are not managed. With `create_parents = true`, DSM reports no error for a folder that already exists, so a folder that appears between the provider's existence check and its create is taken as created.
 - Moves and recursive deletes wait up to 30 minutes, a fixed budget. Remote CIFS and NFS mounts are not managed. Images have no Rock Ridge, El Torito or UDF; names are at most 64 BMP characters, paths 8 levels and 240 bytes, labels 16 characters. Sharing links: DSM cannot empty a link's account list in an edit, so removing every user or every group replaces the link and changes its URL; the stored password cannot be read back.
 - Script tasks other than user-defined scripts are listed, not managed; a triggered task's script may not contain `%`; scripts are at most 8192 bytes; boot and shutdown events are never fired by the tests.
-- `synology_package` installs the current stable version of free catalogue packages through the quick install only: no beta or third-party packages, wizards, licence agreements, uninstall wizards or upgrades. Package Center's automatic updates, update channel, email notifications and default volume are not managed.
+- `synology_package` installs the current stable version of free catalogue packages through the quick install only: no beta or third-party packages, wizards, licence agreements, uninstall wizards or upgrades. Package Center's update channel, email notifications, per-package update policies and default volume are not managed.
 - Certificates are compared by subject, issuer, alternative names and validity, not by fingerprint. The default certificate and the one serving DSM's own web service cannot be replaced, deleted or rebound; Let's Encrypt, CSRs, application ports and domains, and DSM's own ports and HTTPS settings are not managed.
 - Not managed among the file services: the SMB and NFS Kerberos keytabs, NFS ID mapping, the FTP bandwidth schedule, the Shared Folder Sync server, Bonjour, and the SFTP and rsync-over-SSH ports. The TFTP root folder, the SMB veto file list and the FTP external address cannot be set empty.
 - The firewall is read only. `synology_snmp` does not manage HA node names; Security Advisor's baseline is read only.

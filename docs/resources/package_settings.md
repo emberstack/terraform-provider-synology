@@ -3,18 +3,19 @@
 page_title: "synology_package_settings Resource - Synology DSM"
 subcategory: ""
 description: |-
-  Package Center's settings (Package Center > Settings > General). The provider manages whether Package Center's notifications show on the DSM desktop; automatic updates, the beta channel and email notifications are left as they are, and only the settings configured here are sent. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID package_center. Destroying the resource leaves DSM's settings as they are.
+  Package Center's settings (Package Center > Settings). The provider manages whether Package Center's notifications show on the DSM desktop and the automatic-update policy; the update channel, email notifications and per-package update choices are left as they are, and only the settings configured here are sent. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID package_center. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_package_settings (Resource)
 
-Package Center's settings (Package Center > Settings > General). The provider manages whether Package Center's notifications show on the DSM desktop; automatic updates, the beta channel and email notifications are left as they are, and only the settings configured here are sent. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `package_center`. Destroying the resource leaves DSM's settings as they are.
+Package Center's settings (Package Center > Settings). The provider manages whether Package Center's notifications show on the DSM desktop and the automatic-update policy; the update channel, email notifications and per-package update choices are left as they are, and only the settings configured here are sent. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `package_center`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
 ```terraform
 resource "synology_package_settings" "this" {
   notify_on_desktop = false
+  auto_update       = "important"
 }
 ```
 
@@ -23,6 +24,7 @@ resource "synology_package_settings" "this" {
 
 ### Optional
 
+- `auto_update` (String) Package Center's automatic-update policy (Package Center > Settings > Auto-update): `off` disables automatic updates, `important` updates every package to its important versions, which fix critical bugs or security vulnerabilities, and `all` updates every package to its latest version. DSM's `custom` policy, chosen per package, is shown as `custom` and cannot be configured; configuring another policy replaces it.
 - `notify_on_desktop` (Boolean) Whether DSM shows Package Center's notifications, such as available updates, on the desktop.
 
 ### Read-Only

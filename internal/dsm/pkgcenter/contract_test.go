@@ -215,15 +215,25 @@ func contract(t *testing.T, c *client.Client) {
 	}
 }
 
+// autoUpdateKeys are the keys SetSettings sends for each policy, in the order
+// enable_autoupdate, autoupdateall, autoupdateimportant.
+var autoUpdateKeys = map[pkgcenter.AutoUpdate][3]bool{
+	pkgcenter.AutoUpdateOff:       {false, false, false},
+	pkgcenter.AutoUpdateImportant: {true, false, true},
+	pkgcenter.AutoUpdateAll:       {true, true, false},
+}
+
 // settingsContract is how Package Center's settings answer: set changes the
-// keys it is sent and keeps every other.
+// keys it is sent and keeps every other, and each automatic-update policy
+// reads back as written. It ends with DSM's settings as it found them, as far
+// as the provider can write them.
 func settingsContract(t *testing.T, c *client.Client) {
 	t.Helper()
 
 	ctx := context.Background()
 
-	// others reads every setting but enable_dsm and what DSM computes.
-	others := func() map[string]any {
+	// read reads every setting but the keys given and what DSM computes.
+	read := func(without ...string) map[string]any {
 		t.Helper()
 
 		var all map[string]any
@@ -231,7 +241,7 @@ func settingsContract(t *testing.T, c *client.Client) {
 			t.Fatalf("get: %v", err)
 		}
 
-		for _, k := range []string{"enable_dsm", "volume_list", "volume_count", "volume_status"} {
+		for _, k := range append([]string{"volume_list", "volume_count", "volume_status"}, without...) {
 			delete(all, k)
 		}
 
@@ -243,10 +253,10 @@ func settingsContract(t *testing.T, c *client.Client) {
 		t.Fatalf("settings: %v", err)
 	}
 
-	kept := others()
+	kept := read("enable_dsm")
 
 	for _, want := range []bool{!before.NotifyOnDesktop, before.NotifyOnDesktop} {
-		if err := pkgcenter.SetNotifyOnDesktop(ctx, c, want); err != nil {
+		if err := pkgcenter.SetSettings(ctx, c, pkgcenter.SettingsChange{NotifyOnDesktop: &want}); err != nil {
 			t.Fatalf("set notify_on_desktop: %v", err)
 		}
 
@@ -254,7 +264,39 @@ func settingsContract(t *testing.T, c *client.Client) {
 			t.Errorf("after set, settings = %+v, %v; want notify_on_desktop %v", s, err, want)
 		}
 
-		if now := others(); !reflect.DeepEqual(now, kept) {
+		if now := read("enable_dsm"); !reflect.DeepEqual(now, kept) {
+			t.Errorf("set changed settings it was not sent: %v, before %v", now, kept)
+		}
+	}
+
+	// Each policy reads back as itself, with its keys stored as sent, except
+	// that off keeps autoupdateimportant as it was: false after all, true
+	// after important. Every other setting stays.
+	autoUpdate := []string{"enable_autoupdate", "autoupdateall", "autoupdateimportant"}
+	unsent := append([]string{"enable_dsm"}, autoUpdate...)
+	kept = read(unsent...)
+
+	for _, want := range []pkgcenter.AutoUpdate{pkgcenter.AutoUpdateAll, pkgcenter.AutoUpdateOff, pkgcenter.AutoUpdateImportant, before.AutoUpdate} {
+		keys := autoUpdateKeys[want]
+		if want == pkgcenter.AutoUpdateOff {
+			important, _ := read()[autoUpdate[2]].(bool)
+			keys[2] = important
+		}
+
+		if err := pkgcenter.SetSettings(ctx, c, pkgcenter.SettingsChange{AutoUpdate: want}); err != nil {
+			t.Fatalf("set auto_update %q: %v", want, err)
+		}
+
+		if s, err := pkgcenter.GetSettings(ctx, c); err != nil || s.AutoUpdate != want || s.NotifyOnDesktop != before.NotifyOnDesktop {
+			t.Errorf("after set, settings = %+v, %v; want auto_update %q", s, err, want)
+		}
+
+		all := read()
+		if got := [3]any{all[autoUpdate[0]], all[autoUpdate[1]], all[autoUpdate[2]]}; got != [3]any{keys[0], keys[1], keys[2]} {
+			t.Errorf("after set auto_update %q, DSM shows %v = %v, want %v", want, autoUpdate, got, keys)
+		}
+
+		if now := read(unsent...); !reflect.DeepEqual(now, kept) {
 			t.Errorf("set changed settings it was not sent: %v, before %v", now, kept)
 		}
 	}
@@ -311,11 +353,7 @@ func TestAccPkgCenterSettingsContract(t *testing.T) {
 	acctest.PreCheckSettings(t)
 
 	c, _ := acctest.Setup(t)
-	acctest.SettingsSnapshot(t, func(ctx context.Context) (pkgcenter.Settings, error) {
-		return pkgcenter.GetSettings(ctx, c)
-	}, func(ctx context.Context, s pkgcenter.Settings) error {
-		return pkgcenter.SetNotifyOnDesktop(ctx, c, s.NotifyOnDesktop)
-	})
+	acctest.PackageCenterSnapshot(t, c)
 
 	settingsContract(t, c)
 }

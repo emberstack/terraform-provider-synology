@@ -5,6 +5,9 @@
   "request_keys": [
     "_sid",
     "api",
+    "autoupdateall",
+    "autoupdateimportant",
+    "enable_autoupdate",
     "enable_dsm",
     "method",
     "version"

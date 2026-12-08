@@ -141,6 +141,8 @@ const (
 // Setting get answers Package Center's settings; set stores the keys it is
 // sent, keeps the others, and answers enable_dsm, enable_email and
 // update_channel back ("stable" even while get reports update_channel true).
+// Package Center sends an automatic-update policy's three keys together; with
+// enable_autoupdate false, DSM keeps autoupdateimportant as it was.
 var (
 	MethodList = client.Method{
 		API: apiPackage, Name: "list", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes,

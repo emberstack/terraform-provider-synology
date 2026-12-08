@@ -495,17 +495,41 @@ func Eula(ctx context.Context, c *client.Client, id string) (EULA, error) {
 	return e, nil
 }
 
+// AutoUpdate is Package Center's automatic-update policy (Package Center >
+// Settings > Auto-update).
+type AutoUpdate string
+
+// The policies. DSM keeps a policy in three keys, which decide it in this
+// order: enable_autoupdate, autoupdateall, autoupdateimportant.
+const (
+	// AutoUpdateOff is "Disable auto-update".
+	AutoUpdateOff AutoUpdate = "off"
+	// AutoUpdateImportant updates every package to its important versions.
+	AutoUpdateImportant AutoUpdate = "important"
+	// AutoUpdateAll updates every package to its latest version.
+	AutoUpdateAll AutoUpdate = "all"
+	// AutoUpdateCustom is a policy chosen per package. It is read, never
+	// written: writing it needs DSM's per-package lists.
+	AutoUpdateCustom AutoUpdate = "custom"
+)
+
 // Settings are Package Center's settings the provider manages.
 type Settings struct {
 	// NotifyOnDesktop is DSM's enable_dsm: Package Center's notifications on
 	// the DSM desktop.
 	NotifyOnDesktop bool
+	// AutoUpdate is the automatic-update policy; empty when DSM does not
+	// report enable_autoupdate.
+	AutoUpdate AutoUpdate
 }
 
 // GetSettings reads Package Center's settings.
 func GetSettings(ctx context.Context, c *client.Client) (Settings, error) {
 	var data struct {
-		EnableDSM *bool `json:"enable_dsm"`
+		EnableDSM        *bool `json:"enable_dsm"`
+		EnableAutoUpdate *bool `json:"enable_autoupdate"`
+		All              *bool `json:"autoupdateall"`
+		Important        *bool `json:"autoupdateimportant"`
 	}
 
 	if err := c.Call(ctx, MethodSettings, client.Params{"option": ""}, &data); err != nil {
@@ -516,7 +540,21 @@ func GetSettings(ctx context.Context, c *client.Client) (Settings, error) {
 		return Settings{}, &client.UnexpectedReplyError{API: MethodSettings.API, Method: MethodSettings.Name, What: "the reply has no enable_dsm"}
 	}
 
-	return Settings{NotifyOnDesktop: *data.EnableDSM}, nil
+	s := Settings{NotifyOnDesktop: *data.EnableDSM}
+
+	switch {
+	case data.EnableAutoUpdate == nil:
+	case !*data.EnableAutoUpdate:
+		s.AutoUpdate = AutoUpdateOff
+	case isTrue(data.All):
+		s.AutoUpdate = AutoUpdateAll
+	case isTrue(data.Important):
+		s.AutoUpdate = AutoUpdateImportant
+	default:
+		s.AutoUpdate = AutoUpdateCustom
+	}
+
+	return s, nil
 }
 
 func isTrue(p *bool) bool {
