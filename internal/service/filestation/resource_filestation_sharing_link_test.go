@@ -338,13 +338,23 @@ resource "synology_filestation_sharing_link" "second" {
 				ExpectError: regexp.MustCompile(`Path is already shared`),
 			},
 			{
-				// One link was made, by whichever create ran first.
+				// One link was made, by whichever create ran first. This step
+				// only destroys it: keeping test would, when second won,
+				// destroy second's link and create test's in one apply, in
+				// either order.
 				PreConfig: func() {
 					if n := f.LinkCount(); n != 1 {
 						t.Errorf("the apply left %d links to /tfacc-s/docs", n)
 					}
 				},
-				Config: linkConfig(f, "  public = true"),
+				Config: acctest.FakeConfig(f, ""),
+				Check: func(*terraform.State) error {
+					if n := f.LinkCount(); n != 0 {
+						return fmt.Errorf("destroy left %d links to /tfacc-s/docs", n)
+					}
+
+					return nil
+				},
 			},
 		},
 	})
