@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -208,5 +209,225 @@ func TestPowerRecoveryKeepsWakeOnLAN(t *testing.T) {
 				},
 			),
 		}},
+	})
+}
+
+const (
+	fanAPI = "SYNO.Core.Hardware.FanSpeed"
+	ledAPI = "SYNO.Core.Hardware.Led.Brightness"
+
+	// ledSchedule stands for the brightness schedule DSM keeps, which a
+	// brightness write sends back unchanged.
+	ledSchedule = "tfacc-schedule"
+)
+
+func fanIs(f *dsmfake.Fake, want string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		if got := f.FanMode(); got != want {
+			return fmt.Errorf("DSM's fan speed mode is %q, want %q", got, want)
+		}
+
+		return nil
+	}
+}
+
+func ledIs(f *dsmfake.Fake, want int64) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		if got := f.LEDBrightness(); got != want {
+			return fmt.Errorf("DSM's LED brightness is %d, want %d", got, want)
+		}
+
+		return nil
+	}
+}
+
+func calls(f *dsmfake.Fake, apiMethod string, want int) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		if got := f.Calls(apiMethod); got != want {
+			return fmt.Errorf("%d %s calls, want %d", got, apiMethod, want)
+		}
+
+		return nil
+	}
+}
+
+// A NAS with Cool mode and an eight-level LED slider: the mode and the
+// brightness are written, the schedule goes back unchanged, and a setting
+// left unset is not managed. Destroy leaves both as they are.
+func TestPowerHardware(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetFanControl("yes", 1|2|4|8, "fullfan")
+	f.SetLEDControl(7, 7, ledSchedule)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             resource.ComposeAggregateTestCheckFunc(fanIs(f, "coolfan"), ledIs(f, 0)),
+		Steps: []resource.TestStep{
+			{
+				Config: acctest.FakeConfig(f, `
+resource "synology_power_hardware" "test" {
+  fan_speed_mode = "coolfan"
+  led_brightness = 3
+}
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_power_hardware.test", "id", "hardware"),
+					resource.TestCheckResourceAttr("synology_power_hardware.test", "fan_speed_mode", "coolfan"),
+					resource.TestCheckResourceAttr("synology_power_hardware.test", "led_brightness", "3"),
+					fanIs(f, "coolfan"), ledIs(f, 3),
+					sent(f, fanAPI+".set", "dual_fan_speed"),
+					sent(f, ledAPI+".set", "led_brightness", "schedule"),
+				),
+			},
+			{ResourceName: "synology_power_hardware.test", ImportState: true, ImportStateId: "hardware", ImportStateVerify: true},
+			{ResourceName: "synology_power_hardware.test", ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity},
+			{
+				ResourceName: "synology_power_hardware.test", ImportState: true, ImportStateId: "power_hardware",
+				ExpectError: regexp.MustCompile(`only\s+import\s+ID\s+is\s+"hardware"`),
+			},
+			{
+				// The fan mode is no longer managed: only the brightness is written.
+				Config: acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 0 }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					ledIs(f, 0), fanIs(f, "coolfan"),
+					calls(f, fanAPI+".set", 1),
+					resource.TestCheckResourceAttr("synology_power_hardware.test", "fan_speed_mode", "coolfan"),
+				),
+			},
+		},
+	})
+}
+
+// A change made in DSM shows in the next plan, and the apply puts the
+// configured mode back.
+func TestPowerHardwareDrift(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetFanControl("yes", 1|2|8, "coolfan")
+
+	config := acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { fan_speed_mode = "coolfan" }`)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config, Check: calls(f, fanAPI+".set", 0)},
+			{
+				PreConfig: func() { f.SetFanControl("yes", 1|2|8, "quietfan") },
+				Config:    config,
+				Check:     resource.ComposeAggregateTestCheckFunc(fanIs(f, "coolfan"), calls(f, fanAPI+".set", 1)),
+			},
+		},
+	})
+}
+
+// The modes a model offers come from cool_fan and fan_type, as in DSM's
+// form: a model without Cool mode offers the 3.5" and 2.5" hard disk modes
+// only, a single-mode model only the modes fan_type names, without Cool and
+// Low-power.
+func TestPowerHardwareFanModesOffered(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, coolFan       string
+		fanType             int64
+		start, set, refused string
+		offered             string
+	}{
+		{name: "no cool mode", coolFan: "no", start: "highfan", set: "lowfan", refused: "quietfan", offered: "highfan, lowfan"},
+		{name: "single", coolFan: "single", fanType: 1 | 2 | 4 | 8, start: "fullfan", set: "quietfan", refused: "coolfan", offered: "fullfan, quietfan"},
+		{name: "dual without low-power", coolFan: "yes", fanType: 1 | 2 | 8, start: "quietfan", set: "fullfan", refused: "quietstopfan", offered: "fullfan, coolfan, quietfan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			f.SetFanControl(tc.coolFan, tc.fanType, tc.start)
+
+			config := func(mode string) string {
+				return acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { fan_speed_mode = "`+mode+`" }`)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: config(tc.set), Check: fanIs(f, tc.set)},
+					{
+						Config:      config(tc.refused),
+						ExpectError: regexp.MustCompile(`does not offer the fan speed mode\s+` + tc.refused + `;\s+it\s+offers\s+` + strings.ReplaceAll(tc.offered, " ", `\s+`)),
+					},
+				},
+			})
+
+			if got := f.FanMode(); got != tc.set {
+				t.Errorf("DSM's fan speed mode is %q after the refusal, want %q kept", got, tc.set)
+			}
+		})
+	}
+}
+
+// A fan mode or level outside what any model offers is refused at plan time,
+// and a brightness above the model's slider before anything is sent. The
+// last step's configuration is valid, for the destroy that ends the test.
+func TestPowerHardwareRefusals(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetFanControl("yes", 1|2|8, "fullfan")
+	f.SetLEDControl(3, 3, ledSchedule)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { fan_speed_mode = "cool" }`),
+				ExpectError: regexp.MustCompile(`fan_speed_mode must be one of fullfan, coolfan, quietfan, quietstopfan,\s+highfan,\s+lowfan`),
+			},
+			{
+				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 8 }`),
+				ExpectError: regexp.MustCompile(`led_brightness must be from 0 to 7`),
+			},
+			{
+				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 5 }`),
+				ExpectError: regexp.MustCompile(`led_brightness must be from 0 to 3 on this NAS`),
+			},
+		},
+	})
+
+	if n := f.Calls(ledAPI + ".set"); n != 0 {
+		t.Errorf("%d LED brightness sets; every step must be refused before sending", n)
+	}
+}
+
+// A virtual DSM has neither fans nor LEDs: the resource reads both as null,
+// imports, and refuses either setting before sending (the fake fails the test
+// on a set).
+func TestPowerHardwareVirtualDSM(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: acctest.FakeConfig(f, `resource "synology_power_hardware" "test" {}`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("synology_power_hardware.test", "fan_speed_mode"),
+					resource.TestCheckNoResourceAttr("synology_power_hardware.test", "led_brightness"),
+				),
+			},
+			{ResourceName: "synology_power_hardware.test", ImportState: true, ImportStateId: "hardware", ImportStateVerify: true},
+			{
+				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { fan_speed_mode = "coolfan" }`),
+				ExpectError: regexp.MustCompile(`DSM reports no fan speed mode`),
+			},
+			{
+				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 3 }`),
+				ExpectError: regexp.MustCompile(`DSM reports no LED brightness`),
+			},
+		},
 	})
 }

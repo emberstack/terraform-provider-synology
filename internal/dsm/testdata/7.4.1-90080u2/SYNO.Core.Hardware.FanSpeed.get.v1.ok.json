@@ -1,0 +1,15 @@
+{
+  "api": "SYNO.Core.Hardware.FanSpeed",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -39,3 +39,20 @@ func SetHibernation(ctx context.Context, c *client.Client, h Hibernation) error 
 
 	return c.Call(ctx, MethodHibernationSet, p, nil)
 }
+
+// SetFan writes the fan speed mode, one of FanModes.
+func SetFan(ctx context.Context, c *client.Client, mode string) error {
+	return c.Call(ctx, MethodFanSet, client.Params{"dual_fan_speed": mode}, nil)
+}
+
+// SetLED writes the LED brightness, with the schedule current holds,
+// unchanged: DSM's form sends its schedule field with the brightness.
+func SetLED(ctx context.Context, c *client.Client, brightness int64, current LED) error {
+	p := client.Params{"led_brightness": brightness}
+
+	if current.Schedule != nil {
+		p["schedule"] = current.Schedule
+	}
+
+	return c.Call(ctx, MethodLEDSet, p, nil)
+}

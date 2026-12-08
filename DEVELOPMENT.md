@@ -186,7 +186,9 @@ File Station fake fails the test on `CopyMove.start` with `overwrite`, `Sharing.
 fakes on any write to an `everyone` rule and on `set_all_mustchgpwd`; the Package Center fake on a
 settings write of any key but `enable_dsm` and the three auto-update keys, or of only some of those
 three; and the DSM Update fake on any call to the APIs that check for, download, install or cancel an
-update. Uploads are routed to the
+update. The power fake fails the test on a fan or LED write to a DSM without fans or adjustable LEDs,
+a fan mode the model does not offer, a brightness outside its range, and a brightness write that does
+not send the schedule back unchanged. Uploads are routed to the
 family of their API (a family file registers its upload handler with `registerUpload`). It answers
 an unknown API with code 102, a method it does not implement with 103, and an unsupported version
 with 104.
@@ -227,6 +229,7 @@ with a dot, such as `SYNO.Core.Share.list`.
 | `FileServiceSetting(api, key)`, `SetFileServiceSetting(api, key, v)`, `FTPChrootRules`, `AddFTPChrootRule`, `RsyncAccounts`, `AddRsyncAccount`, `RemoveRsyncAccount`, `OfferFTPShare(name)` | File-service settings (transfer-log levels under the API `levels`), FTP chroot rules and rsync accounts. `OfferFTPShare` makes DSM offer a shared folder for anonymous FTP; DSM does not offer every one, and the fake offers none until told. The fake applies DSM's own changes: op locks off turns the SMB leases off, directory leasing on without a scope sets `all`, and a deleted user's rsync account and a deleted shared folder's Time Machine entry and TFTP root folder disappear. |
 | `SecuritySetting`, `SetSecuritySetting`, `DoSProtection`, `SetDoSProtection`, `AddAutoBlockEntry`, `RemoveAutoBlockEntry`, `AutoBlockEntries`, `SetFirewallProfile`, `AlertThreshold`, `SetAlertThreshold`, `SNMPPassword`, `TerminalAlgorithmsInUse` | Security settings, Auto Block lists, firewall profiles, SNMP (`SNMPPassword` compares) and the SSH algorithms in use. |
 | `Settings(api)`, `ChangeSetting(api, key, v)`, `MailPassword`, `WebhookConfig`, `RemoveWebhook`, `RemoveTemplate`, `AddMediaFolder`, `MediaFolders`, `SearchFolder`, `AddSearchFolder`, `AlarmRules`, `AddAlarmRule`, `RemoveAlarmRule`, `SetConfigBackup` | System settings: a setting group as `get` answers it and a change made in DSM, the mail password (compared), webhooks, rule templates, indexed folders, alarm rules and the configuration backup status. |
+| `SetWakeOnLAN`, `WakeOnLAN`, `SetFanControl`, `FanMode`, `SetLEDControl`, `LEDBrightness` | Hardware & Power. The fake answers as a virtual DSM: no Wake-on-LAN ports, FanSpeed `get` with no data and Led.Brightness with 3790. `SetFanControl` and `SetLEDControl` make it a NAS with fans (`cool_fan`, `fan_type`, the mode) and adjustable LEDs (the slider's top, the brightness, the schedule), in the shape DSM's UI code reads. |
 | `AddBond`, `SetEthernet`, `SetOpenVSwitch`; `AddISCSILUN`, `FindISCSILUN`, `ReplaceISCSILUN`, `RemoveISCSILUN`, `AddISCSITarget`, `FindISCSITarget`, `ReplaceISCSITarget`, `RemoveISCSITarget`, `MapISCSILUN`, `SetISCSITargetSessions`, `ISCSITargetPassword`; `Scrubbing`, `SetScrubbing`, `Reclaim`, `SetReclaim`, `DedupePlan`, `SetDedupePlan` | Network interfaces, iSCSI LUNs and targets (`ISCSITargetPassword` compares) and the storage schedules. |
 | `CheckSerialAlarmRuleWrites`, `CheckSerialStorageWrites`, `CheckSerialISCSIWrites` | Checks of the provider's locks, on request: each holds every write of its group 150 ms outside the fake's mutex and fails the test on a call of the group that arrives meanwhile (for alarm rules and Storage Manager also a read, as their locks span the read before and after; for alarm rules also a write before the list that confirms the previous one). The groups are alarm rule writes, `SYNO.Storage.CGI.Storage` writes (scrubbing and space reclamation), and iSCSI LUN writes and target writes, mapping included. |
 
@@ -303,7 +306,9 @@ A write run changes the test DSM. The settings tests restore what they change, e
   password strength rules, FTP's speed-limit switch, the time zone, the SSH service, Auto Block,
   Account Protection, DoS protection, Security Advisor, SNMP, DSM's update policy and schedule (moved
   from *notify* to *important updates* for one step, never to *latest updates*, with a schedule three
-  days ahead), the storage schedules and the system settings, and restore each group when they end.
+  days ahead), the storage schedules, the fan speed mode and LED brightness (on a test NAS that
+  has them; a virtual DSM has neither, and the test checks that the provider refuses both there)
+  and the system settings, and restore each group when they end.
   The external access tests
   (`TestAccWebDSMContract`, `TestAccWebDSMExternalAccess`) skip their writes on a DSM whose external
   access host name is set to a name without the write prefix, because the write guard would refuse to
