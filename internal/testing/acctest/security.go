@@ -179,8 +179,8 @@ type terminalSettings struct {
 	MACs        []string
 }
 
-// TerminalSnapshot restores SSH, Telnet and the SSH algorithms when the test
-// ends. The SSH port is never written: a test that sees it change fails.
+// TerminalSnapshot restores SSH, its port, Telnet and the SSH algorithms when
+// the test ends.
 func TerminalSnapshot(t *testing.T, c *client.Client) {
 	t.Helper()
 
@@ -192,6 +192,20 @@ func TerminalSnapshot(t *testing.T, c *client.Client) {
 			Ciphers: dsmterminal.InUse(s.Ciphers), Kex: dsmterminal.InUse(s.KexAlgorithms), MACs: dsmterminal.InUse(s.MACs),
 		}, err
 	}, func(ctx context.Context, s terminalSettings) error {
+		now, err := dsmterminal.Get(ctx, c)
+		if err != nil {
+			return err
+		}
+
+		// DSM moves the port only in a set that leaves SSH on: a port a test
+		// moved goes back with SSH on, before SSH is put back.
+		if secDeref(now.SSHPort) != s.Port {
+			on := true
+			if err := dsmterminal.Set(ctx, c, dsmterminal.Write{SSHEnabled: &on, SSHPort: &s.Port}); err != nil {
+				return err
+			}
+		}
+
 		return dsmterminal.Set(ctx, c, dsmterminal.Write{
 			SSHEnabled: &s.SSH, TelnetEnabled: &s.Telnet, Ciphers: s.Ciphers, KexAlgorithms: s.Kex, MACs: s.MACs,
 		})

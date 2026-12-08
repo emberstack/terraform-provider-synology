@@ -101,7 +101,8 @@ func TestTerminalLifecycle(t *testing.T) {
 				Check: resource.TestCheckResourceAttr("synology_terminal.test", "console_forbidden", "true"),
 			},
 			{
-				// A port changed in DSM shows, and is never written back.
+				// A port changed in DSM shows, and is not written back while
+				// the configuration leaves it unset.
 				PreConfig: func() { f.SetSecuritySetting(api, "ssh_port", 2222) },
 				Config:    terminalConfig(f, reduced+"  ssh_macs = [\"hmac-sha2-512\"]\n"),
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -129,10 +130,33 @@ func TestTerminalLifecycle(t *testing.T) {
 				ExpectError:   regexp.MustCompile(`the\s+only\s+import\s+ID\s+is\s+"terminal"`),
 			},
 			{
-				// Turning Telnet off is allowed.
-				PreConfig: func() { f.SetSecuritySetting(api, "enable_telnet", true) },
-				Config:    terminalConfig(f, reduced+"  telnet_enabled = false\n"),
-				Check:     resource.ComposeAggregateTestCheckFunc(dsmHas(f, "enable_telnet", false), sent(f, "[enable_telnet]")),
+				// A configured port is written alone, and lists the
+				// configuration stops setting are no longer managed.
+				Config: terminalConfig(f, reduced+"  ssh_port = 2200\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_terminal.test", "ssh_port", "2200"),
+					dsmHas(f, "ssh_port", 2200),
+					inUse(f, "ssh_mac", "hmac-sha2-512"),
+					sent(f, "[ssh_port]"),
+				),
+			},
+			{
+				// A port DSM changes outside Terraform is moved back.
+				PreConfig: func() { f.SetSecuritySetting(api, "ssh_port", 22) },
+				Config:    terminalConfig(f, reduced+"  ssh_port = 2200\n"),
+				Check:     resource.ComposeAggregateTestCheckFunc(dsmHas(f, "ssh_port", 2200), sent(f, "[ssh_port]")),
+			},
+			{
+				Config: terminalConfig(f, reduced+"  telnet_enabled = true\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_terminal.test", "telnet_enabled", "true"),
+					dsmHas(f, "enable_telnet", true),
+					sent(f, "[enable_telnet]"),
+				),
+			},
+			{
+				Config: terminalConfig(f, reduced+"  telnet_enabled = false\n"),
+				Check:  resource.ComposeAggregateTestCheckFunc(dsmHas(f, "enable_telnet", false), sent(f, "[enable_telnet]")),
 			},
 		},
 	})
@@ -145,8 +169,12 @@ func TestTerminalRefusals(t *testing.T) {
 		body string
 		want string
 	}{
-		"telnet on":      {"  telnet_enabled = true\n", `Telnet\s+is\s+never\s+turned\s+on`},
-		"port":           {"  ssh_port = 2222\n", `Invalid\s+Configuration\s+for\s+Read-Only\s+Attribute`},
+		"port zero":     {"  ssh_port = 0\n", `A\s+port\s+is\s+between\s+1\s+and\s+65535;\s+got\s+0`},
+		"port too high": {"  ssh_port = 65536\n", `A\s+port\s+is\s+between\s+1\s+and\s+65535;\s+got\s+65536`},
+		"port, SSH off": {"  ssh_port = 2222\n", `(?s)DSM\s+moves\s+the\s+SSH\s+port\s+only\s+while\s+SSH\s+is\s+on.*would\s+accept\s+port\s+2222\s+and\s+keep\s+22`},
+		"port, SSH kept off": {
+			"  ssh_enabled = false\n  ssh_port = 2222\n", `DSM\s+moves\s+the\s+SSH\s+port\s+only\s+while\s+SSH\s+is\s+on`,
+		},
 		"empty list":     {"  ssh_macs = []\n", `Empty\s+ssh_macs`},
 		"unknown cipher": {"  ssh_ciphers = [\"rot13\"]\n", `does\s+not\s+know\s+"rot13"\s+in\s+ssh_ciphers`},
 	}
@@ -167,6 +195,60 @@ func TestTerminalRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A port another service uses is refused by DSM, which acts on nothing in
+// the set: SSH stays off and keeps its port.
+func TestTerminalPortInUse(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      terminalConfig(f, "  ssh_enabled = true\n  ssh_port = 5001\n"),
+			ExpectError: regexp.MustCompile(`DSM\s+error\s+2403\s+\(another\s+service\s+on\s+the\s+NAS\s+uses\s+that\s+SSH\s+port\)`),
+		}},
+	})
+
+	if port, ssh := f.SecuritySetting(api, "ssh_port"), f.SecuritySetting(api, "enable_ssh"); fmt.Sprint(port, ssh) != "22 false" {
+		t.Errorf("DSM ssh_port %v, enable_ssh %v after a refused set; want 22 false", port, ssh)
+	}
+}
+
+// Turning SSH off moves the port first, in a set of its own, since DSM
+// ignores a port in a set that leaves SSH off. DSM keeps the port while SSH
+// is off, so the configuration then plans nothing.
+func TestTerminalPortAndSSHOff(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetSecuritySetting(api, "enable_ssh", true)
+
+	config := terminalConfig(f, "  ssh_enabled = false\n  ssh_port = 2200\n")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_terminal.test", "ssh_port", "2200"),
+					resource.TestCheckResourceAttr("synology_terminal.test", "ssh_enabled", "false"),
+					dsmHas(f, "ssh_port", 2200),
+					dsmHas(f, "enable_ssh", false),
+					sent(f, "[enable_ssh]"),
+					sets(f, 2),
+				),
+			},
+			{
+				Config:           config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check:            sets(f, 2),
+			},
+		},
+	})
 }
 
 // DSM acknowledges and never applies: the read-back gives up with an error.

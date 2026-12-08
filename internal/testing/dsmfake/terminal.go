@@ -123,6 +123,17 @@ func (f *Fake) terminal(w http.ResponseWriter, method string, form url.Values) {
 		return
 	}
 
+	// DSM keeps ssh_port only from a set that leaves SSH on; one that leaves
+	// SSH off answers success, keeps the old port, and checks nothing.
+	sshAfter := group["enable_ssh"]
+	if v, ok := p["enable_ssh"]; ok {
+		sshAfter = v
+	}
+
+	if sshAfter != true {
+		delete(p, "ssh_port")
+	}
+
 	lists := map[string][]string{}
 
 	for key, v := range p {

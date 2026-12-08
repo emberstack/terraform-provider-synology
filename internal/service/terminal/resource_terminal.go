@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -70,9 +71,9 @@ func algorithms(kind string) schema.SetAttribute {
 
 func (r *terminalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "DSM's SSH service (Control Panel > Terminal & SNMP > Terminal). The provider never turns Telnet on, which " +
-			"sends passwords in clear text, never changes the SSH port, and does not manage console sign-in. A change of the SSH service restarts sshd, which " +
-			"drops open SSH sessions; HTTPS, and so the provider's own connection, is not touched. " + kit.SettingsDescription(group),
+		Description: "DSM's SSH and Telnet services (Control Panel > Terminal & SNMP > Terminal). The provider does not manage " +
+			"console sign-in. A change of the SSH service restarts sshd, which drops open SSH sessions; HTTPS, and so the provider's " +
+			"own connection, is not touched. " + kit.SettingsDescription(group),
 		Attributes: map[string]schema.Attribute{
 			"id": kit.SettingsIDAttribute(group),
 			"ssh_enabled": schema.BoolAttribute{
@@ -80,13 +81,15 @@ func (r *terminalResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 			},
 			"ssh_port": schema.Int64Attribute{
-				Description: "The SSH port, as DSM shows it. Read only: the provider never moves SSH to another port, because " +
-					"every SSH client and firewall rule would have to follow.",
-				Computed:      true,
+				Description: "The port sshd listens on, 1 to 65535. DSM moves the port only while SSH is on: when the same apply turns SSH " +
+					"off, the port is moved first; while SSH is off and stays off, a different port is refused, since DSM would accept it " +
+					"and keep the old one. DSM keeps the port while SSH is off, and refuses one another service on the NAS uses. Moving it " +
+					"drops open SSH sessions, and every SSH client and firewall rule has to follow.",
+				Optional: true, Computed: true,
 				PlanModifiers: []planmodifier.Int64{kit.KeepUnset()},
 			},
 			"telnet_enabled": schema.BoolAttribute{
-				Description: "Whether the Telnet service runs. Only `false` is accepted: the provider turns Telnet off, never on.",
+				Description: "Whether the Telnet service runs. It listens on port 23, which DSM does not let you change.",
 				Optional:    true, Computed: true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 			},
@@ -119,9 +122,10 @@ func (r *terminalResource) ValidateConfig(ctx context.Context, req resource.Vali
 		return
 	}
 
-	if !m.TelnetEnabled.IsNull() && !m.TelnetEnabled.IsUnknown() && m.TelnetEnabled.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("telnet_enabled"), "Telnet is never turned on",
-			"Telnet sends passwords and sessions in clear text, so the provider only turns it off. Use SSH instead.")
+	if !m.SSHPort.IsNull() && !m.SSHPort.IsUnknown() {
+		if n := m.SSHPort.ValueInt64(); n < 1 || n > 65535 {
+			resp.Diagnostics.AddAttributeError(path.Root("ssh_port"), "Invalid ssh_port", fmt.Sprintf("A port is between 1 and 65535; got %d.", n))
+		}
 	}
 
 	for name, set := range map[string]types.Set{"ssh_ciphers": m.Ciphers, "ssh_kex_algorithms": m.KexAlgorithms, "ssh_macs": m.MACs} {
@@ -167,6 +171,7 @@ func names(ctx context.Context, set types.Set, diags *diag.Diagnostics) []string
 // wanted is the configuration in DSM's terms.
 type wanted struct {
 	ssh, telnet *bool
+	port        *int64
 	lists       map[string][]string
 }
 
@@ -176,6 +181,11 @@ func want(ctx context.Context, m terminalModel, diags *diag.Diagnostics) wanted 
 	if !m.SSHEnabled.IsNull() && !m.SSHEnabled.IsUnknown() {
 		v := m.SSHEnabled.ValueBool()
 		w.ssh = &v
+	}
+
+	if !m.SSHPort.IsNull() && !m.SSHPort.IsUnknown() {
+		v := m.SSHPort.ValueInt64()
+		w.port = &v
 	}
 
 	if !m.TelnetEnabled.IsNull() && !m.TelnetEnabled.IsUnknown() {
@@ -203,11 +213,12 @@ func listOf(s dsmterminal.Settings, key string) []dsmterminal.Algorithm {
 	}
 }
 
-func sameBool(want, have *bool) bool { return want == nil || (have != nil && *have == *want) }
+// same reports whether have shows want; an unset want always does.
+func same[T comparable](want, have *T) bool { return want == nil || (have != nil && *have == *want) }
 
 // shows reports whether s shows every configured setting.
 func (w wanted) shows(s dsmterminal.Settings) bool {
-	if !sameBool(w.ssh, s.SSHEnabled) || !sameBool(w.telnet, s.TelnetEnabled) {
+	if !same(w.ssh, s.SSHEnabled) || !same(w.port, s.SSHPort) || !same(w.telnet, s.TelnetEnabled) {
 		return false
 	}
 
@@ -220,18 +231,39 @@ func (w wanted) shows(s dsmterminal.Settings) bool {
 	return true
 }
 
-// write builds the set of the settings that differ, and refuses names DSM's
-// sshd does not know.
-func (w wanted) write(cur dsmterminal.Settings) (dsmterminal.Write, bool, error) {
+// write builds the sets of the settings that differ, none when nothing does.
+// It refuses names DSM's sshd does not know, and a port change while SSH is
+// off and stays off, which DSM would acknowledge and ignore.
+func (w wanted) write(cur dsmterminal.Settings) ([]dsmterminal.Write, error) {
+	out, changed, err := w.diff(cur)
+	if err != nil || !changed {
+		return nil, err
+	}
+
+	sets, ok := dsmterminal.Order(cur, out)
+	if !ok {
+		return nil, kit.Problemf("DSM moves the SSH port only while SSH is on, and SSH is off and stays off: DSM would accept port %d "+
+			"and keep %d. Set ssh_enabled = true to move the port, or leave ssh_port unset", *w.port, *cur.SSHPort)
+	}
+
+	return sets, nil
+}
+
+// diff builds one set of the settings that differ.
+func (w wanted) diff(cur dsmterminal.Settings) (dsmterminal.Write, bool, error) {
 	var out dsmterminal.Write
 
 	changed := false
 
-	if !sameBool(w.ssh, cur.SSHEnabled) {
+	if !same(w.ssh, cur.SSHEnabled) {
 		out.SSHEnabled, changed = w.ssh, true
 	}
 
-	if !sameBool(w.telnet, cur.TelnetEnabled) {
+	if !same(w.port, cur.SSHPort) {
+		out.SSHPort, changed = w.port, true
+	}
+
+	if !same(w.telnet, cur.TelnetEnabled) {
 		out.TelnetEnabled, changed = w.telnet, true
 	}
 
@@ -281,17 +313,19 @@ func (r *terminalResource) apply(ctx context.Context, config terminalModel, stat
 		Lock:   func() func() { return dsm.Serialize(c, group) },
 		Read:   func(ctx context.Context) (dsmterminal.Settings, error) { return dsmterminal.Get(ctx, c) },
 		Write: func(ctx context.Context, cur dsmterminal.Settings) (bool, error) {
-			out, changed, err := w.write(cur)
+			sets, err := w.write(cur)
 			if err != nil {
 				kit.AddError(diags, "Planning the DSM terminal settings", err)
 				return false, nil
 			}
 
-			if !changed {
-				return false, nil
+			for _, s := range sets {
+				if err := dsmterminal.Set(ctx, c, s); err != nil {
+					return true, err
+				}
 			}
 
-			return true, dsmterminal.Set(ctx, c, out)
+			return len(sets) > 0, nil
 		},
 		Shows: w.shows,
 	})

@@ -1,0 +1,20 @@
+{
+  "api": "SYNO.Core.Terminal",
+  "error_code": 2403,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "ssh_port",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

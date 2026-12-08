@@ -307,7 +307,8 @@ A write run changes the test DSM. The settings tests restore what they change, e
   `.invalid` (such as `example.invalid`) or is a documentation address (192.0.2.0/24,
   198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32). `TestAccTime` changes the time zone: never run it
   beside the task tests.
-- No test changes the SSH, SFTP or rsync-over-SSH port or turns Telnet on; the file-service tests
+- The terminal tests turn SSH on, move its port and turn Telnet on, and put all three back. No other
+  test changes the SSH, SFTP or rsync-over-SSH port or turns Telnet on; the file-service tests
   check that SSH's port and enable flag stay as they were.
 - Not restored, because DSM cannot clear them: the SMB veto file list (the SMB test leaves `/*.tfacc/`
   in it, with veto files off, on a DSM that had none), the FTP external address, and the TFTP root

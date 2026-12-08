@@ -3,19 +3,20 @@
 page_title: "synology_terminal Resource - Synology DSM"
 subcategory: ""
 description: |-
-  DSM's SSH service (Control Panel > Terminal & SNMP > Terminal). The provider never turns Telnet on, which sends passwords in clear text, never changes the SSH port, and does not manage console sign-in. A change of the SSH service restarts sshd, which drops open SSH sessions; HTTPS, and so the provider's own connection, is not touched. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID terminal. Destroying the resource leaves DSM's settings as they are.
+  DSM's SSH and Telnet services (Control Panel > Terminal & SNMP > Terminal). The provider does not manage console sign-in. A change of the SSH service restarts sshd, which drops open SSH sessions; HTTPS, and so the provider's own connection, is not touched. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID terminal. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_terminal (Resource)
 
-DSM's SSH service (Control Panel > Terminal & SNMP > Terminal). The provider never turns Telnet on, which sends passwords in clear text, never changes the SSH port, and does not manage console sign-in. A change of the SSH service restarts sshd, which drops open SSH sessions; HTTPS, and so the provider's own connection, is not touched. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `terminal`. Destroying the resource leaves DSM's settings as they are.
+DSM's SSH and Telnet services (Control Panel > Terminal & SNMP > Terminal). The provider does not manage console sign-in. A change of the SSH service restarts sshd, which drops open SSH sessions; HTTPS, and so the provider's own connection, is not touched. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `terminal`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
 ```terraform
-# SSH on, with only AEAD ciphers. Telnet off; the SSH port is not changed.
+# SSH on port 2222, with only AEAD ciphers. Telnet off.
 resource "synology_terminal" "this" {
   ssh_enabled    = true
+  ssh_port       = 2222
   telnet_enabled = false
   ssh_ciphers    = ["aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com"]
 }
@@ -30,13 +31,13 @@ resource "synology_terminal" "this" {
 - `ssh_enabled` (Boolean) Whether the SSH service runs.
 - `ssh_kex_algorithms` (Set of String) The SSH key exchange algorithms sshd offers, by name, such as DSM lists them in Control Panel > Terminal & SNMP > Advanced Settings. Every name must be one DSM's sshd knows, and at least one is needed.
 - `ssh_macs` (Set of String) The SSH MAC algorithms sshd offers, by name, such as DSM lists them in Control Panel > Terminal & SNMP > Advanced Settings. Every name must be one DSM's sshd knows, and at least one is needed.
-- `telnet_enabled` (Boolean) Whether the Telnet service runs. Only `false` is accepted: the provider turns Telnet off, never on.
+- `ssh_port` (Number) The port sshd listens on, 1 to 65535. DSM moves the port only while SSH is on: when the same apply turns SSH off, the port is moved first; while SSH is off and stays off, a different port is refused, since DSM would accept it and keep the old one. DSM keeps the port while SSH is off, and refuses one another service on the NAS uses. Moving it drops open SSH sessions, and every SSH client and firewall rule has to follow.
+- `telnet_enabled` (Boolean) Whether the Telnet service runs. It listens on port 23, which DSM does not let you change.
 
 ### Read-Only
 
 - `console_forbidden` (Boolean) Whether DSM refuses sign-in on its serial console, as DSM shows it. Read only.
 - `id` (String) Always `terminal`: DSM keeps one of this setting group.
-- `ssh_port` (Number) The SSH port, as DSM shows it. Read only: the provider never moves SSH to another port, because every SSH client and firewall rule would have to follow.
 
 ## Import
 
