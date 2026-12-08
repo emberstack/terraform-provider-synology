@@ -26,12 +26,12 @@ access.
 | `main.go` | The entry point. It serves the provider at its source address and handles `-debug`. |
 | `internal/client` | The wire protocol: TLS, sign-in and session, password confirmation, the API list, request encoding, the error model, the write guard, upload and download, and the reply-shape recorder. It knows no API family. |
 | `internal/dsm` | What the families share: lenient reading of reply objects (`Object`), checked reading of list replies (`DecodeList`, `DecodeArray`, `DecodeKeyed`), in-process write locks (`Serialize`), and locks that also hold across provider processes (`SerializeAcross`, `LockFile`). |
-| `internal/dsm/<family>` | One package per DSM API family: `accountpolicy`, `acl`, `appportal`, `apppriv`, `certificate`, `configbackup`, `container`, `ddns`, `delegation`, `fileservice`, `filestation`, `group`, `indexing`, `iscsi`, `network`, `nfsprivilege`, `notification`, `pkgcenter`, `power`, `quota`, `region`, `resourcemonitor`, `security`, `share`, `snmp`, `speedlimit`, `storage`, `support`, `systeminfo`, `task`, `terminal`, `universalsearch`, `user`, `webdsm`. [design/architecture.md](design/architecture.md#overview) maps each to its types. |
+| `internal/dsm/<family>` | One package per DSM API family: `accountpolicy`, `acl`, `appportal`, `apppriv`, `certificate`, `configbackup`, `container`, `ddns`, `delegation`, `fileservice`, `filestation`, `group`, `indexing`, `iscsi`, `network`, `nfsprivilege`, `notification`, `pkgcenter`, `power`, `quota`, `region`, `resourcemonitor`, `security`, `share`, `snmp`, `speedlimit`, `storage`, `support`, `systeminfo`, `task`, `terminal`, `universalsearch`, `upgrade`, `user`, `webdsm`. [design/architecture.md](design/architecture.md#overview) maps each to its types. |
 | `internal/dsm/dsmtest` | Contract-test support: `FakeClient`, `CheckShapes` and the pinned DSM `Version`. |
 | `internal/dsm/testdata/7.4.1-90080u2` | Reply shapes recorded from DSM 7.4.1-90080 Update 2 and pinned. |
 | `internal/iso` | Builds deterministic ISO 9660 images with a Joliet volume, in memory, for the File Station image resources. |
 | `internal/kit` | Terraform machinery the services share: provider data, the `Family` each service registers, read-back (`Settle`, `Converge`), the settings-resource helpers, diagnostics from errors, `Problem` errors, private-state markers and shared messages. |
-| `internal/service/<family>` | Resources, data sources and actions: one package per family above, plus `apiinfo`, which reads the client's API list. `internal/service/settingsgroup` is no family: it is the settings-resource engine the `region`, `notification`, `power`, `indexing`, `universalsearch`, `resourcemonitor` and `support` families build their simple settings resources on. |
+| `internal/service/<family>` | Resources, data sources and actions: one package per family above, plus `apiinfo`, which reads the client's API list. `internal/service/settingsgroup` is no family: it is the settings-resource engine the `region`, `notification`, `power`, `indexing`, `universalsearch`, `resourcemonitor`, `support` and `upgrade` families build their simple settings resources on. |
 | `internal/provider` | The provider schema, `ValidateConfig`, `Configure` from the block and the environment, registration, and the source address (`Address`, in `address.go`). |
 | `internal/testing/dsmfake` | The fake DSM. |
 | `internal/testing/acctest` | The shared test harness: provider factories, configuration helpers, acceptance pre-checks, sweeps and settings snapshots. |
@@ -82,7 +82,7 @@ Packages import downwards only: `client` ← `dsm` ← `kit` ← `service` ← `
 - A read-back waits for DSM to show a write for at most a budget. A service package's resources use
   its `readBackBudget` constant; resources built on `internal/service/settingsgroup` use their
   `Def`'s `Budget`, or the engine's own `readBackBudget` (30 s) when it sets none, so the `power`,
-  `region` and `support` packages declare no `readBackBudget`; only `synology_time` sets a `Budget`
+  `region`, `support` and `upgrade` packages declare no `readBackBudget`; only `synology_time` sets a `Budget`
   (`timeBudget`, 60 s). Longer work has budgets of its
   own, such as `serviceBudget` in `fileservice` or `buildingBudget` in `container`. A read-back takes
   its budget through `kit.ProviderData.Budget`, which returns the tests' override
@@ -185,7 +185,8 @@ File Station fake fails the test on `CopyMove.start` with `overwrite`, `Sharing.
 `filter_type`, `Delete.start` without `recursive` and `mount_iso` without `user_set`; the identity
 fakes on any write to an `everyone` rule and on `set_all_mustchgpwd`; the Package Center fake on a
 settings write of any key but `enable_dsm` and the three auto-update keys, or of only some of those
-three. Uploads are routed to the
+three; and the DSM Update fake on any call to the APIs that check for, download, install or cancel an
+update. Uploads are routed to the
 family of their API (a family file registers its upload handler with `registerUpload`). It answers
 an unknown API with code 102, a method it does not implement with 103, and an unsupported version
 with 104.
@@ -300,8 +301,10 @@ A write run changes the test DSM. The settings tests restore what they change, e
   versions* included), File
   Station's login-portal alias and the portal's title bar, DSM's external access address, the
   password strength rules, FTP's speed-limit switch, the time zone, the SSH service, Auto Block,
-  Account Protection, DoS protection, Security Advisor, SNMP, the storage schedules and the system
-  settings, and restore each group when they end. The external access tests
+  Account Protection, DoS protection, Security Advisor, SNMP, DSM's update policy and schedule (moved
+  from *notify* to *important updates* for one step, never to *latest updates*, with a schedule three
+  days ahead), the storage schedules and the system settings, and restore each group when they end.
+  The external access tests
   (`TestAccWebDSMContract`, `TestAccWebDSMExternalAccess`) skip their writes on a DSM whose external
   access host name is set to a name without the write prefix, because the write guard would refuse to
   put that name back: the contract test makes its reads first, the other skips before its Terraform
@@ -471,7 +474,7 @@ A test of a settings resource changes the test DSM's own configuration, so it:
 
 Settings tests exist in the `accountpolicy`, `appportal`, `fileservice`, `indexing`, `notification`,
 `pkgcenter`, `power`, `region`, `resourcemonitor`, `security`, `snmp`, `speedlimit`, `storage`,
-`support`, `terminal`, `universalsearch` and `webdsm` families; [A test DSM](#a-test-dsm) lists what
+`support`, `terminal`, `universalsearch`, `upgrade` and `webdsm` families; [A test DSM](#a-test-dsm) lists what
 they change. In those families, the tests of named objects are plain write tests, such as
 `TestAccFileServiceRsyncAccount`, `TestAccNotificationWebhook`, `TestAccNotificationRuleTemplate`,
 `TestAccUniversalSearchFolder`, `TestAccSecurityAutoBlockEntry`, `TestAccSpeedLimit`,

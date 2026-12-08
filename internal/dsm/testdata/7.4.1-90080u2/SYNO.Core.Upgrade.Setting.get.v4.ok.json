@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.Core.Upgrade.Setting",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "autoupdate_type": "string",
+      "schedule": {
+        "hour": "number",
+        "minute": "number",
+        "week_day": "string"
+      },
+      "smart_nano_enabled": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 4
+}

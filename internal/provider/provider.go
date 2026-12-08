@@ -52,6 +52,7 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/service/task"
 	"github.com/emberstack/terraform-provider-synology/internal/service/terminal"
 	"github.com/emberstack/terraform-provider-synology/internal/service/universalsearch"
+	"github.com/emberstack/terraform-provider-synology/internal/service/upgrade"
 	"github.com/emberstack/terraform-provider-synology/internal/service/user"
 	"github.com/emberstack/terraform-provider-synology/internal/service/webdsm"
 )
@@ -318,6 +319,7 @@ var families = []kit.Family{
 	task.Family,
 	terminal.Family,
 	universalsearch.Family,
+	upgrade.Family,
 	user.Family,
 	webdsm.Family,
 }

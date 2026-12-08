@@ -1,0 +1,23 @@
+{
+  "api": "SYNO.Core.Upgrade.Setting",
+  "error_code": 100,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "schedule",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "message": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 4
+}
