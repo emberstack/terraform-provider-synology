@@ -31,7 +31,7 @@ env:
   # The newest Terraform, so the action tests (1.14 or later) and the identity
   # imports (1.12 or later) run. Renovate keeps the three versions current.
   TERRAFORM_VERSION: "1.17.3"
-  GOLANGCI_LINT_VERSION: "v2.15.0"
+  GOLANGCI_LINT_VERSION: "v2.16.0"
   GORELEASER_VERSION: "v2.20.3"
   TF_IN_AUTOMATION: "1"
   TF_INPUT: "0"
