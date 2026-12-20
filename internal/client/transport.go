@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync/atomic"
 	"syscall"
 )
@@ -43,7 +44,9 @@ func (c *Client) post(ctx context.Context, m Method, path string, body []byte, c
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	endpoint := c.base.JoinPath("webapi", path)
+	// JoinPath takes escaped path text. resolve only lets a bare .cgi name
+	// through, which escaping leaves as it is.
+	endpoint := c.base.JoinPath("webapi", url.PathEscape(path))
 	if endpoint.RawQuery != "" {
 		return nil, nil, &RequestError{API: api, Method: method, What: "request URL has a query string"}
 	}
