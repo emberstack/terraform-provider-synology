@@ -12,7 +12,6 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -286,26 +285,6 @@ func servicesList(services []dsmcertificate.Service, diags *diag.Diagnostics) ty
 	diags.Append(d...)
 
 	return list
-}
-
-// servesDSMDetail explains why the provider will not change cert. A rename
-// counts too: DSM's editor sends the default flag with every rename, and how
-// DSM reads a rename without it is not verified.
-func servesDSMDetail(c dsmcertificate.Certificate, what string) string {
-	why := "is DSM's default certificate"
-	if !c.IsDefault {
-		why = "serves DSM's own web interface and Web API (system/default)"
-	}
-
-	return fmt.Sprintf("Certificate %q (id %s) %s. %s it could change the certificate DSM serves on its own HTTPS port, which the "+
-		"provider connects to, so the provider writes nothing to it. Make another certificate the default in Control Panel > Security > "+
-		"Certificate first.", c.Description, c.ID, why, what)
-}
-
-// guardsDSM reports whether changing c changes what DSM serves on its own
-// HTTPS port.
-func guardsDSM(c dsmcertificate.Certificate) bool {
-	return c.IsDefault || c.ServesDSMWeb()
 }
 
 // restartGrace is how long DSM's own certificate pages wait after a write

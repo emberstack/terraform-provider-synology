@@ -143,30 +143,6 @@ resource "synology_certificate_service_binding" "test" {
 	})
 }
 
-// DSM's own web service is refused before anything is sent.
-func TestAccCertificateRefusals(t *testing.T) {
-	acctest.PreCheck(t)
-
-	t.Cleanup(func() { client.CloseAll(5 * time.Second) })
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.LiveFactories(),
-		Steps: []resource.TestStep{{
-			Config: acctest.LiveConfig(`
-data "synology_certificates" "all" {}
-
-resource "synology_certificate_service_binding" "test" {
-  subscriber     = "system"
-  service        = "default"
-  certificate_id = [for c in data.synology_certificates.all.certificates : c.id if c.is_default][0]
-}
-`),
-			PlanOnly:    true,
-			ExpectError: spaced("system/default is DSM's own web interface"),
-		}},
-	})
-}
-
 func TestAccCertificatesDataSource(t *testing.T) {
 	acctest.PreCheck(t)
 

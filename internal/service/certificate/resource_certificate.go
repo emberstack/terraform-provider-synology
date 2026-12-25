@@ -74,9 +74,10 @@ func (r *certificateResource) Schema(_ context.Context, _ resource.SchemaRequest
 	resp.Schema = schema.Schema{
 		Description: "A certificate imported into DSM (Control Panel > Security > Certificate), with its private key and any " +
 			"intermediate certificates. The key is write-only: it is sent to DSM with every import and never stored in state or plans. " +
-			"The provider never makes a certificate the default, and refuses, at plan time, to replace, rename or delete the default certificate " +
-			"or the one serving DSM's own web interface and Web API, since that would change the certificate DSM serves on the HTTPS " +
-			"port the provider connects to. DSM does not keep descriptions unique; the provider refuses a description another " +
+			"The provider never makes a certificate the default; it keeps the default certificate the default when it imports into it or " +
+			"renames it. Importing into the certificate that serves DSM's own web interface and Web API changes the certificate DSM serves " +
+			"on its HTTPS port, the one the provider connects to, and DSM restarts its web server: the provider waits for it, and its " +
+			"`tls_spki_sha256` pins or `ca_file` must accept the new certificate. DSM does not keep descriptions unique; the provider refuses a description another " +
 			"certificate has. DSM lists no PEM or fingerprint, so a certificate is compared by its subject, subject alternative names, " +
 			"issuer and validity: when those read differently from `certificate_pem`, the next plan imports it again. Bind services to " +
 			"it with `synology_certificate_service_binding`; deleting a certificate that still serves a service is refused.",
@@ -249,13 +250,10 @@ func (r *certificateResource) ModifyPlan(ctx context.Context, req resource.Modif
 	if req.Plan.Raw.IsNull() {
 		if state.DeletionProtection.ValueBool() {
 			resp.Diagnostics.AddError("Deletion protection is on", kit.ProtectionDetail(certKind, state.Description.ValueString()))
-			return
 		}
 
 		// Services bound to it are checked at apply time only: a binding
 		// destroyed in the same run moves its service away first.
-		r.refuseDSMChange(ctx, state.ID.ValueString(), "Deleting", false, &resp.Diagnostics)
-
 		return
 	}
 
@@ -289,10 +287,6 @@ func (r *certificateResource) ModifyPlan(ctx context.Context, req resource.Modif
 	}
 
 	if !material(plan, state) {
-		if !plan.Description.Equal(state.Description) {
-			r.refuseDSMChange(ctx, state.ID.ValueString(), "Renaming", false, &resp.Diagnostics)
-		}
-
 		r.checkDescription(ctx, plan.Description, state.ID.ValueString(), &resp.Diagnostics)
 
 		return
@@ -310,7 +304,6 @@ func (r *certificateResource) ModifyPlan(ctx context.Context, req resource.Modif
 
 	r.plannedIdentity(ctx, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
-	r.refuseDSMChange(ctx, state.ID.ValueString(), "Replacing", false, &resp.Diagnostics)
 	r.checkDescription(ctx, plan.Description, state.ID.ValueString(), &resp.Diagnostics)
 }
 
@@ -333,10 +326,9 @@ func (r *certificateResource) plannedIdentity(_ context.Context, plan *certifica
 	}
 }
 
-// refuseDSMChange reports, when DSM lists certificate id as the one it
-// serves itself, that what would change it. With bound, it also reports the
-// services the certificate still serves.
-func (r *certificateResource) refuseDSMChange(ctx context.Context, id, what string, bound bool, diags *diag.Diagnostics) {
+// refuseBoundDelete reports the services certificate id still serves, which
+// DSM would move to its default certificate if it were deleted.
+func (r *certificateResource) refuseBoundDelete(ctx context.Context, id string, diags *diag.Diagnostics) {
 	if r.data == nil || id == "" {
 		return
 	}
@@ -347,9 +339,7 @@ func (r *certificateResource) refuseDSMChange(ctx context.Context, id, what stri
 	case err != nil:
 		kit.AddError(diags, "Reading DSM certificates", err)
 	case !found:
-	case guardsDSM(cert):
-		diags.AddError("Certificate serves DSM itself", servesDSMDetail(cert, what))
-	case bound && len(cert.Services) > 0:
+	case len(cert.Services) > 0:
 		names := make([]string, 0, len(cert.Services))
 		for _, s := range cert.Services {
 			names = append(names, fmt.Sprintf("%s (%s)", s.DisplayName, s.Key()))
@@ -442,7 +432,7 @@ func (r *certificateResource) Create(ctx context.Context, req resource.CreateReq
 		return match[0], true, nil
 	}
 
-	result, err := dsmcertificate.Import(ctx, c, "", desc, m)
+	result, err := dsmcertificate.Import(ctx, c, "", desc, false, m)
 	if err != nil {
 		if client.OutcomeUnknown(err) {
 			// Read instead of importing again.
@@ -574,25 +564,18 @@ func (r *certificateResource) Update(ctx context.Context, req resource.UpdateReq
 	want, _ := parseCertificate(plan.CertificatePEM.ValueString())
 	importing := material(plan, state)
 
-	switch {
-	case importing && guardsDSM(current):
-		resp.Diagnostics.AddError("Certificate serves DSM itself", servesDSMDetail(current, "Replacing"))
-		return
-	case current.Description != desc && guardsDSM(current):
-		resp.Diagnostics.AddError("Certificate serves DSM itself", servesDSMDetail(current, "Renaming"))
-		return
-	}
-
 	var (
 		result dsmcertificate.Result
 		write  error
 	)
 
+	// current.IsDefault keeps the default certificate the default, as DSM's
+	// own editor does when it writes one.
 	switch {
 	case importing:
-		result, write = dsmcertificate.Import(ctx, c, id, desc, materialFrom(ctx, plan, req.Config, &resp.Diagnostics))
+		result, write = dsmcertificate.Import(ctx, c, id, desc, current.IsDefault, materialFrom(ctx, plan, req.Config, &resp.Diagnostics))
 	case current.Description != desc:
-		result, write = dsmcertificate.SetDescription(ctx, c, id, desc)
+		result, write = dsmcertificate.SetDescription(ctx, c, id, desc, current.IsDefault)
 	}
 
 	switch {
@@ -670,8 +653,7 @@ func (r *certificateResource) Delete(ctx context.Context, req resource.DeleteReq
 	c := r.data.Client
 	id := state.ID.ValueString()
 
-	// Checked again: the plan may be old.
-	r.refuseDSMChange(ctx, id, "Deleting", true, &resp.Diagnostics)
+	r.refuseBoundDelete(ctx, id, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}

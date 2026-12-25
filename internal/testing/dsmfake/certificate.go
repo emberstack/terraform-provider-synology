@@ -65,6 +65,9 @@ type certState struct {
 	// namesDNSFirst lists DNS names before IP addresses (see
 	// ListNamesDNSFirst).
 	namesDNSFirst bool
+	// asDefault records, per API method, whether the last import or CRT.set
+	// sent as_default true (see LastAsDefault).
+	asDefault map[string]bool
 }
 
 // restartOutage is how long the fake's web server restart lasts. A client
@@ -131,6 +134,8 @@ func init() {
 		case "SYNO.Core.Certificate.CRT.set":
 			id, _ := jsonValue[string](form, "id")
 			desc, ok := jsonValue[string](form, "desc")
+			asDefault, _ := jsonValue[bool](form, "as_default")
+			s.recordAsDefault(key, asDefault)
 
 			if c := s.certs[id]; c == nil || !ok {
 				replyFail(w, 101)
@@ -331,6 +336,7 @@ func (f *Fake) importCertificate(w http.ResponseWriter, s *certState, up *Upload
 	}
 
 	id, desc := up.Fields.Get("id"), up.Fields.Get("desc")
+	s.recordAsDefault("SYNO.Core.Certificate.import", up.Fields.Get("as_default") == "true")
 
 	if id != "" {
 		c := s.certs[id]
@@ -381,6 +387,24 @@ func (f *Fake) setCertificateServices(w http.ResponseWriter, s *certState, form 
 	}
 
 	replyOK(w, map[string]any{"restart_httpd": s.restart()})
+}
+
+func (s *certState) recordAsDefault(apiMethod string, sent bool) {
+	if s.asDefault == nil {
+		s.asDefault = map[string]bool{}
+	}
+
+	s.asDefault[apiMethod] = sent
+}
+
+// LastAsDefault reports whether the last request to apiMethod
+// (SYNO.Core.Certificate.import or SYNO.Core.Certificate.CRT.set) sent
+// as_default true, as DSM's editor does for the default certificate.
+func (f *Fake) LastAsDefault(apiMethod string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.certificates().asDefault[apiMethod]
 }
 
 // CertificateIDs returns the ids of every certificate, sorted, the default

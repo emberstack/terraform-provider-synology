@@ -272,63 +272,99 @@ resource "synology_certificate" "test" {
 	}
 }
 
-// DSM's default certificate, the one it serves itself, is never replaced or
-// deleted.
-func TestCertificateDSMOwnRefused(t *testing.T) {
+// DSM's default certificate takes new material and a new name like any other,
+// and keeps being the default: both writes send as_default, as DSM's editor
+// does.
+func TestCertificateDefaultKeptDefault(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
 	a := acctest.NewTestCertificate(t, "tfacc-a.example.com")
-
-	importDefault := certConfig(f, "tfacc-default", a, 1, "  deletion_protection = false\n") + `
-import {
-  to = synology_certificate.test
-  id = "` + dsmfake.DefaultCertificateID + `"
-}
-`
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{Config: importDefault, PlanOnly: true, ExpectError: spaced("is DSM's default certificate. Replacing it could change the certificate DSM serves")},
-		},
-	})
-
-	if n := f.Calls("SYNO.Core.Certificate.import"); n != 0 {
-		t.Errorf("%d imports into DSM", n)
-	}
-}
-
-// Renaming the default certificate is refused too: DSM's editor pairs every
-// rename with the default flag.
-func TestCertificateDSMOwnRenameRefused(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	a := acctest.NewTestCertificate(t, "tfacc-a.example.com")
+	b := acctest.NewTestCertificate(t, "tfacc-b.example.com")
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n")},
 			{
-				// DSM makes it the default outside Terraform.
-				PreConfig:   func() { f.MakeDefaultCertificate("Crt001") },
-				Config:      certConfig(f, "tfacc-cert-2", a, 1, "  deletion_protection = false\n"),
-				PlanOnly:    true,
-				ExpectError: spaced("is DSM's default certificate. Renaming it could change"),
+				// DSM makes it the default outside Terraform; new material
+				// goes into it.
+				PreConfig: func() { f.MakeDefaultCertificate("Crt001") },
+				Config:    certConfig(f, "tfacc-cert", b, 2, "  deletion_protection = false\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_certificate.test", "id", "Crt001"),
+					resource.TestCheckResourceAttr("synology_certificate.test", "is_default", "true"),
+					resource.TestCheckResourceAttr("synology_certificate.test", "common_name", "tfacc-b.example.com"),
+					func(*terraform.State) error {
+						if !f.LastAsDefault("SYNO.Core.Certificate.import") {
+							return fmt.Errorf("the import into the default certificate did not send as_default")
+						}
+
+						return nil
+					},
+				),
 			},
 			{
-				// Back as it was, for the destroy.
+				Config: certConfig(f, "tfacc-cert-2", b, 2, "  deletion_protection = false\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_certificate.test", "description", "tfacc-cert-2"),
+					func(*terraform.State) error {
+						if !f.LastAsDefault("SYNO.Core.Certificate.CRT.set") {
+							return fmt.Errorf("the rename of the default certificate did not send as_default")
+						}
+
+						return nil
+					},
+				),
+			},
+			{
+				// Back as it was, for the destroy: the default certificate
+				// serves every unbound service.
 				PreConfig: func() { f.MakeDefaultCertificate(dsmfake.DefaultCertificateID) },
-				Config:    certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n"),
+				Config:    certConfig(f, "tfacc-cert-2", b, 2, "  deletion_protection = false\n"),
 			},
 		},
 	})
+}
 
-	if n := f.Calls("SYNO.Core.Certificate.CRT.set"); n != 0 {
-		t.Errorf("%d CRT.set calls; nothing may be written to the default certificate", n)
-	}
+// A certificate serving DSM's own web interface takes new material; it is not
+// the default, so as_default is not sent.
+func TestCertificateServingDSMReplaced(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	a := acctest.NewTestCertificate(t, "tfacc-a.example.com")
+	b := acctest.NewTestCertificate(t, "tfacc-b.example.com")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n")},
+			{
+				PreConfig: func() { f.BindCertificate("system", "default", "Crt001") },
+				Config:    certConfig(f, "tfacc-cert", b, 2, "  deletion_protection = false\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_certificate.test", "common_name", "tfacc-b.example.com"),
+					func(*terraform.State) error {
+						if f.LastAsDefault("SYNO.Core.Certificate.import") {
+							return fmt.Errorf("the import sent as_default for a certificate that is not the default")
+						}
+
+						if got := f.CertificateOf("system", "default"); got != "Crt001" {
+							return fmt.Errorf("system/default moved to %s", got)
+						}
+
+						return nil
+					},
+				),
+			},
+			{
+				// Back on the default certificate, for the destroy.
+				PreConfig: func() { f.BindCertificate("system", "default", dsmfake.DefaultCertificateID) },
+				Config:    certConfig(f, "tfacc-cert", b, 2, "  deletion_protection = false\n"),
+			},
+		},
+	})
 }
 
 // A certificate still serving a service is not deleted: DSM would move the

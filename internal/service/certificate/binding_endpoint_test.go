@@ -167,7 +167,7 @@ func TestCertificateServiceBindingWarnsAboutTheEndpointsRule(t *testing.T) {
 	c, _ := dsmtest.FakeClient(t, f)
 	tc := acctest.NewTestCertificate(t, "tfacc-a.example.com")
 
-	other, err := certificate.Import(context.Background(), c, "", "tfacc-other", certificate.Material{Key: tc.Key, Certificate: tc.Cert})
+	other, err := certificate.Import(context.Background(), c, "", "tfacc-other", false, certificate.Material{Key: tc.Key, Certificate: tc.Cert})
 	if err != nil {
 		t.Fatal(err)
 	}

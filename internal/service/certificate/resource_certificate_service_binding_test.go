@@ -180,16 +180,11 @@ func TestCertificateServiceBindingRefusals(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct{ body, want string }{
-		"DSM's own web service": {`
-  subscriber     = "system"
-  service        = "default"
-  certificate_id = "Crt001"
-`, "system/default is DSM's own web interface and Web API"},
 		"unknown service": {`
   subscriber     = "ReverseProxy"
   service        = "00000000-0000-0000-0000-000000000000"
   certificate_id = "` + dsmfake.DefaultCertificateID + `"
-`, "DSM lists no service ReverseProxy/00000000-0000-0000-0000-000000000000. Services it offers: kmip/kmip, smbftpd/ftpd."},
+`, "DSM lists no service ReverseProxy/00000000-0000-0000-0000-000000000000. Services it offers: kmip/kmip, smbftpd/ftpd, system/default."},
 		"unknown certificate": {`
   subscriber     = "smbftpd"
   service        = "ftpd"
@@ -215,31 +210,61 @@ func TestCertificateServiceBindingRefusals(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("import of DSM's own web service", func(t *testing.T) {
-		t.Parallel()
-
-		f := dsmfake.New(t)
-
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: acctest.FakeFactories(f),
-			Steps: []resource.TestStep{{
-				Config: acctest.FakeConfig(f, `
-import {
-  to = synology_certificate_service_binding.test
-  id = "system/default"
 }
 
+// DSM's own web service is bound like any other; DSM restarts its web server
+// for it, and the provider waits. Destroying the binding moves it back.
+func TestCertificateServiceBindingDSMWeb(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	a := acctest.NewTestCertificate(t, "tfacc-a.example.com")
+
+	web := certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n") + `
 resource "synology_certificate_service_binding" "test" {
-  subscriber     = "smbftpd"
-  service        = "ftpd"
-  certificate_id = "`+dsmfake.DefaultCertificateID+`"
+  subscriber     = "system"
+  service        = "default"
+  certificate_id = synology_certificate.test.id
 }
-`),
-				PlanOnly:    true,
-				ExpectError: spaced("system/default is DSM's own web interface"),
-			}},
-		})
+`
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             certCount(f, 1),
+		Steps: []resource.TestStep{
+			{
+				PreConfig: f.RestartWebServerOnce,
+				Config:    web,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(bindingAddr, "original_certificate_id", dsmfake.DefaultCertificateID),
+					resource.TestCheckResourceAttrPair(bindingAddr, "certificate_id", certAddr, "id"),
+					func(s *terraform.State) error {
+						if got, want := f.CertificateOf("system", "default"), ourCert(s); got != want {
+							return fmt.Errorf("system/default is on %s, want %s", got, want)
+						}
+
+						return nil
+					},
+				),
+			},
+			{
+				ResourceName:            bindingAddr,
+				ImportState:             true,
+				ImportStateId:           "system/default",
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"original_certificate_id"},
+			},
+			{
+				Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n"),
+				Check: func(*terraform.State) error {
+					if got := f.CertificateOf("system", "default"); got != dsmfake.DefaultCertificateID {
+						return fmt.Errorf("system/default stayed on %s after the binding was destroyed", got)
+					}
+
+					return nil
+				},
+			},
+		},
 	})
 }
 

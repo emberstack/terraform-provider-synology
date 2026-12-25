@@ -50,9 +50,11 @@ func decodeResult(m client.Method, raw json.RawMessage) (Result, error) {
 }
 
 // Import imports material as a new certificate described desc, or, with id,
-// replaces that certificate's material in place (its services stay). It never
-// makes the certificate the default.
-func Import(ctx context.Context, c *client.Client, id, desc string, material Material) (Result, error) {
+// replaces that certificate's material in place (its services stay). With
+// keepDefault, for the default certificate, it sends as_default as DSM's own
+// editor does, so the certificate stays the default; it never makes another
+// certificate the default.
+func Import(ctx context.Context, c *client.Client, id, desc string, keepDefault bool, material Material) (Result, error) {
 	defer dsm.Serialize(c, crtAPI)()
 
 	files := []client.FilePart{
@@ -66,21 +68,33 @@ func Import(ctx context.Context, c *client.Client, id, desc string, material Mat
 
 	var raw json.RawMessage
 
-	if err := c.CallUploadFiles(ctx, MethodImport, client.Params{"id": id, "desc": desc}, files, &raw); err != nil {
+	params := client.Params{"id": id, "desc": desc}
+	if keepDefault {
+		params["as_default"] = true
+	}
+
+	if err := c.CallUploadFiles(ctx, MethodImport, params, files, &raw); err != nil {
 		return Result{}, err
 	}
 
 	return decodeResult(MethodImport, raw)
 }
 
-// SetDescription changes the description of certificate id. It never makes
-// the certificate the default.
-func SetDescription(ctx context.Context, c *client.Client, id, desc string) (Result, error) {
+// SetDescription changes the description of certificate id. With
+// keepDefault, for the default certificate, it sends as_default as DSM's own
+// editor does with every rename; it never makes another certificate the
+// default.
+func SetDescription(ctx context.Context, c *client.Client, id, desc string, keepDefault bool) (Result, error) {
 	defer dsm.Serialize(c, crtAPI)()
 
 	var raw json.RawMessage
 
-	if err := c.Call(ctx, MethodSet, client.Params{"id": id, "desc": desc}, &raw); err != nil {
+	params := client.Params{"id": id, "desc": desc}
+	if keepDefault {
+		params["as_default"] = true
+	}
+
+	if err := c.Call(ctx, MethodSet, params, &raw); err != nil {
 		return Result{}, err
 	}
 
@@ -101,13 +115,8 @@ func Delete(ctx context.Context, c *client.Client, id string) (Result, error) {
 }
 
 // SetService moves service s from the certificate oldID to newID. It refuses
-// DSM's own web service, and services DSM marks as not settable.
+// services DSM marks as not settable.
 func SetService(ctx context.Context, c *client.Client, s Service, oldID, newID string) (Result, error) {
-	if s.IsDSMWeb() {
-		return Result{}, &client.RequestError{API: MethodServiceSet.API, Method: MethodServiceSet.Name,
-			What: "the provider never moves DSM's own web service (system/default) to another certificate"}
-	}
-
 	if s.UserSettable != nil && !*s.UserSettable {
 		return Result{}, &client.RequestError{API: MethodServiceSet.API, Method: MethodServiceSet.Name,
 			What: "DSM does not let this service's certificate be changed"}

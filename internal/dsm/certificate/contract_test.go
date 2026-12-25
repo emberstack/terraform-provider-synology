@@ -38,7 +38,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 	b := acctest.NewTestCertificate(t, "b-"+host)
 	desc := dsmtest.Prefix + token + "-a"
 
-	created, err := certificate.Import(ctx, c, "", desc, certificate.Material{Key: a.Key, Certificate: a.Cert})
+	created, err := certificate.Import(ctx, c, "", desc, false, certificate.Material{Key: a.Key, Certificate: a.Cert})
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -54,7 +54,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 	}
 
 	// DSM does not keep descriptions unique: the provider has to.
-	dup, err := certificate.Import(ctx, c, "", desc, certificate.Material{Key: b.Key, Certificate: b.Cert})
+	dup, err := certificate.Import(ctx, c, "", desc, false, certificate.Material{Key: b.Key, Certificate: b.Cert})
 	if err != nil || dup.ID == "" || dup.ID == created.ID {
 		t.Fatalf("a second import with the same description answered %+v, %v; want a new certificate", dup, err)
 	}
@@ -71,7 +71,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 	// the intermediate's subject.
 	chain := acctest.NewTestChain(t, "c-"+host)
 
-	chained, err := certificate.Import(ctx, c, "", dsmtest.Prefix+token+"-c", certificate.Material{Key: chain.Key, Certificate: chain.Cert, Intermediate: chain.Intermediate})
+	chained, err := certificate.Import(ctx, c, "", dsmtest.Prefix+token+"-c", false, certificate.Material{Key: chain.Key, Certificate: chain.Cert, Intermediate: chain.Intermediate})
 	if err != nil {
 		t.Fatalf("import with an intermediate: %v", err)
 	}
@@ -88,7 +88,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 	// certificate's own order, and leaves e-mail addresses out.
 	ordered := acctest.NewTestCertificateOrdered(t, "o-"+host, net.ParseIP("192.0.2.10"), "o-"+host, "tfacc@example.com", net.ParseIP("2001:db8::1"), "*.o-"+host)
 
-	o, err := certificate.Import(ctx, c, "", dsmtest.Prefix+token+"-o", certificate.Material{Key: ordered.Key, Certificate: ordered.Cert})
+	o, err := certificate.Import(ctx, c, "", dsmtest.Prefix+token+"-o", false, certificate.Material{Key: ordered.Key, Certificate: ordered.Cert})
 	if err != nil {
 		t.Fatalf("import with IP and e-mail names: %v", err)
 	}
@@ -102,12 +102,12 @@ func contract(t *testing.T, c *client.Client, token string) {
 	}
 
 	// A key that does not match the certificate is refused.
-	if _, err := certificate.Import(ctx, c, "", dsmtest.Prefix+token+"-x", certificate.Material{Key: b.Key, Certificate: a.Cert}); client.ErrorCode(err) != certificate.CodeKeyMismatch {
+	if _, err := certificate.Import(ctx, c, "", dsmtest.Prefix+token+"-x", false, certificate.Material{Key: b.Key, Certificate: a.Cert}); client.ErrorCode(err) != certificate.CodeKeyMismatch {
 		t.Errorf("import with a mismatched key answered %v, want code %d", err, certificate.CodeKeyMismatch)
 	}
 
 	// An import with an id replaces that certificate's material in place.
-	replaced, err := certificate.Import(ctx, c, created.ID, desc, certificate.Material{Key: b.Key, Certificate: b.Cert})
+	replaced, err := certificate.Import(ctx, c, created.ID, desc, false, certificate.Material{Key: b.Key, Certificate: b.Cert})
 	if err != nil {
 		t.Fatalf("replace: %v", err)
 	}
@@ -121,7 +121,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 	}
 
 	renamed := dsmtest.Prefix + token + "-b"
-	if _, err := certificate.SetDescription(ctx, c, created.ID, renamed); err != nil {
+	if _, err := certificate.SetDescription(ctx, c, created.ID, renamed, false); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 
@@ -170,13 +170,6 @@ func contract(t *testing.T, c *client.Client, token string) {
 	}
 
 	waitBound(t, c, uuid, created.ID)
-
-	// DSM's own web service is never moved.
-	if web, _, ok := certificate.FindService(certs, certificate.DSMWebSubscriber, certificate.DSMWebService); ok {
-		if _, err := certificate.SetService(ctx, c, web, under.ID, created.ID); err == nil {
-			t.Errorf("SetService moved DSM's own web service")
-		}
-	}
 
 	// A certificate that serves a service is still deleted; the service goes
 	// back to the default certificate.

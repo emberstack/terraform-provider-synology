@@ -23,11 +23,10 @@ import (
 )
 
 var (
-	_ resource.ResourceWithConfigure      = (*bindingResource)(nil)
-	_ resource.ResourceWithImportState    = (*bindingResource)(nil)
-	_ resource.ResourceWithIdentity       = (*bindingResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*bindingResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*bindingResource)(nil)
+	_ resource.ResourceWithConfigure   = (*bindingResource)(nil)
+	_ resource.ResourceWithImportState = (*bindingResource)(nil)
+	_ resource.ResourceWithIdentity    = (*bindingResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*bindingResource)(nil)
 )
 
 // NewCertificateServiceBindingResource returns the
@@ -65,9 +64,10 @@ func (r *bindingResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		Description: "Which certificate serves one DSM service (Control Panel > Security > Certificate > Settings), such as a " +
 			"reverse proxy rule (`ReverseProxy` and the rule's id) or FTPS (`smbftpd` and `ftpd`); every service is served by exactly " +
-			"one certificate. The provider refuses, at plan time, DSM's own web service (`system` and `default`), whose certificate is " +
-			"the one the provider connects to, and services DSM marks as not settable, and warns when a change moves the reverse proxy " +
-			"rule for the host of the provider's endpoint, which the provider may connect through. " +
+			"one certificate. The provider refuses services DSM marks as not settable. Binding DSM's own web service (`system` and " +
+			"`default`) changes the certificate DSM serves on the HTTPS port the provider connects to, and DSM restarts its web server: " +
+			"the provider waits for it, and its `tls_spki_sha256` pins or `ca_file` must accept the new certificate. The provider warns " +
+			"when a change moves the reverse proxy rule for the host of the provider's endpoint, which the provider may connect through. " +
 			"The warning uses the rule as DSM lists it at plan time, so a rule created in the same apply, or renamed to that host " +
 			"in it, is not warned about; nor is the destroy half of a binding's replacement. Destroying the binding moves the service back " +
 			"to the certificate it had before the first write (or the default certificate after an import, or when that was the " +
@@ -127,21 +127,6 @@ func (r *bindingResource) Configure(_ context.Context, req resource.ConfigureReq
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
-}
-
-const dsmWebDetail = "system/default is DSM's own web interface and Web API: binding it changes the certificate DSM serves on the " +
-	"HTTPS port the provider connects to, so the provider never does. Choose it in Control Panel > Security > Certificate > Settings."
-
-func (r *bindingResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config bindingModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	if config.Subscriber.ValueString() == dsmcertificate.DSMWebSubscriber && config.Service.ValueString() == dsmcertificate.DSMWebService {
-		resp.Diagnostics.AddAttributeError(path.Root("service"), "DSM's own web service", dsmWebDetail)
-	}
 }
 
 func (r *bindingResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -268,10 +253,7 @@ func endpointDetail(s dsmcertificate.Service) string {
 
 // settable returns why the provider will not move s, or "".
 func settable(s dsmcertificate.Service) string {
-	switch {
-	case s.IsDSMWeb():
-		return dsmWebDetail
-	case s.UserSettable != nil && !*s.UserSettable:
+	if s.UserSettable != nil && !*s.UserSettable {
 		return fmt.Sprintf("DSM does not let the certificate of %s (%s) be chosen.", s.DisplayName, s.Key())
 	}
 
@@ -512,11 +494,6 @@ func (r *bindingResource) ImportState(ctx context.Context, req resource.ImportSt
 		}
 
 		subscriber, service = identity.Subscriber.ValueString(), identity.Service.ValueString()
-	}
-
-	if subscriber == dsmcertificate.DSMWebSubscriber && service == dsmcertificate.DSMWebService {
-		resp.Diagnostics.AddError("DSM's own web service", dsmWebDetail)
-		return
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("subscriber"), subscriber)...)

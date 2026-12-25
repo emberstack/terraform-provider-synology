@@ -12,7 +12,7 @@ import (
 )
 
 // DSM's own web service: the one that serves DSM's interface and Web API on
-// its HTTPS port. The family never moves it.
+// its HTTPS port.
 const (
 	DSMWebSubscriber = "system"
 	DSMWebService    = "default"
@@ -49,11 +49,6 @@ func (s Service) Key() string {
 	return s.Subscriber + "/" + s.Service
 }
 
-// IsDSMWeb reports DSM's own web service.
-func (s Service) IsDSMWeb() bool {
-	return s.Subscriber == DSMWebSubscriber && s.Service == DSMWebService
-}
-
 // Certificate is one certificate DSM holds. DSM gives no fingerprint, serial
 // or PEM: a certificate is compared by its subject, issuer and validity.
 type Certificate struct {
@@ -74,11 +69,6 @@ type Certificate struct {
 	NotBefore time.Time
 	NotAfter  time.Time
 	Services  []Service
-}
-
-// ServesDSMWeb reports whether the certificate serves DSM's own web service.
-func (c Certificate) ServesDSMWeb() bool {
-	return slices.ContainsFunc(c.Services, Service.IsDSMWeb)
 }
 
 // validityLayout is OpenSSL's text form, "Dec  5 15:18:48 2026 GMT".
