@@ -2,6 +2,7 @@ package resourcemonitor_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -13,8 +14,9 @@ import (
 )
 
 // contract is how Resource Monitor answers the calls the provider makes: a
-// settings write of the value DSM has, and the life of one system alarm rule,
-// including the refusal of an equal rule. Every rule it creates is deleted.
+// settings write of the value DSM has, the life of one system alarm rule,
+// including the refusal of an equal rule, and a rule for each other resource.
+// Every rule it creates is deleted.
 func contract(t *testing.T, c *client.Client) {
 	t.Helper()
 
@@ -113,6 +115,43 @@ func contract(t *testing.T, c *client.Client) {
 		t.Errorf("after delete the rule is found %v, %v", found, err)
 	}
 
+	otherResources(t, c, known)
+}
+
+// otherResources makes a warning rule for each other resource the provider
+// knows (load_1, load_5, load_15 and memory; the GPU needs a model with one),
+// and deletes it. DSM keeping a code does not say what it measures. A resource
+// that had a rule before is left out.
+func otherResources(t *testing.T, c *client.Client, known []string) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	for _, code := range []int64{1, 2, 3, 4} {
+		id := fmt.Sprintf("0_general_%d_0", code)
+		if slices.Contains(known, id) {
+			t.Logf("DSM has a rule %s already; its resource is not tried", id)
+			continue
+		}
+
+		spec := resourcemonitor.RuleSpec{
+			Type: resourcemonitor.TypeSystem, Service: resourcemonitor.ServiceGeneral, Resource: code,
+			Threshold: 97, Severity: resourcemonitor.SeverityWarning, Enabled: true,
+		}
+
+		if err := resourcemonitor.CreateRule(ctx, c, spec); err != nil {
+			t.Errorf("create a rule for resource %d: %v", code, err)
+			continue
+		}
+
+		if r, found, err := resourcemonitor.FindRule(ctx, c, id); err != nil || !found || !r.Same(spec) || r.Threshold == nil || *r.Threshold != 97 {
+			t.Errorf("the rule for resource %d reads %+v, %v, %v under %s", code, r, found, err, id)
+		}
+
+		if err := resourcemonitor.DeleteRules(ctx, c, id); err != nil {
+			t.Errorf("delete rule %s: %v", id, err)
+		}
+	}
 }
 
 func TestResourceMonitorContract(t *testing.T) {
@@ -133,7 +172,9 @@ func TestResourceMonitorContract(t *testing.T) {
 func TestAccResourceMonitorContract(t *testing.T) {
 	acctest.PreCheckSettings(t)
 
-	c, _ := acctest.Setup(t)
+	// The rules carry an acctest.AlarmMarkers threshold, so the sweep finds one
+	// a killed run left.
+	c, _ := acctest.Setup(t, acctest.ResourceMonitorAlarms)
 
 	contract(t, c)
 }

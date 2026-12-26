@@ -4,7 +4,6 @@ package acl
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -95,49 +94,4 @@ func fromEntry(e dsmacl.Entry) entryModel {
 		AppliesTo:     types.SetValueMust(types.StringType, where),
 		NoPropagate:   types.BoolValue(!e.AllDescendants),
 	}
-}
-
-// sameSet reports whether two entry lists hold the same entries, in any
-// order: DSM may list explicit entries in another order than they were sent.
-func sameSet(a, b []dsmacl.Entry) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	used := make([]bool, len(b))
-
-outer:
-	for _, x := range a {
-		for j, y := range b {
-			if !used[j] && dsmacl.Same(x, y) {
-				used[j] = true
-				continue outer
-			}
-		}
-
-		return false
-	}
-
-	return true
-}
-
-// unrecognised returns the first entry naming a principal DSM does not
-// recognise, which the provider cannot write back, or nil.
-func unrecognised(entries []dsmacl.Entry) *dsmacl.Entry {
-	for i, e := range entries {
-		if e.OwnerName == "" {
-			return &entries[i]
-		}
-	}
-
-	return nil
-}
-
-// describe names an entry in messages.
-func describe(e dsmacl.Entry) string {
-	if e.OwnerName == "" {
-		return fmt.Sprintf("an unrecognised %s", e.OwnerType)
-	}
-
-	return fmt.Sprintf("%s %q", e.OwnerType, e.OwnerName)
 }

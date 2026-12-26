@@ -51,11 +51,11 @@ const (
 	ExpiredDisabled = "now"
 )
 
-// ExpiryDateLayout is how the provider writes an expiry date; DSM's own is
+// DateLayout is how the provider writes a date. DSM writes an expiry date as
 // "Y/n/j", without leading zeros.
-const ExpiryDateLayout = "2006-01-02"
+const DateLayout = "2006-01-02"
 
-// ExpiryDate reads DSM's expired value: the date, as ExpiryDateLayout, when
+// ExpiryDate reads DSM's expired value: the date, as DateLayout, when
 // it is one, and "" for "normal", "now" or anything else.
 func ExpiryDate(expired string) string {
 	parts := strings.Split(expired, "/")
@@ -78,37 +78,17 @@ func ExpiryDate(expired string) string {
 		return ""
 	}
 
-	return d.Format(ExpiryDateLayout)
+	return d.Format(DateLayout)
 }
 
-// ExpiredValue returns DSM's expired value for a date in ExpiryDateLayout.
+// ExpiredValue returns DSM's expired value for a date in DateLayout.
 func ExpiredValue(date string) (string, error) {
-	d, err := time.Parse(ExpiryDateLayout, date)
+	d, err := time.Parse(DateLayout, date)
 	if err != nil {
 		return "", fmt.Errorf("not a date in the form YYYY-MM-DD")
 	}
 
 	return fmt.Sprintf("%d/%d/%d", d.Year(), int(d.Month()), d.Day()), nil
-}
-
-// BuiltIn lists the accounts DSM itself relies on. The provider never deletes
-// them.
-var BuiltIn = map[string]bool{
-	"admin": true,
-	"guest": true,
-}
-
-// Protected reports whether name is a built-in account or the account the
-// provider signs in with. Names compare case-insensitively, so the guard errs
-// towards refusing.
-func Protected(c *client.Client, name string) bool {
-	return BuiltIn[strings.ToLower(name)] || IsSessionUser(c, name)
-}
-
-// IsSessionUser reports whether name is the account the provider signs in
-// with, compared case-insensitively.
-func IsSessionUser(c *client.Client, name string) bool {
-	return strings.EqualFold(name, c.Username())
 }
 
 // List returns every local user.

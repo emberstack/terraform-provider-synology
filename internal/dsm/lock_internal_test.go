@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -78,13 +80,19 @@ func TestLockDoesNotFallBackWhenHeld(t *testing.T) {
 	}
 }
 
-// TestFallbackLockPath: the fallback keeps the lock file's name, in the
-// temporary directory.
+// TestFallbackLockPath: the fallback keeps the lock file's name, in the user's
+// own directory in the temporary directory.
 func TestFallbackLockPath(t *testing.T) {
 	t.Parallel()
 
 	got := fallbackLockPath(filepath.Join("cache", "terraform-provider-synology", "locks", "abc.lock"))
-	if want := filepath.Join(os.TempDir(), "terraform-provider-synology", "locks", "abc.lock"); got != want {
+
+	own := "terraform-provider-synology"
+	if runtime.GOOS != "windows" {
+		own += "-" + strconv.Itoa(os.Geteuid())
+	}
+
+	if want := filepath.Join(os.TempDir(), own, "locks", "abc.lock"); got != want {
 		t.Errorf("fallback = %s, want %s", got, want)
 	}
 }
@@ -165,4 +173,20 @@ func TestOpenNever(t *testing.T) {
 			t.Errorf("openNever(%v) = %t, want %t", c.err, got, c.want)
 		}
 	}
+}
+
+// A temporary directory nobody made, as TMPDIR can name one, is created with
+// the lock directory in it.
+func TestLockCreatesMissingTempDirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "not", "there")
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, missing)
+	}
+
+	unlock, err := LockFile(context.Background(), filepath.Join(tempLockDir(), "x.lock"), "the test lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unlock()
 }

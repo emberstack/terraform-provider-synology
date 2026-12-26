@@ -88,8 +88,24 @@ func contractExtras(t *testing.T, c *client.Client, token, volume string) {
 		t.Errorf("status of an unknown task answered %v, want code %d", err, filestation.CodeNoSuchTask)
 	}
 
-	if got, err := filestation.FolderSize(ctx, c, a+"/d", taskBudget); err != nil || got != (filestation.DirSize{Bytes: int64(len(data) + 6), Files: 2, Folders: 1}) {
+	if got, err := filestation.FolderSize(ctx, c, a+"/d", taskBudget); err != nil || got != (filestation.FolderTotals{Bytes: int64(len(data) + 6), Files: 2, Folders: 1}) {
 		t.Errorf("folder size = %+v, %v", got, err)
+	}
+
+	// DirSize counts a file as itself, and a missing path as nothing.
+	if got, err := filestation.FolderSize(ctx, c, a+"/d/sub/f.bin", taskBudget); err != nil || got != (filestation.FolderTotals{Bytes: int64(len(data)), Files: 1}) {
+		t.Errorf("size of a file = %+v, %v", got, err)
+	}
+
+	if got, err := filestation.FolderSize(ctx, c, a+"/d/missing", taskBudget); err != nil || got != (filestation.FolderTotals{}) {
+		t.Errorf("size of a missing path = %+v, %v; want nothing counted", got, err)
+	}
+
+	// Below a missing shared folder the task starts too, and then fails.
+	var failed *filestation.TaskFailedError
+	if _, err := filestation.FolderSize(ctx, c, "/"+dsmtest.Prefix+token+"-none/missing", taskBudget); !errors.As(err, &failed) ||
+		!slices.Equal(failed.Codes, []int{filestation.CodeNotFound}) {
+		t.Errorf("size of a path in a missing shared folder answered %v, want a failed task with code %d", err, filestation.CodeNotFound)
 	}
 
 	// The upload pre-check writes nothing.
@@ -142,7 +158,6 @@ func contractExtras(t *testing.T, c *client.Client, token, volume string) {
 	}
 
 	// A move into the folder's own subtree starts, then fails.
-	var failed *filestation.TaskFailedError
 	if err := filestation.CreateFolder(ctx, c, a+"/d/inner", false); err != nil {
 		t.Fatalf("create folder: %v", err)
 	}
@@ -173,17 +188,27 @@ func contractExtras(t *testing.T, c *client.Client, token, volume string) {
 		t.Error("after the recursive delete, the folder is still there")
 	}
 
-	sharingContract(t, c, b)
+	if _, err := filestation.Count(ctx, c, b+"/renamed"); client.ErrorCode(err) != filestation.CodeNotFound {
+		t.Errorf("list of a missing folder answered %v, want code %d", err, filestation.CodeNotFound)
+	}
+
+	sharingContract(t, c, b, "/"+dsmtest.Prefix+token+"-none")
 	mountContract(t, c, b)
 }
 
 // sharingContract: a link's id ends its URL; create takes every setting in
 // one call; edit resets what it is not given; the unfiltered list is
-// complete.
-func sharingContract(t *testing.T, c *client.Client, root string) {
+// complete. missing is the root of a shared folder DSM does not have.
+func sharingContract(t *testing.T, c *client.Client, root, missing string) {
 	t.Helper()
 
 	ctx := context.Background()
+
+	for p, code := range map[string]int{root + "/missing": filestation.CodeNoPrivilege, missing + "/file": filestation.CodeNotFound} {
+		if _, err := filestation.CreateLink(ctx, c, p, filestation.LinkSettings{Protect: filestation.ProtectNone}, client.Secret{}); client.ErrorCode(err) != code {
+			t.Errorf("a link to missing %s answered %v, want code %d", p, err, code)
+		}
+	}
 
 	if _, err := filestation.Upload(ctx, c, root+"/shared.txt", []byte("x"), false, false); err != nil {
 		t.Fatalf("upload: %v", err)
@@ -248,14 +273,24 @@ func mountContract(t *testing.T, c *client.Client, root string) {
 		t.Fatal(err)
 	}
 
-	source, point := root+"/seed.iso", root+"/mnt"
+	source, box := root+"/seed.iso", root+"/box"
+	point := box + "/mnt"
 
 	if _, err := filestation.Upload(ctx, c, source, img, false, false); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
 
-	if err := filestation.CreateFolder(ctx, c, point, false); err != nil {
+	if err := filestation.CreateFolder(ctx, c, point, true); err != nil {
 		t.Fatalf("create folder: %v", err)
+	}
+
+	if _, err := filestation.Upload(ctx, c, box+"/keep.txt", []byte("x"), false, false); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	// A file that is no ISO image is not mounted.
+	if err := filestation.MountISO(ctx, c, box+"/keep.txt", point, false); client.ErrorCode(err) != filestation.CodeMountFailed {
+		t.Errorf("mount of a text file answered %v, want code %d", err, filestation.CodeMountFailed)
 	}
 
 	if err := filestation.MountISO(ctx, c, source, point, false); err != nil {
@@ -278,6 +313,27 @@ func mountContract(t *testing.T, c *client.Client, root string) {
 
 	if err := filestation.MountISO(ctx, c, source, point, false); client.ErrorCode(err) != filestation.CodeNotEmpty {
 		t.Errorf("mounting on a mount point answered %v, want code %d", err, filestation.CodeNotEmpty)
+	}
+
+	// A recursive delete does not unmount: of the mount point it changes
+	// nothing, and of a folder around it, it deletes the rest and then fails.
+	for _, tc := range []struct {
+		path string
+		code int
+		kept bool
+	}{{point, filestation.CodeMountPoint, true}, {box, filestation.CodeDeleteFailed, false}} {
+		var failed *filestation.TaskFailedError
+		if err := filestation.DeleteRecursive(ctx, c, tc.path, taskBudget); !errors.As(err, &failed) || !slices.Equal(failed.Codes, []int{tc.code}) {
+			t.Errorf("recursive delete of %s answered %v, want a failed task with code %d", tc.path, err, tc.code)
+		}
+
+		if _, found, err := filestation.Stat(ctx, c, box+"/keep.txt"); err != nil || found != tc.kept {
+			t.Errorf("after the delete of %s, the file beside the mount is there %v, %v; want %v", tc.path, found, err, tc.kept)
+		}
+
+		if e, found, err := filestation.Stat(ctx, c, point); err != nil || !found || dsmtest.Str(e.MountPointType) != "iso" {
+			t.Errorf("after the delete of %s, the mount point = %+v, %v, %v", tc.path, e, found, err)
+		}
 	}
 
 	if err := filestation.Unmount(ctx, c, point); err != nil {

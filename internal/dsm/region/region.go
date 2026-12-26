@@ -12,10 +12,11 @@ import (
 const ModeNTP = "ntp"
 
 // Time is the time zone and NTP setting. A nil field is one DSM did not
-// return. The clock DSM also answers is never kept.
+// return; SetTime refuses it. The clock DSM also answers is never kept.
 type Time struct {
 	// Mode is "ntp", or "manual" when the clock is set by hand.
-	Mode       *string
+	Mode *string
+	// Server is the NTP server, which DSM keeps in manual mode too.
 	Server     *string
 	Timezone   *string
 	DateFormat *string
@@ -89,7 +90,8 @@ func ListZones(ctx context.Context, c *client.Client) ([]Zone, error) {
 	return zones, nil
 }
 
-// Format is the date and time format DSM shows.
+// Format is the date and time format DSM shows. A nil field is one DSM did not
+// return; SetFormat refuses it.
 type Format struct {
 	Date *string
 	Time *string
@@ -105,7 +107,8 @@ func GetFormat(ctx context.Context, c *client.Client) (Format, error) {
 	return Format{Date: o.String("date_format"), Time: o.String("time_format")}, nil
 }
 
-// Language is the language setting group.
+// Language is the language setting group. A nil field is one DSM did not
+// return; SetLanguage refuses it.
 type Language struct {
 	// Display is the language of DSM's interface; "def" follows the
 	// browser.

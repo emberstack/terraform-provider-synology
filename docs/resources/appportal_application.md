@@ -3,12 +3,12 @@
 page_title: "synology_appportal_application Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The login portal alias of one DSM application (Control Panel > Login Portal > Applications), such as File Station's: with alias files, DSM serves the application at https://<DSM address>:<DSM port>/files. The application's own ports and domain are not managed: they open new listeners on DSM's web server, which the provider does not do. An alias left unset is not managed: Terraform shows what DSM has and never changes it. Import with the application's id. Destroying the resource leaves DSM's settings as they are.
+  The login portal alias of one DSM application (Control Panel > Login Portal > Applications), such as File Station's: with alias files, DSM serves the application at https://<DSM address>:<DSM port>/files. The application's own ports and domain are not managed. An alias left unset is not managed: Terraform shows what DSM has and never changes it. Import with the application's id. Destroying the resource leaves DSM's settings as they are, and an application DSM no longer lists, such as after its package was removed, leaves the state.
 ---
 
 # synology_appportal_application (Resource)
 
-The login portal alias of one DSM application (Control Panel > Login Portal > Applications), such as File Station's: with alias `files`, DSM serves the application at `https://<DSM address>:<DSM port>/files`. The application's own ports and domain are not managed: they open new listeners on DSM's web server, which the provider does not do. An alias left unset is not managed: Terraform shows what DSM has and never changes it. Import with the application's id. Destroying the resource leaves DSM's settings as they are.
+The login portal alias of one DSM application (Control Panel > Login Portal > Applications), such as File Station's: with alias `files`, DSM serves the application at `https://<DSM address>:<DSM port>/files`. The application's own ports and domain are not managed. An alias left unset is not managed: Terraform shows what DSM has and never changes it. Import with the application's id. Destroying the resource leaves DSM's settings as they are, and an application DSM no longer lists, such as after its package was removed, leaves the state.
 
 ## Example Usage
 
@@ -29,7 +29,7 @@ resource "synology_appportal_application" "file_station" {
 
 ### Optional
 
-- `alias` (String) The path DSM serves the application at, 2-20 letters, digits, `-` and `_`, not starting or ending with `-` or `_`, not another application's alias or suggested alias, and not one of DSM's own paths (`webapi`, `webman`). An empty string removes the alias.
+- `alias` (String) The path DSM serves the application at: letters, digits, `-`, `_` and `.`, not starting with `.`, and not another application's alias. An empty string removes the alias.
 
 ### Read-Only
 

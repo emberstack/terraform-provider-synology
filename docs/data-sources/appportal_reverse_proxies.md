@@ -3,12 +3,12 @@
 page_title: "synology_appportal_reverse_proxies Data Source - Synology DSM"
 subcategory: ""
 description: |-
-  Lists every reverse proxy rule of DSM's Login Portal.
+  Lists every reverse proxy rule of DSM's Login Portal, managed or not. The values of their custom headers, which can hold credentials for a destination, are stored in state.
 ---
 
 # synology_appportal_reverse_proxies (Data Source)
 
-Lists every reverse proxy rule of DSM's Login Portal.
+Lists every reverse proxy rule of DSM's Login Portal, managed or not. The values of their custom headers, which can hold credentials for a destination, are stored in state.
 
 ## Example Usage
 

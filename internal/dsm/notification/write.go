@@ -1,10 +1,12 @@
 package notification
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -12,32 +14,34 @@ import (
 
 // SetMail writes the whole mail form: the fields of m that are set, the
 // others from current. DSM answers CodeMailIncomplete to a set without the
-// whole form. The authentication travels as smtp_auth only when m sets its
-// flag or user, or password is not nil, completed from current; the password
-// is sent only when given, and DSM keeps the stored one otherwise. OAuth is
-// sent as current has it, which the provider only ever writes while it is
-// off.
+// whole form, so a field neither has is an error, and nothing is sent. The
+// authentication travels as smtp_auth only when m sets its flag or user, or
+// password is not nil, completed from current; the password is sent only when
+// given, and DSM keeps the stored one otherwise. OAuth is sent as current has
+// it, which the provider only ever writes while it is off.
 func SetMail(ctx context.Context, c *client.Client, m, current Mail, password *string) error {
-	p := client.Params{
-		"enable_mail":       deref(first(m.Enabled, current.Enabled)),
-		"enable_oauth":      deref(current.OAuth),
-		"send_welcome_mail": deref(first(m.WelcomeMail, current.WelcomeMail)),
-		"sender_mail":       deref(first(m.SenderEmail, current.SenderEmail)),
-		"sender_name":       deref(first(m.SenderName, current.SenderName)),
-		"subject_prefix":    deref(first(m.SubjectPrefix, current.SubjectPrefix)),
-		"smtp_info": map[string]any{
-			"server":     deref(first(m.Server, current.Server)),
-			"port":       deref(first(m.Port, current.Port)),
-			"ssl":        deref(first(m.TLS, current.TLS)),
-			"verifyCert": deref(first(m.VerifyCert, current.VerifyCert)),
-		},
-	}
+	var missing []string
+
+	p, info := client.Params{}, map[string]any{}
+
+	formField(p, "enable_mail", m.Enabled, current.Enabled, &missing)
+	formField(p, "enable_oauth", nil, current.OAuth, &missing)
+	formField(p, "send_welcome_mail", m.WelcomeMail, current.WelcomeMail, &missing)
+	formField(p, "sender_mail", m.SenderEmail, current.SenderEmail, &missing)
+	formField(p, "sender_name", m.SenderName, current.SenderName, &missing)
+	formField(p, "subject_prefix", m.SubjectPrefix, current.SubjectPrefix, &missing)
+	formField(info, "server", m.Server, current.Server, &missing)
+	formField(info, "port", m.Port, current.Port, &missing)
+	formField(info, "ssl", m.TLS, current.TLS, &missing)
+	formField(info, "verifyCert", m.VerifyCert, current.VerifyCert, &missing)
+
+	p["smtp_info"] = info
 
 	if m.AuthEnabled != nil || m.AuthUser != nil || password != nil {
-		auth := map[string]any{
-			"enable": deref(first(m.AuthEnabled, current.AuthEnabled)),
-			"user":   deref(first(m.AuthUser, current.AuthUser)),
-		}
+		auth := map[string]any{}
+
+		formField(auth, "enable", m.AuthEnabled, current.AuthEnabled, &missing)
+		formField(auth, "user", m.AuthUser, current.AuthUser, &missing)
 
 		if password != nil {
 			auth["pass"] = *password
@@ -53,31 +57,31 @@ func SetMail(ctx context.Context, c *client.Client, m, current Mail, password *s
 		p["smtp_auth"] = json.RawMessage(raw)
 	}
 
+	if len(missing) > 0 {
+		return &client.RequestError{API: apiMail, Method: MethodMailSet.Name,
+			What: "DSM wants the whole mail form, but its own settings lack " + strings.Join(missing, ", ")}
+	}
+
 	return c.Call(ctx, MethodMailSet, p, nil)
 }
 
-func deref[T any](p *T) T {
-	var zero T
-	if p == nil {
-		return zero
+// formField puts a field into form: want, or, when it is nil, what DSM has now.
+// Without either it adds key to missing.
+func formField[T any](form map[string]any, key string, want, now *T, missing *[]string) {
+	v := cmp.Or(want, now)
+	if v == nil {
+		*missing = append(*missing, key)
+		return
 	}
 
-	return *p
-}
-
-func first[T any](a, b *T) *T {
-	if a != nil {
-		return a
-	}
-
-	return b
+	form[key] = *v
 }
 
 // WebhookSpec is a webhook provider's configuration: a URL DSM calls with
 // each notification.
 type WebhookSpec struct {
 	Name string
-	// Type is "custom", "chat" (Google Chat) or "teams" (Microsoft Teams).
+	// Type is "custom", "chat" or "teams" (Microsoft Teams).
 	Type string
 	// URL may carry a token; it is sent as a secret parameter.
 	URL         client.Secret
@@ -99,18 +103,18 @@ type WebhookSpec struct {
 const webhookPort = 0
 
 // SentBody is the body a write of s sends, as DSM's form builds it: Body
-// for post, empty for get.
+// except for get, empty for get.
 func (s WebhookSpec) SentBody() string {
-	if s.Method == "post" {
-		return s.Body
+	if s.Method == "get" {
+		return ""
 	}
 
-	return ""
+	return s.Body
 }
 
 func (s WebhookSpec) params() client.Params {
 	headers := ""
-	if s.Method == "post" {
+	if s.Method != "get" {
 		headers = "Content-Type:" + s.ContentType + "\r"
 	}
 

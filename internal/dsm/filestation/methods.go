@@ -18,7 +18,9 @@ const (
 	// that is taken.
 	CodeExists = 414
 	// CodeNoPrivilege and CodeNoPrivilegeOther answer a write the signed-in
-	// account may not make.
+	// account may not make. Sharing.create answers CodeNoPrivilege for a path
+	// its shared folder does not have, and CodeNotFound when the shared folder
+	// is missing.
 	CodeNoPrivilege      = 407
 	CodeNoPrivilegeOther = 409
 	// CodeReadOnly answers CheckPermission.write in a read-only file system,
@@ -27,6 +29,8 @@ const (
 	// CodeNoFile answers MD5.start for a path that is not a file DSM can
 	// read, such as a missing one.
 	CodeNoFile = 418
+	// CodeMountPoint is what a recursive delete of a mount point fails with.
+	CodeMountPoint = 421
 	// CodeMountFailed answers mount_iso when DSM could not mount the image.
 	CodeMountFailed = 426
 	// CodeUnmountFailed answers unmount of a folder that is not a mount
@@ -81,12 +85,17 @@ const (
 // moves the content to the shared folder's #recycle when its recycle bin is
 // on.
 //
+// DirSize.start starts for any path: a file counts as itself, a missing path
+// as nothing, and below a missing shared folder the task finishes with a
+// CodeNotFound error.
+//
 // CopyMove.start with overwrite left out refuses a name the destination
 // already has (CodeMoveFailed with per-path CodeMoveConflict); with overwrite
 // false, DSM skips it silently, so the provider never sends overwrite. A
 // move into the folder's own subtree starts, then finishes with errors. A
-// rename or move keeps a file's or folder's crtime, also between shared
-// folders.
+// rename or move keeps a file's or folder's crtime, also to another shared
+// folder on the same volume; whether a move to another volume, which copies,
+// keeps it was not recorded.
 //
 // A sharing link's id is the last segment of its URL: whoever has the id
 // can open a link that has no password or user protection. Sharing.list
@@ -142,8 +151,7 @@ var (
 		Codes: map[int]string{CodeNoFile: "no such file to digest"}}
 	MethodMD5Status = client.Method{API: "SYNO.FileStation.MD5", Name: "status", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead,
 		Codes: map[int]string{CodeNoSuchTask: "no such task"}}
-	MethodDirSizeStart = client.Method{API: "SYNO.FileStation.DirSize", Name: "start", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead,
-		Codes: map[int]string{CodeNotFound: "no such folder"}}
+	MethodDirSizeStart  = client.Method{API: "SYNO.FileStation.DirSize", Name: "start", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead}
 	MethodDirSizeStatus = client.Method{API: "SYNO.FileStation.DirSize", Name: "status", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead,
 		Codes: map[int]string{CodeNoSuchTask: "no such task"}}
 

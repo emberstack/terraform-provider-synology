@@ -1,7 +1,6 @@
 package indexing_test
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -78,9 +77,10 @@ func TestMediaIndexingValidation(t *testing.T) {
 	f := dsmfake.New(t)
 
 	for body, want := range map[string]string{
-		`thumbnail_quality = "best"`: `thumbnail_quality must be`,
+		`thumbnail_quality = "best"`: `thumbnail_quality must be one of "normal", "high"; got "best"`,
 		`schedule_days = [7]`:        `days from 0 \(Sunday\) to 6`,
-		`schedule_hours = 0`:         `schedule_hours is out of range`,
+		`schedule_hours = 0`:         `schedule_hours must be between 1 and 24; got 0`,
+		`schedule_start_hour = 24`:   `schedule_start_hour must be between 0 and 23; got 24`,
 	} {
 		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: acctest.FakeFactories(f),
@@ -185,36 +185,75 @@ func TestMediaIndexingFoldersRefusals(t *testing.T) {
 	})
 }
 
-// schedule_days configured while DSM indexes "always" and schedule_mode is
-// left unset: DSM takes the days only with schedule mode, so the write is
-// refused instead of sending the mode alone and waiting for days that never
-// show.
+// In always mode the write carries the mode alone, so a changed schedule is
+// refused instead of waiting for days that never show, and one that matches
+// what DSM keeps applies.
 func TestMediaIndexingScheduleInAlwaysMode(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
+	f.ChangeSetting(schedulerAPI, "duration", 5.0)
+
+	refused := func(name string) *regexp.Regexp {
+		return regexp.MustCompile(`DSM\s+indexes\s+always,\s+and\s+the\s+provider\s+changes\s+` + name + `\s+only\s+in\s+schedule\s+mode`)
+	}
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{
 				Config:      acctest.FakeConfig(f, `resource "synology_media_indexing" "test" { schedule_days = [1, 2] }`),
-				ExpectError: regexp.MustCompile(`(?s)DSM\s+indexes\s+always,\s+and\s+takes\s+schedule_days\s+only\s+in\s+schedule\s+mode`),
+				ExpectError: refused("schedule_days"),
 			},
 			{
 				Config: acctest.FakeConfig(f, `
 resource "synology_media_indexing" "test" {
-  schedule_mode = "always"
+  schedule_mode  = "always"
   schedule_hours = 2
 }
 `),
-				ExpectError: regexp.MustCompile(`schedule_hours applies only in schedule mode`),
+				ExpectError: refused("schedule_hours"),
+			},
+			{
+				Config: acctest.FakeConfig(f, `
+resource "synology_media_indexing" "test" {
+  schedule_mode  = "always"
+  schedule_hours = 5
+}
+`),
+				Check: resource.TestCheckResourceAttr("synology_media_indexing.test", "schedule_hours", "5"),
 			},
 		},
 	})
 
 	if n := f.Calls(schedulerAPI + ".set"); n != 0 {
-		t.Errorf("%d set calls; a refused schedule writes nothing", n)
+		t.Errorf("%d set calls; no step has a schedule to write", n)
+	}
+}
+
+// A schedule DSM reports only in part cannot be sent back whole.
+func TestMediaIndexingIncompleteSchedule(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.ChangeSetting(schedulerAPI, "week", nil)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: acctest.FakeConfig(f, `resource "synology_media_indexing" "test" { thumbnail_quality = "high" }`),
+				Check:  resource.TestCheckNoResourceAttr("synology_media_indexing.test", "schedule_days.#"),
+			},
+			{
+				Config:      acctest.FakeConfig(f, `resource "synology_media_indexing" "test" { schedule_mode = "schedule" }`),
+				ExpectError: regexp.MustCompile(`DSM\s+does\s+not\s+report\s+its\s+whole\s+indexing\s+schedule`),
+			},
+		},
+	})
+
+	if n := f.Calls(schedulerAPI + ".set"); n != 0 {
+		t.Errorf("%d set calls; a partial schedule must never be sent", n)
 	}
 }
 
@@ -238,71 +277,79 @@ resource "synology_media_indexing" "test" {
 	})
 }
 
-// folders computed from another resource: validation skips what it cannot
-// know yet.
+// folders, or one folder's path, computed from another resource: validation
+// skips what it cannot know yet.
 func TestMediaIndexingFoldersUnknownAtValidate(t *testing.T) {
 	t.Parallel()
 
-	f := dsmfake.New(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			Config: acctest.FakeConfig(f, `
-resource "terraform_data" "path" {
+	for name, body := range map[string]string{
+		"path": `
+resource "terraform_data" "source" {
   input = "/media/photos"
 }
 
 resource "synology_media_indexing_folders" "test" {
   folders = [{
-    path  = terraform_data.path.output
+    path  = terraform_data.source.output
     name  = "photos"
     photo = true
     music = false
     video = false
   }]
 }
-`),
-		}},
-	})
-}
-
-// A path DSM indexes as a default folder, listed in the configuration, is
-// refused: the write keeps DSM's default folders as they are, so it would
-// carry the folder twice.
-func TestMediaIndexingFoldersDefaultListed(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	f.AddMediaFolder("/photo", "photo", true, "photo")
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			Config: acctest.FakeConfig(f, `
-resource "synology_media_indexing_folders" "test" {
-  folders = [{
-    path  = "/photo"
-    name  = "photo"
+`,
+		"folders": `
+resource "terraform_data" "source" {
+  input = [{
+    path  = "/media/photos"
+    name  = "photos"
     photo = true
     music = false
     video = false
   }]
 }
-`),
-			ExpectError: regexp.MustCompile(`(?s)DSM\s+indexes\s+"/photo"\s+as\s+a\s+default\s+folder`),
-		}},
-	})
 
-	if got := f.MediaFolders(); !slices.Equal(got, []string{"/photo"}) {
-		t.Errorf("DSM indexes %v", got)
+resource "synology_media_indexing_folders" "test" {
+  folders = terraform_data.source.output
+}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config: acctest.FakeConfig(f, body),
+					Check:  resource.TestCheckResourceAttr("synology_media_indexing_folders.test", "folders.#", "1"),
+				}},
+			})
+		})
 	}
 }
 
-type addMediaAfterPlan struct{ f *dsmfake.Fake }
+func TestMediaIndexingFoldersValidation(t *testing.T) {
+	t.Parallel()
 
-func (a addMediaAfterPlan) CheckPlan(context.Context, plancheck.CheckPlanRequest, *plancheck.CheckPlanResponse) {
-	a.f.AddMediaFolder("/media/new", "new", false, "video")
+	f := dsmfake.New(t)
+	folder := func(path, name string) string {
+		return fmt.Sprintf("{ path = %q, name = %q, photo = true, music = false, video = false }", path, name)
+	}
+
+	steps := []resource.TestStep{}
+	for list, want := range map[string]string{
+		folder("photo", "a"): `Invalid path`,
+		folder("/photo", "a") + ", " + folder("/photo", "b"): `"/photo" is listed twice`,
+	} {
+		steps = append(steps, resource.TestStep{
+			Config:      acctest.FakeConfig(f, "resource \"synology_media_indexing_folders\" \"test\" {\n  folders = ["+list+"]\n}\n"),
+			ExpectError: regexp.MustCompile(want),
+		})
+	}
+
+	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: steps})
 }
 
 // The stale-plan guard itself: a folder added in DSM after the plan stops
@@ -317,9 +364,11 @@ func TestMediaIndexingFoldersChangedAfterPlan(t *testing.T) {
 		Steps: []resource.TestStep{
 			{Config: foldersConfig(f, false)},
 			{
-				Config:           foldersConfig(f, true),
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{addMediaAfterPlan{f: f}}},
-				ExpectError:      regexp.MustCompile(`Indexed folders changed after the plan`),
+				Config: foldersConfig(f, true),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					acctest.BetweenPlanAndApply(func() { f.AddMediaFolder("/media/new", "new", false, "video") }),
+				}},
+				ExpectError: regexp.MustCompile(`Indexed folders changed after the plan`),
 			},
 		},
 	})
@@ -327,4 +376,94 @@ func TestMediaIndexingFoldersChangedAfterPlan(t *testing.T) {
 	if got := f.MediaFolders(); !slices.Equal(got, []string{"/media/photos", "/media/new"}) {
 		t.Errorf("DSM indexes %v; the stale apply must leave the folder added after the plan", got)
 	}
+}
+
+// A default folder DSM's reply gives in part does not stop a refresh, but the
+// list is not written then: it travels whole, and DSM would store the folder
+// changed. A folder that may be a default one shows, as if it were none.
+func TestMediaIndexingFoldersIncompleteReply(t *testing.T) {
+	t.Parallel()
+
+	const setAPI = "SYNO.Core.MediaIndexing.IndexFolder.set"
+
+	for key, tc := range map[string]struct {
+		had any
+		// shown is how many folders state holds while the field is missing.
+		shown string
+	}{
+		"name":    {"photo", "1"},
+		"types":   {[]string{"photo", "video"}, "1"},
+		"default": {true, "2"},
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			f.AddMediaFolder("/photo", "photo", true, "photo", "video")
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: foldersConfig(f, false)},
+					{
+						PreConfig:          func() { f.ChangeMediaFolder("/photo", key, nil) },
+						RefreshState:       true,
+						ExpectNonEmptyPlan: key == "default",
+						Check:              resource.TestCheckResourceAttr("synology_media_indexing_folders.test", "folders.#", tc.shown),
+					},
+					{
+						Config:      foldersConfig(f, true),
+						ExpectError: regexp.MustCompile(`its\s+reply\s+lacks\s+` + key + `\s+of\s+/photo`),
+					},
+					{
+						PreConfig: func() {
+							if n := f.Calls(setAPI); n != 1 {
+								t.Errorf("%d set calls, want the first step's only", n)
+							}
+
+							f.ChangeMediaFolder("/photo", key, tc.had)
+						},
+						Config: foldersConfig(f, true),
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("synology_media_indexing_folders.test", "folders.#", "1"),
+							resource.TestCheckTypeSetElemNestedAttrs("synology_media_indexing_folders.test", "folders.*", map[string]string{"music": "true"}),
+							acctest.FakeCalls(f, setAPI, 2),
+						),
+					},
+				},
+			})
+
+			if got := f.MediaFolders(); !slices.Equal(got, []string{"/photo", "/media/photos"}) {
+				t.Errorf("DSM indexes %v; the default folder must stay", got)
+			}
+		})
+	}
+}
+
+// A create refused because of an incomplete reply leaves nothing in state, so
+// the next apply creates the resource instead of replacing a tainted one.
+func TestMediaIndexingFoldersCreateOnIncompleteReply(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.AddMediaFolder("/photo", "photo", true, "photo", "video")
+	f.ChangeMediaFolder("/photo", "types", nil)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config:      foldersConfig(f, false),
+				ExpectError: regexp.MustCompile(`its\s+reply\s+lacks\s+types\s+of\s+/photo`),
+			},
+			{
+				PreConfig: func() { f.ChangeMediaFolder("/photo", "types", []string{"photo", "video"}) },
+				Config:    foldersConfig(f, false),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("synology_media_indexing_folders.test", plancheck.ResourceActionCreate)},
+				},
+				Check: acctest.FakeCalls(f, "SYNO.Core.MediaIndexing.IndexFolder.set", 1),
+			},
+		},
+	})
 }

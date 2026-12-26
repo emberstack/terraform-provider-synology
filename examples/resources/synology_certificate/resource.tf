@@ -5,8 +5,8 @@ variable "app_private_key" {
 }
 
 # The key never reaches plan or state. To rotate, change the files and the
-# key, and bump private_key_wo_version: the same certificate gets the new
-# material, and the services it serves keep it.
+# key: the same certificate gets the new material, and the services it serves
+# keep it. Change private_key_wo_version only to import the same files again.
 resource "synology_certificate" "app" {
   description            = "app.example.com"
   certificate_pem        = file("${path.module}/app.example.com.crt")

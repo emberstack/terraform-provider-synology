@@ -101,7 +101,6 @@ resource "synology_group" "test" {
 			},
 		},
 	})
-
 }
 
 func TestGroupCreateNeverAdopts(t *testing.T) {
@@ -282,7 +281,7 @@ func TestGroupCreateWithLostReplyIsNotResent(t *testing.T) {
 
 // A create DSM refused saves nothing, even when a group of that name exists
 // afterwards: it belongs to someone else.
-func TestGroupCreateRefusalSavesNothing(t *testing.T) {
+func TestGroupRefusedCreateIsNotAdopted(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -300,51 +299,6 @@ func TestGroupCreateRefusalSavesNothing(t *testing.T) {
 
 	if f.Group("tfacc-refused") == nil || f.Calls("SYNO.Core.Group.delete") != 0 {
 		t.Fatal("the group was taken into state and deleted by the destroy")
-	}
-}
-
-func TestGroupBuiltInIsNeverDeleted(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	f.Groups = []map[string]any{{"name": "administrators", "gid": 101, "description": "System default admin group"}}
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{
-				Config: acctest.FakeConfig(f, `
-import {
-  to = synology_group.admins
-  id = "administrators"
-}
-
-resource "synology_group" "admins" {
-  name        = "administrators"
-  description = "System default admin group"
-}
-`),
-			},
-			{
-				Config:      acctest.FakeConfig(f, ``),
-				ExpectError: regexp.MustCompile(`Built-in group is never deleted`),
-			},
-			{
-				Config: acctest.FakeConfig(f, `
-removed {
-  from = synology_group.admins
-
-  lifecycle {
-    destroy = false
-  }
-}
-`),
-			},
-		},
-	})
-
-	if f.Group("administrators") == nil {
-		t.Fatal("administrators was deleted")
 	}
 }
 
@@ -439,6 +393,29 @@ func TestGroupCreateReadBackRetriesTransientErrors(t *testing.T) {
 	if n := f.Calls("SYNO.Core.Group.create"); n != 1 {
 		t.Fatalf("create sent %d times, want 1", n)
 	}
+}
+
+// A new group that does not show its description yet is read again, instead of
+// being saved as tainted at once.
+func TestGroupCreateWaitsForDescription(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             groupGone(f, "tfacc-slow"),
+		Steps: []resource.TestStep{{
+			PreConfig: func() {
+				// The existence check stops at the list of names, so the first
+				// two gets are the read-back.
+				f.SetGroupDescriptionOnRead(1, "tfacc-slow", "")
+				f.SetGroupDescriptionOnRead(2, "tfacc-slow", "x")
+			},
+			Config: groupConfig(f, "tfacc-slow", "x"),
+			Check:  resource.TestCheckResourceAttr("synology_group.test", "description", "x"),
+		}},
+	})
 }
 
 // deletion_protection defaults to true, refuses a destroy at plan time, and

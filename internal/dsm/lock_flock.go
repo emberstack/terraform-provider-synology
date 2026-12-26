@@ -13,7 +13,7 @@ import (
 // it got it. flock locks belong to the open file, so two handles exclude each
 // other even in one process.
 func tryLock(f *os.File) (bool, error) {
-	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // A file descriptor fits an int.
+	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	switch {
 	case err == nil:
 		return true, nil
@@ -26,5 +26,5 @@ func tryLock(f *os.File) (bool, error) {
 
 // releaseLock releases the lock tryLock took on f.
 func releaseLock(f *os.File) error {
-	return unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:gosec // A file descriptor fits an int.
+	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
 }

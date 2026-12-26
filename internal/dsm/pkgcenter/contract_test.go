@@ -65,7 +65,7 @@ func contract(t *testing.T, c *client.Client) {
 	}
 
 	for _, p := range installed {
-		if p.Name == "" || p.Status == nil || p.Startable == nil || p.InstallType == nil || p.Path == nil || p.CanUninstall == nil {
+		if p.DisplayName == "" || p.Status == nil || p.Startable == nil || p.InstallType == nil || p.Path == nil || p.CanUninstall == nil {
 			t.Errorf("list answered %+v; want status, startable, install_type, installed_info and ctl_uninstall", p)
 		}
 
@@ -85,7 +85,7 @@ func contract(t *testing.T, c *client.Client) {
 	}
 
 	entry := catalogue[i]
-	if !entry.QuickInstall || entry.Paid || entry.Beta || dsmtest.Str(entry.Source) != "syno" || entry.DisplayName == "" ||
+	if !entry.QuickInstall || entry.Paid || entry.Beta || dsmtest.Str(entry.Source) != "syno" || !entry.FromSynology() || entry.DisplayName == "" ||
 		len(entry.DependsOn) != 0 || !slices.Contains(entry.ConflictsWith, conflicting) {
 		t.Errorf("catalogue entry = %+v", entry)
 	}
@@ -119,11 +119,11 @@ func contract(t *testing.T, c *client.Client) {
 	install := func(run bool) pkgcenter.Package {
 		t.Helper()
 
-		if err := pkgcenter.Feasible(ctx, c, pkgcenter.CheckInstall, testPackage); err != nil {
+		if err := pkgcenter.Feasible(ctx, c, pkgcenter.FeasibilityInstall, testPackage); err != nil {
 			t.Fatalf("install check: %v", err)
 		}
 
-		task, err := pkgcenter.Install(ctx, c, testPackage, volume, run)
+		task, err := pkgcenter.Install(ctx, c, entry, volume, run)
 		if err != nil {
 			t.Fatalf("install: %v", err)
 		}
@@ -146,7 +146,7 @@ func contract(t *testing.T, c *client.Client) {
 			t.Errorf("installed package = %+v (status %s, path %s)", p, dsmtest.Str(p.Status), dsmtest.Str(p.Path))
 		}
 
-		c.ReloadAPIs(ctx)
+		c.ReloadAPIs()
 
 		return p
 	}
@@ -158,7 +158,7 @@ func contract(t *testing.T, c *client.Client) {
 			t.Errorf("uninstall steps = %+v, %v; want the package alone", steps, err)
 		}
 
-		if err := pkgcenter.Feasible(ctx, c, pkgcenter.CheckUninstall, testPackage); err != nil {
+		if err := pkgcenter.Feasible(ctx, c, pkgcenter.FeasibilityUninstall, testPackage); err != nil {
 			t.Fatalf("uninstall check: %v", err)
 		}
 
@@ -167,7 +167,7 @@ func contract(t *testing.T, c *client.Client) {
 		}
 
 		waitFor(t, c, "uninstalled", func(_ pkgcenter.Package, found bool) bool { return !found })
-		c.ReloadAPIs(ctx)
+		c.ReloadAPIs()
 	}
 
 	// Installed without installrunpackage, the package stays stopped.
@@ -181,8 +181,8 @@ func contract(t *testing.T, c *client.Client) {
 		run              func(context.Context, *client.Client, pkgcenter.Package) error
 		status           string
 	}{
-		{pkgcenter.OperationStart, pkgcenter.CheckStart, pkgcenter.Start, pkgcenter.StatusRunning},
-		{pkgcenter.OperationStop, pkgcenter.CheckStop, pkgcenter.Stop, pkgcenter.StatusStopped},
+		{pkgcenter.OperationStart, pkgcenter.FeasibilityStart, pkgcenter.Start, pkgcenter.StatusRunning},
+		{pkgcenter.OperationStop, pkgcenter.FeasibilityStop, pkgcenter.Stop, pkgcenter.StatusStopped},
 	} {
 		if steps, err := pkgcenter.Steps(ctx, c, p, op.operation); err != nil || len(steps) != 1 || steps[0].Package != testPackage || steps[0].Operation != op.operation {
 			t.Errorf("%s steps = %+v, %v; want the package alone", op.operation, steps, err)
@@ -209,7 +209,8 @@ func contract(t *testing.T, c *client.Client) {
 
 	uninstall(p)
 
-	// An uninstall of a package that is not installed succeeds.
+	// An uninstall of a package that is not installed succeeds, unlike what
+	// CodeNotInstalled's text suggests.
 	if err := pkgcenter.Uninstall(ctx, c, p); err != nil {
 		t.Errorf("uninstall of a package that is not installed answered %v", err)
 	}

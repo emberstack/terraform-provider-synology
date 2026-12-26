@@ -2,8 +2,12 @@ package acctest
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmsecurity "github.com/emberstack/terraform-provider-synology/internal/dsm/security"
@@ -71,24 +75,10 @@ func AccountProtectionSnapshot(t *testing.T, c *client.Client) {
 func DoSSnapshot(t *testing.T, c *client.Client) {
 	t.Helper()
 
-	read := func(ctx context.Context) (map[string]bool, error) {
-		names, err := dsmsecurity.DoSAdapters(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-
-		return dsmsecurity.DoS(ctx, c, names)
-	}
-
-	SettingsSnapshot(t, read, func(ctx context.Context, s map[string]bool) error {
-		names := make([]string, 0, len(s))
-		for name := range s {
-			names = append(names, name)
-		}
-
-		slices.Sort(names)
-
-		return dsmsecurity.SetDoS(ctx, c, names, s)
+	SettingsSnapshot(t, func(ctx context.Context) (map[string]bool, error) {
+		return dsmsecurity.DoSAdapters(ctx, c)
+	}, func(ctx context.Context, s map[string]bool) error {
+		return dsmsecurity.SetDoS(ctx, c, s)
 	})
 }
 
@@ -143,17 +133,13 @@ func AdvisorSnapshot(t *testing.T, c *client.Client) {
 }
 
 // AlertSnapshot restores the thresholds of the real-time check
-// analyzer/label when the test ends.
+// analyzer/label when the test ends. It fails the test when the check list in
+// force does not have the check.
 func AlertSnapshot(t *testing.T, c *client.Client, analyzer, label string) {
 	t.Helper()
 
 	SettingsSnapshot(t, func(ctx context.Context) (map[string]int64, error) {
-		a, err := dsmsecurity.GetAdvisor(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-
-		items, err := dsmsecurity.Checklist(ctx, c, secDeref(a.Baseline))
+		items, err := dsmsecurity.CurrentChecklist(ctx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +150,7 @@ func AlertSnapshot(t *testing.T, c *client.Client, analyzer, label string) {
 			}
 		}
 
-		return nil, nil
+		return nil, fmt.Errorf("the Security Advisor check list has no check %s/%s", analyzer, label)
 	}, func(ctx context.Context, config map[string]int64) error {
 		return dsmsecurity.SetAlert(ctx, c, analyzer, label, config)
 	})
@@ -218,13 +204,51 @@ type snmpSettings struct {
 	User, Name, Location, Contact    string
 }
 
+// codeSNMPBusy was seen when one SNMP write follows another closely; the same
+// write went through seconds later.
+const codeSNMPBusy = 2201
+
+// snmpWrite sends an SNMP write again while DSM answers codeSNMPBusy.
+func snmpWrite(ctx context.Context, write func() error) error {
+	for range 4 {
+		err := write()
+		if client.ErrorCode(err) != codeSNMPBusy {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(3 * time.Second):
+		}
+	}
+
+	return write()
+}
+
+// forgetSNMP turns SNMP off and makes DSM forget the SNMPv3 user and the
+// community, which takes a set of only enable_snmp false sent while SNMP is
+// off already.
+func forgetSNMP(ctx context.Context, c *client.Client) error {
+	if err := snmpWrite(ctx, func() error { return dsmsnmp.Set(ctx, c, dsmsnmp.Write{}) }); err != nil {
+		return err
+	}
+
+	return snmpWrite(ctx, func() error {
+		return c.Call(ctx, dsmsnmp.MethodSet, client.Params{"enable_snmp": false}, nil)
+	})
+}
+
 // SNMPSnapshot restores SNMP when the test ends. It needs SNMP off before the
-// test, as on the test DSM, and skips the test otherwise: the passwords of an
-// SNMP that is on cannot be read back to restore them. DSM keeps the
-// descriptive fields only while SNMP is on, so a restore that must change
-// them turns SNMP on with a throwaway SNMPv3 user first. A set of only
-// enable_snmp false, sent while SNMP is off, makes DSM forget the SNMPv3 user
-// and the community, as before the test.
+// test, with no SNMPv3 user and no community, as on the test DSM, and skips
+// the test otherwise: their secrets cannot be read back to restore them. An
+// SNMPv3 user with the test prefix is what a killed run left, on or off: it is
+// removed first, with SNMP turned off, so that it is never the state a test
+// restores. What the descriptive fields held before that run is lost, so they
+// are kept as found.
+//
+// DSM keeps the descriptive fields only while SNMP is on, so a restore that
+// must change them turns SNMP on with a throwaway SNMPv3 user first.
 func SNMPSnapshot(t *testing.T, c *client.Client) {
 	t.Helper()
 
@@ -242,8 +266,18 @@ func SNMPSnapshot(t *testing.T, c *client.Client) {
 		t.Fatalf("reading SNMP before the test: %v", err)
 	}
 
-	if before.Enabled {
-		t.Skip("SNMP is on on this DSM; the SNMP tests restore only an SNMP that was off")
+	if strings.HasPrefix(before.User, Prefix) {
+		before = snmpSettings{Name: before.Name, Location: before.Location, Contact: before.Contact}
+
+		if err := restoreSettings(context.Background(), restoreBudget, before, read, func(ctx context.Context, _ snmpSettings) error {
+			return forgetSNMP(ctx, c)
+		}); err != nil {
+			t.Fatalf("turning off the SNMP a killed run left: %v; turn it off in Control Panel > Terminal & SNMP", err)
+		}
+	}
+
+	if before.Enabled || before.HasCommunity || before.User != "" {
+		t.Skip("SNMP is on on this DSM, or it holds an SNMPv3 user or a community; the SNMP tests could not put their secrets back")
 	}
 
 	SettingsSnapshot(t, read, func(ctx context.Context, s snmpSettings) error {
@@ -254,21 +288,17 @@ func SNMPSnapshot(t *testing.T, c *client.Client) {
 
 		if now.Name != s.Name || now.Location != s.Location || now.Contact != s.Contact {
 			user, auth := Prefix+"restore", "SHA"
-			if err := dsmsnmp.Set(ctx, c, dsmsnmp.Write{
-				Enabled: true, V3Enabled: true, V3User: &user, V3AuthProtocol: &auth, V3AuthPassword: client.NewSecret(Prefix + "restore-1"),
-				SystemName: &s.Name, Location: &s.Location, Contact: &s.Contact,
+			if err := snmpWrite(ctx, func() error {
+				return dsmsnmp.Set(ctx, c, dsmsnmp.Write{
+					Enabled: true, V3Enabled: true, V3User: &user, V3AuthProtocol: &auth, V3AuthPassword: client.NewSecret(rand.Text()),
+					SystemName: &s.Name, Location: &s.Location, Contact: &s.Contact,
+				})
 			}); err != nil {
 				return err
 			}
 		}
 
-		for range 2 {
-			if err := c.Call(ctx, dsmsnmp.MethodSet, client.Params{"enable_snmp": false}, nil); err != nil {
-				return err
-			}
-		}
-
-		return nil
+		return forgetSNMP(ctx, c)
 	})
 }
 

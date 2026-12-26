@@ -121,7 +121,7 @@ func (r *fileStationISOMountResource) ValidateConfig(ctx context.Context, req re
 	}
 
 	for name, v := range map[string]types.String{"source": config.Source, "mount_point": config.MountPoint} {
-		if v.IsNull() || v.IsUnknown() {
+		if !kit.Known(v) {
 			continue
 		}
 
@@ -157,7 +157,7 @@ func (r *fileStationISOMountResource) Create(ctx context.Context, req resource.C
 		return
 	}
 
-	mounts, err := dsmfilestation.ListMounts(ctx, c)
+	mounts, err := dsmfilestation.ListISOMounts(ctx, c)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM mounts", err)
 		return
@@ -190,7 +190,7 @@ func (r *fileStationISOMountResource) Create(ctx context.Context, req resource.C
 	)
 
 	done, readErr := kit.Converge(ctx, r.data.Budget(readBackBudget), func(ctx context.Context) (bool, error) {
-		mounts, err := dsmfilestation.ListMounts(ctx, c)
+		mounts, err := dsmfilestation.ListISOMounts(ctx, c)
 		if err != nil {
 			return false, err
 		}
@@ -201,12 +201,14 @@ func (r *fileStationISOMountResource) Create(ctx context.Context, req resource.C
 	})
 
 	switch {
-	case readErr != nil:
-		if writeErr != nil {
-			kit.AddError(&resp.Diagnostics, "Mounting DSM image", writeErr)
-		}
-
+	case readErr != nil && writeErr == nil:
 		kit.CreatedUnread(&resp.Diagnostics, "ISO mount", point, readErr)
+		return
+	case readErr != nil:
+		kit.AddError(&resp.Diagnostics, "Mounting DSM image", writeErr)
+		kit.AddError(&resp.Diagnostics, "Reading DSM mounts", readErr)
+		resp.Diagnostics.AddError("An ISO mount may exist", fmt.Sprintf("DSM's answer was lost, and its mounts could not be read. Once DSM answers "+
+			"again, check in File Station whether an image is mounted on %q: import the mount with an import block, or unmount it.", point))
 
 		return
 	case !done:
@@ -225,10 +227,19 @@ func (r *fileStationISOMountResource) Create(ctx context.Context, req resource.C
 		return
 	}
 
-	plan.ID = plan.MountPoint
-	plan.RealPath = types.StringValue(folder.RealPath)
-	r.setState(ctx, resp.Identity, &plan, mounted, &resp.Diagnostics)
-	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	// The answer was lost, and the mount there is of another image: someone
+	// else's, made since the mount point was checked.
+	if writeErr != nil && img.RealPath != "" && mounted.Source != "" && mounted.Source != img.RealPath {
+		kit.AddError(&resp.Diagnostics, "Mounting DSM image", writeErr)
+		resp.Diagnostics.AddAttributeError(path.Root("mount_point"), "Another image is mounted",
+			fmt.Sprintf("DSM lists %q as the image mounted on %q, not %q. The provider never adopts a mount; import it with an import block, or unmount it.",
+				mounted.Source, point, source))
+
+		return
+	}
+
+	plan.ID, plan.RealPath = plan.MountPoint, types.StringValue(folder.RealPath)
+	r.saveMount(ctx, &resp.State, resp.Identity, plan, mounted, &resp.Diagnostics)
 
 	if writeErr != nil {
 		kit.LostReply(&resp.Diagnostics, "ISO mount", point, false)
@@ -290,15 +301,14 @@ func (r *fileStationISOMountResource) Read(ctx context.Context, req resource.Rea
 	}
 
 	if !found {
-		seen := !state.RealPath.IsNull() && !state.RealPath.IsUnknown()
-		if !holdOrForget(ctx, c, point, seen, &resp.Diagnostics) {
+		if !holdOrForget(ctx, c, point, kit.Known(state.RealPath), &resp.Diagnostics) {
 			resp.State.RemoveResource(ctx)
 		}
 
 		return
 	}
 
-	mounts, err := dsmfilestation.ListMounts(ctx, c)
+	mounts, err := dsmfilestation.ListISOMounts(ctx, c)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM mounts", err)
 		return
@@ -319,26 +329,76 @@ func (r *fileStationISOMountResource) Read(ctx context.Context, req resource.Rea
 		return
 	}
 
-	state.ID, state.RealPath = state.MountPoint, types.StringValue(folder.RealPath)
-	r.setState(ctx, resp.Identity, &state, m, &resp.Diagnostics)
-	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
-}
-
-// setState takes the image and auto-mount setting from DSM's list, and sets
-// the identity. A list entry whose source is not a NAS path keeps the
-// configured one.
-func (r *fileStationISOMountResource) setState(ctx context.Context, identity *tfsdk.ResourceIdentity, m *fileStationISOMountResourceModel, mounted dsmfilestation.Mount, diags *diag.Diagnostics) {
-	if p, ok := nasPath(mounted.Source); ok {
-		m.Source = types.StringValue(p)
+	state.Source, err = mountedSource(ctx, c, state.Source, m)
+	if err != nil {
+		kit.AddError(&resp.Diagnostics, "Reading DSM image", err)
+		return
 	}
 
+	state.ID, state.RealPath = state.MountPoint, types.StringValue(folder.RealPath)
+	r.saveMount(ctx, &resp.State, resp.Identity, state, m, &resp.Diagnostics)
+}
+
+// mountedSource returns the image mounted as the resource's source: configured
+// when DSM's list shows that image, otherwise the path of the one it shows, so
+// that the difference plans a new mount. An import has no configured image.
+func mountedSource(ctx context.Context, c *client.Client, configured types.String, mounted dsmfilestation.Mount) (types.String, error) {
+	// DSM did not say which image it is.
+	if mounted.Source == "" {
+		return configured, nil
+	}
+
+	if kit.Known(configured) {
+		at, err := volumePath(ctx, c, configured.ValueString())
+		if err != nil {
+			return configured, err
+		}
+
+		// Without a volume path, as while the image's shared folder is
+		// unavailable, nothing shows another image.
+		if at == "" || at == mounted.Source {
+			return configured, nil
+		}
+	}
+
+	if p, ok := dsmfilestation.NASPath(mounted.Source); ok {
+		return types.StringValue(p), nil
+	}
+
+	return types.StringValue(mounted.Source), nil
+}
+
+// volumePath returns the path on its volume of the file p, or "" when DSM does
+// not say. DSM lets an image be deleted while it is mounted: a missing file's
+// path follows from its shared folder's.
+func volumePath(ctx context.Context, c *client.Client, p string) (string, error) {
+	e, found, err := dsmfilestation.Stat(ctx, c, p)
+	if err != nil || found {
+		return e.RealPath, err
+	}
+
+	root := dsmfilestation.ShareRoot(p)
+
+	share, found, err := dsmfilestation.Stat(ctx, c, root)
+	if err != nil || !found || share.RealPath == "" {
+		return "", err
+	}
+
+	return share.RealPath + strings.TrimPrefix(p, root), nil
+}
+
+// saveMount writes m to state and its mount point to the identity, with the
+// auto-mount setting DSM lists.
+func (r *fileStationISOMountResource) saveMount(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, m fileStationISOMountResourceModel, mounted dsmfilestation.Mount, diags *diag.Diagnostics) {
 	if mounted.AutoMount != nil && (*mounted.AutoMount == "yes" || *mounted.AutoMount == "no") {
 		m.AutoMount = types.BoolValue(*mounted.AutoMount == "yes")
 	}
 
-	if m.AutoMount.IsNull() || m.AutoMount.IsUnknown() {
+	if !kit.Known(m.AutoMount) {
 		m.AutoMount = types.BoolValue(false)
 	}
+
+	diags.Append(state.Set(ctx, m)...)
 
 	if identity != nil {
 		diags.Append(identity.Set(ctx, mountIdentityModel{MountPoint: m.MountPoint})...)
@@ -374,7 +434,7 @@ func (r *fileStationISOMountResource) Delete(ctx context.Context, req resource.D
 	}
 
 	isMounted := func(ctx context.Context) (bool, error) {
-		mounts, err := dsmfilestation.ListMounts(ctx, c)
+		mounts, err := dsmfilestation.ListISOMounts(ctx, c)
 		if err != nil {
 			return false, err
 		}
@@ -407,35 +467,5 @@ func (r *fileStationISOMountResource) Delete(ctx context.Context, req resource.D
 }
 
 func (r *fileStationISOMountResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	p := req.ID
-	if p == "" && req.Identity != nil {
-		var identity mountIdentityModel
-		resp.Diagnostics.Append(req.Identity.Get(ctx, &identity)...)
-		p = identity.MountPoint.ValueString()
-	}
-
-	if why := dsmfilestation.CheckPath(p); why != "" {
-		resp.Diagnostics.AddError("Invalid import path", "The mount point to import starts with its shared folder; it "+why+".")
-		return
-	}
-
-	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("mount_point"), path.Root("mount_point"), req, resp)
-}
-
-// nasPath turns DSM's volume path, such as /volume1/share/a, into the NAS
-// path /share/a, as DSM's own mount manager does.
-func nasPath(volumePath string) (string, bool) {
-	rest, ok := strings.CutPrefix(volumePath, "/volume")
-	if !ok {
-		return "", false
-	}
-
-	i := strings.Index(rest, "/")
-	if i < 1 {
-		return "", false
-	}
-
-	p := rest[i:]
-
-	return p, dsmfilestation.CheckPath(p) == ""
+	importBy(ctx, "mount_point", dsmfilestation.CheckPath, req, resp)
 }

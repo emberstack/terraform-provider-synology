@@ -7,8 +7,11 @@
     "_sid",
     "api",
     "enable_dirsort",
+    "enable_samba",
     "method",
-    "version"
+    "version",
+    "wins",
+    "workgroup"
   ],
   "response": {
     "error": {

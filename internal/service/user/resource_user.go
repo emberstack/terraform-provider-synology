@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -76,8 +75,7 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 	resp.Schema = schema.Schema{
 		Description: "A local DSM user (Control Panel > User & Group > User). The password is write-only: it never enters state or " +
 			"plan, and is sent on create and whenever `password_wo_version` changes. Creating refuses a user that already exists " +
-			"(import it instead), renaming is refused, `admin`, `guest` and the provider's own account are never deleted, and the " +
-			"provider's own password is never changed, nor is its account disabled, expired or barred from changing its password. " +
+			"(import it instead), and renaming is refused. " +
 			"The account settings `disabled`, `expiration_date`, `cannot_change_password` and `password_never_expires` are managed " +
 			"only while configured; left unset, they show what DSM has. Group membership is managed by `synology_group_members`. " +
 			"User, group and member writes are serialised within one provider process, because DSM refuses a user create that " +
@@ -106,10 +104,12 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Default:     stringdefault.StaticString(""),
 			},
 			"password_wo": schema.StringAttribute{
-				Description: "Password, write-only. Required to create the user, together with `password_wo_version`. Later changes are sent only when `password_wo_version` changes.",
-				Optional:    true,
-				WriteOnly:   true,
-				Sensitive:   true,
+				Description: "Password, write-only. Required to create the user, together with `password_wo_version`. Later changes are sent only when `password_wo_version` changes. " +
+					"For the account the provider signs in with, this provider configuration uses the new password for the rest of the run; " +
+					"other provider configurations for the same account are not updated.",
+				Optional:  true,
+				WriteOnly: true,
+				Sensitive: true,
 			},
 			"password_wo_version": schema.Int64Attribute{
 				Description: "Version of `password_wo`. Change it to send the password again. Setting it on an imported user sends the password.",
@@ -128,30 +128,29 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"disabled": schema.BoolAttribute{
 				Description: "Whether the account is disabled: it cannot sign in. DSM keeps this and `expiration_date` in one setting, so `disabled = true` " +
-					"clears the expiry date, and setting a date enables the account. Left unset, it is not managed. Refused for the provider's own account.",
+					"clears the expiry date, and setting a date enables the account. Left unset, it is not managed.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"expiration_date": schema.StringAttribute{
-				Description: "The date the account expires, as `YYYY-MM-DD`, from 2003-02-01 to 2038-01-19; from that date it cannot sign in. " +
+				Description: "The date the account expires, as `YYYY-MM-DD`; from that date it cannot sign in. " +
 					"An empty string means no expiry date. A date in the past expires the account at once. Cannot be combined with " +
-					"`disabled = true`. Left unset, it is not managed. Refused for the provider's own account.",
+					"`disabled = true`. Left unset, it is not managed.",
 				Optional:      true,
 				Computed:      true,
 				Validators:    []validator.String{expirationDateValidator{}},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"cannot_change_password": schema.BoolAttribute{
-				Description:   "Whether the user is barred from changing their own password. Left unset, it is not managed. `true` is refused for the provider's own account.",
+				Description:   "Whether the user is barred from changing their own password. Left unset, it is not managed.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"password_never_expires": schema.BoolAttribute{
 				Description: "Whether the password is exempt from DSM's password expiry. DSM keeps it `true` for every account while password " +
-					"expiry (Control Panel > User & Group > Advanced) is off, so `false` is refused then. Left unset, it is not managed. " +
-					"`false` is refused for the provider's own account.",
+					"expiry (Control Panel > User & Group > Advanced) is off, so `false` is refused then. Left unset, it is not managed.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
@@ -177,7 +176,8 @@ func (r *userResource) Configure(_ context.Context, req resource.ConfigureReques
 	r.data = data
 }
 
-// ValidateConfig checks that password_wo and password_wo_version come
+// ValidateConfig refuses an expiration_date on a disabled account, which DSM
+// cannot store, and checks that password_wo and password_wo_version come
 // together: a write-only value is only sent when its version changes.
 func (r *userResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config userResourceModel
@@ -191,29 +191,7 @@ func (r *userResource) ValidateConfig(ctx context.Context, req resource.Validate
 			"DSM keeps both in one setting: a disabled account has no expiry date. Set expiration_date to \"\" or leave it unset while disabled = true.")
 	}
 
-	switch {
-	case !config.PasswordWO.IsNull() && config.PasswordWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo_version"), "Missing password_wo_version",
-			"Set password_wo_version together with password_wo, and change it whenever the password should be sent again.")
-	case config.PasswordWO.IsNull() && !config.PasswordWOVersion.IsNull() && !config.PasswordWOVersion.IsUnknown():
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo_version"), "password_wo_version without password_wo",
-			"password_wo_version only means something together with password_wo.")
-	}
-}
-
-// protected reports whether name is an account the provider never deletes.
-// Before the provider is configured only the built-ins are known.
-func (r *userResource) protected(name string) bool {
-	if r.data == nil || r.data.Client == nil {
-		return dsmuser.BuiltIn[strings.ToLower(name)]
-	}
-
-	return dsmuser.Protected(r.data.Client, name)
-}
-
-// isSessionUser reports whether name is the account the provider signs in as.
-func (r *userResource) isSessionUser(name string) bool {
-	return r.data != nil && r.data.Client != nil && dsmuser.IsSessionUser(r.data.Client, name)
+	kit.CheckSecretVersion("password_wo", config.PasswordWO, config.PasswordWOVersion, &resp.Diagnostics)
 }
 
 func (r *userResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -224,7 +202,7 @@ func (r *userResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 			return
 		}
 
-		resp.Diagnostics.Append(deleteRefusal(state, r.protected(state.Name.ValueString()))...)
+		resp.Diagnostics.Append(deleteRefusal(state)...)
 
 		return
 	}
@@ -252,11 +230,11 @@ func (r *userResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 	}
 
-	resp.Diagnostics.Append(sessionRefusal(plan.Name.ValueString(), config, r.isSessionUser(plan.Name.ValueString()))...)
 	resp.Diagnostics.Append(r.neverExpiresRefusal(ctx, config, state, creating)...)
 
 	if creating {
-		if missingPassword(config.PasswordWO) {
+		// DSM refuses an empty password (3121).
+		if kit.SecretMissing(config.PasswordWO) {
 			resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "A password is required to create a user",
 				"Set password_wo to a non-empty value, for example from an ephemeral resource or a variable marked ephemeral.")
 		}
@@ -272,8 +250,8 @@ func (r *userResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		return
 	}
 
-	if rotates(plan, state) {
-		resp.Diagnostics.Append(rotationRefusal(state.Name.ValueString(), config, r.isSessionUser(state.Name.ValueString()))...)
+	if kit.SecretRotates(plan.PasswordWOVersion, state.PasswordWOVersion) {
+		resp.Diagnostics.Append(rotationRefusal(config)...)
 	}
 }
 
@@ -283,8 +261,8 @@ func (r *userResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 // create, an unset partner of a configured value takes DSM's default. While
 // the configured one is known only at apply, so is its unset partner.
 func coupleExpiry(plan *userResourceModel, config userResourceModel, creating bool) bool {
-	disabledSet := !config.Disabled.IsNull() && !config.Disabled.IsUnknown()
-	dateSet := !config.ExpirationDate.IsNull() && !config.ExpirationDate.IsUnknown()
+	disabledSet := kit.Known(config.Disabled)
+	dateSet := kit.Known(config.ExpirationDate)
 
 	switch {
 	case disabledSet && config.ExpirationDate.IsNull() && (config.Disabled.ValueBool() || creating):
@@ -302,40 +280,6 @@ func coupleExpiry(plan *userResourceModel, config userResourceModel, creating bo
 	return true
 }
 
-// sessionRefusal returns an error for every configured account setting that
-// would lock the provider's own account out or stop it from managing its
-// password. Unset settings are not managed, so they never refuse.
-func sessionRefusal(name string, config userResourceModel, sessionUser bool) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	if !sessionUser {
-		return diags
-	}
-
-	refuse := func(attribute, what string) {
-		diags.AddAttributeError(path.Root(attribute), "The provider's own account is never locked out",
-			fmt.Sprintf("%q is the account the provider signs in with. %s would stop every later run; change it in DSM if you must.", name, what))
-	}
-
-	if config.Disabled.ValueBool() {
-		refuse("disabled", "Disabling it")
-	}
-
-	if config.ExpirationDate.ValueString() != "" {
-		refuse("expiration_date", "An expiry date")
-	}
-
-	if config.CannotChangePassword.ValueBool() {
-		refuse("cannot_change_password", "Barring it from changing its password")
-	}
-
-	if !config.PasswordNeverExpires.IsNull() && !config.PasswordNeverExpires.IsUnknown() && !config.PasswordNeverExpires.ValueBool() {
-		refuse("password_never_expires", "Letting its password expire")
-	}
-
-	return diags
-}
-
 // neverExpiresRefusal refuses a configured password_never_expires = false
 // that DSM would not store: while password expiry is off, DSM keeps the
 // setting true. It reads DSM only when the plan would change the value.
@@ -343,7 +287,7 @@ func (r *userResource) neverExpiresRefusal(ctx context.Context, config, state us
 	var diags diag.Diagnostics
 
 	v := config.PasswordNeverExpires
-	if v.IsNull() || v.IsUnknown() || v.ValueBool() || (!creating && !state.PasswordNeverExpires.IsNull() && !state.PasswordNeverExpires.ValueBool()) {
+	if !kit.Known(v) || v.ValueBool() || (!creating && !state.PasswordNeverExpires.IsNull() && !state.PasswordNeverExpires.ValueBool()) {
 		return diags
 	}
 
@@ -397,9 +341,11 @@ type wanted struct {
 	passwordNeverExpires *bool
 }
 
-// want builds the write the plan asks for. Account settings the
+// wantedBy builds the write the plan asks for. Account settings the
 // configuration leaves unset are not sent.
-func want(plan, config userResourceModel) wanted {
+func wantedBy(plan, config userResourceModel) (wanted, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
 	w := wanted{description: plan.Description.ValueString(), email: plan.Email.ValueString()}
 
 	if !config.Disabled.IsNull() || !config.ExpirationDate.IsNull() {
@@ -409,10 +355,17 @@ func want(plan, config userResourceModel) wanted {
 		case plan.Disabled.ValueBool():
 			expired = dsmuser.ExpiredDisabled
 		case plan.ExpirationDate.ValueString() != "":
-			// ValidateConfig accepted the date.
-			if v, err := dsmuser.ExpiredValue(plan.ExpirationDate.ValueString()); err == nil {
-				expired = v
+			// expirationDateValidator checked a configured date, and one from
+			// state came from DSM.
+			v, err := dsmuser.ExpiredValue(plan.ExpirationDate.ValueString())
+			if err != nil {
+				diags.AddAttributeError(path.Root("expiration_date"), "Invalid expiration_date",
+					fmt.Sprintf("%q is %s.", plan.ExpirationDate.ValueString(), err))
+
+				return w, diags
 			}
+
+			expired = v
 		}
 
 		w.expired = &expired
@@ -428,11 +381,15 @@ func want(plan, config userResourceModel) wanted {
 		w.passwordNeverExpires = &v
 	}
 
-	return w
+	return w, diags
 }
 
-func (w wanted) flags() dsmuser.Flags {
-	return dsmuser.Flags{Expired: w.expired, CannotChangePassword: w.cannotChangePassword, PasswordNeverExpires: w.passwordNeverExpires}
+// account is w as DSM takes it, with password when that is not zero.
+func (w wanted) account(password client.Secret) dsmuser.Account {
+	return dsmuser.Account{
+		Password: password, Description: w.description, Email: w.email,
+		Settings: dsmuser.AccountSettings{Expired: w.expired, CannotChangePassword: w.cannotChangePassword, PasswordNeverExpires: w.passwordNeverExpires},
+	}
 }
 
 // shownBy reports whether DSM shows everything w asks for.
@@ -454,18 +411,17 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
-	if missingPassword(config.PasswordWO) || config.PasswordWO.IsUnknown() {
+	if kit.SecretMissing(config.PasswordWO) || config.PasswordWO.IsUnknown() {
 		resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "A password is required to create a user", "Set password_wo to a non-empty value.")
 		return
 	}
 
 	c := r.data.Client
 	name := plan.Name.ValueString()
-	w := want(plan, config)
 
-	// Checked again here: a value unknown at plan time is known now.
-	if diags := sessionRefusal(name, config, r.isSessionUser(name)); diags.HasError() {
-		resp.Diagnostics.Append(diags...)
+	w, diags := wantedBy(plan, config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -481,7 +437,7 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
-	if err := dsmuser.CreateWith(ctx, c, name, client.NewSecret(config.PasswordWO.ValueString()), w.description, w.email, w.flags()); err != nil {
+	if err := dsmuser.Create(ctx, c, name, w.account(client.NewSecret(config.PasswordWO.ValueString()))); err != nil {
 		// A refusal created nothing of ours. Whatever might exist under this
 		// name now belongs to someone else: report, never take over.
 		if client.ErrorCode(err) == dsmuser.CodeExists {
@@ -534,7 +490,10 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 
 	setUserState(ctx, &resp.State, resp.Identity, created, plan.PasswordWOVersion, plan.DeletionProtection, &resp.Diagnostics)
 
-	if !converged {
+	switch {
+	case err != nil:
+		kit.AddError(&resp.Diagnostics, "Reading DSM user after create", err)
+	case !converged:
 		kit.NotStored(&resp.Diagnostics, "user", "description, email or account settings", plan.DeletionProtection.ValueBool())
 	}
 }
@@ -569,7 +528,7 @@ func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 
 	// Import leaves deletion_protection null; an imported user is protected.
 	protection := state.DeletionProtection
-	if protection.IsNull() || protection.IsUnknown() {
+	if !kit.Known(protection) {
 		protection = types.BoolValue(true)
 	}
 
@@ -591,19 +550,18 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 
 	c := r.data.Client
 	name := state.Name.ValueString()
-	w := want(plan, config)
 
-	if diags := sessionRefusal(name, config, r.isSessionUser(name)); diags.HasError() {
-		resp.Diagnostics.Append(diags...)
-		return
+	w, diags := wantedBy(plan, config)
+	resp.Diagnostics.Append(diags...)
+
+	// Checked again here: a password unknown at plan time is known now.
+	rotate := kit.SecretRotates(plan.PasswordWOVersion, state.PasswordWOVersion)
+	if rotate {
+		resp.Diagnostics.Append(rotationRefusal(config)...)
 	}
 
-	rotate := rotates(plan, state)
-	if rotate {
-		if diags := rotationRefusal(name, config, r.isSessionUser(name)); diags.HasError() {
-			resp.Diagnostics.Append(diags...)
-			return
-		}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	current, found, err := findUser(ctx, c, name)
@@ -634,37 +592,42 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		password = client.NewSecret(config.PasswordWO.ValueString())
 	}
 
-	writeErr := dsmuser.SetWith(ctx, c, name, password, w.description, w.email, w.flags())
+	writeErr := dsmuser.Set(ctx, c, name, w.account(password))
+
+	// A password cannot be read back: a failed write that carried one never
+	// counts as done, so DSM is read once, for state, and not polled.
+	unconfirmed := rotate && writeErr != nil
+
+	budget := r.data.Budget(readBackBudget)
+	if unconfirmed {
+		budget = 0
+	}
 
 	var updated observed
 	kit.Settle(ctx, &resp.Diagnostics, kit.Write{
 		Summary: "Updating DSM user",
 		Err:     writeErr,
-		Budget:  r.data.Budget(readBackBudget),
+		Budget:  budget,
 		Done: func(ctx context.Context) (bool, error) {
 			o, found, err := findUser(ctx, c, name)
 			if found {
 				updated = o
 			}
 
-			// A password cannot be read back: a failed write that carried
-			// one never counts as done.
-			return found && w.shownBy(o) && (!rotate || writeErr == nil), err
+			return found && w.shownBy(o) && !unconfirmed, err
 		},
 		NotStored: "The description, email or account settings read back differently from the configuration.",
 	})
 
-	// The password cannot be read back. Its version reaches state only after
-	// DSM acknowledged the write; otherwise the prior version stays and the
-	// next apply sends the password again.
+	// A new version reaches state only after DSM acknowledged the write;
+	// otherwise the prior one stays and the next apply sends the password
+	// again.
 	version := plan.PasswordWOVersion
-	if writeErr != nil {
+	if unconfirmed {
 		version = state.PasswordWOVersion
 
-		if rotate {
-			resp.Diagnostics.AddError("The password may not have changed",
-				"DSM did not acknowledge the write that carried the new password. The prior password_wo_version is kept, so the next apply sends it again.")
-		}
+		resp.Diagnostics.AddError("The password may not have changed",
+			"DSM did not acknowledge the write that carried the new password. The prior password_wo_version is kept, so the next apply sends it again.")
 	}
 
 	if updated.user.Name != nil {
@@ -682,7 +645,7 @@ func (r *userResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	c := r.data.Client
 	name := state.Name.ValueString()
 
-	if diags := deleteRefusal(state, r.protected(name)); diags.HasError() {
+	if diags := deleteRefusal(state); diags.HasError() {
 		resp.Diagnostics.Append(diags...)
 		return
 	}
@@ -719,45 +682,24 @@ func (r *userResource) ImportState(ctx context.Context, req resource.ImportState
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("name"), path.Root("name"), req, resp)
 }
 
-// deleteRefusal returns an error when the user must not be deleted.
-func deleteRefusal(state userResourceModel, protected bool) diag.Diagnostics {
+// deleteRefusal returns an error while deletion_protection is on; null, which
+// an import leaves until the next read, protects too.
+func deleteRefusal(state userResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	name := state.Name.ValueString()
-
-	switch {
-	case protected:
-		diags.AddError("This user is never deleted",
-			fmt.Sprintf("%q is a built-in DSM account or the account the provider signs in with, so the provider does not delete it. "+
-				"Remove it from Terraform with a removed block (lifecycle { destroy = false }) instead.", name))
-	case state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool():
-		diags.AddError("Deletion protection is on", kit.ProtectionDetail("user", name)+" DSM can remove a user's home folder along with the user.")
+	if state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool() {
+		diags.AddError("Deletion protection is on", kit.ProtectionDetail("user", state.Name.ValueString())+" DSM can remove a user's home folder along with the user.")
 	}
 
 	return diags
 }
 
-// rotates reports whether the plan sends the password again: a known,
-// non-null version that differs from the one in state.
-func rotates(plan, state userResourceModel) bool {
-	v := plan.PasswordWOVersion
-	if v.IsNull() || v.IsUnknown() {
-		return false
-	}
-
-	return state.PasswordWOVersion.IsNull() || state.PasswordWOVersion.ValueInt64() != v.ValueInt64()
-}
-
-// rotationRefusal returns an error when a planned password change cannot be
-// sent. An unknown password is left to apply time.
-func rotationRefusal(name string, config userResourceModel, sessionUser bool) diag.Diagnostics {
+// rotationRefusal returns an error when a planned password change has no
+// password to send. An unknown password is left to apply time.
+func rotationRefusal(config userResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	switch {
-	case sessionUser:
-		diags.AddAttributeError(path.Root("password_wo_version"), "The provider's own password is never changed",
-			fmt.Sprintf("%q is the account the provider signs in with. Changing its password here would lock out every later run; change it in DSM and in the secret store together.", name))
-	case missingPassword(config.PasswordWO):
+	if kit.SecretMissing(config.PasswordWO) {
 		diags.AddAttributeError(path.Root("password_wo"), "password_wo_version changed, but password_wo is not set",
 			"Set password_wo to the new, non-empty password, or restore password_wo_version.")
 	}
@@ -765,16 +707,10 @@ func rotationRefusal(name string, config userResourceModel, sessionUser bool) di
 	return diags
 }
 
-// missingPassword reports a password that is null or known to be empty. An
-// unknown value is left to apply time.
-func missingPassword(v types.String) bool {
-	return v.IsNull() || (!v.IsUnknown() && v.ValueString() == "")
-}
-
 // replaced reports whether DSM's user carries a different uid from the one in
 // state: same name, different account.
 func replaced(state userResourceModel, u dsmuser.User) bool {
-	return !state.UID.IsNull() && !state.UID.IsUnknown() && *u.UID != state.UID.ValueInt64()
+	return kit.Known(state.UID) && *u.UID != state.UID.ValueInt64()
 }
 
 func replacedDetail(state userResourceModel, u dsmuser.User) string {
@@ -830,18 +766,11 @@ func expiryState(expired *string) (types.Bool, types.String) {
 	return types.BoolValue(*expired == dsmuser.ExpiredDisabled), types.StringValue(dsmuser.ExpiryDate(*expired))
 }
 
-// The dates DSM's own date picker offers.
-var (
-	firstExpiryDate = time.Date(2003, 2, 1, 0, 0, 0, 0, time.UTC)
-	lastExpiryDate  = time.Date(2038, 1, 19, 0, 0, 0, 0, time.UTC)
-)
-
-// expirationDateValidator accepts "" or a real date YYYY-MM-DD that DSM's
-// date picker offers.
+// expirationDateValidator accepts "" or a real date YYYY-MM-DD.
 type expirationDateValidator struct{}
 
 func (expirationDateValidator) Description(context.Context) string {
-	return "an empty string, or a date YYYY-MM-DD from 2003-02-01 to 2038-01-19"
+	return "an empty string, or a date YYYY-MM-DD"
 }
 
 func (v expirationDateValidator) MarkdownDescription(ctx context.Context) string {
@@ -849,12 +778,11 @@ func (v expirationDateValidator) MarkdownDescription(ctx context.Context) string
 }
 
 func (v expirationDateValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() == "" {
+	if !kit.Known(req.ConfigValue) || req.ConfigValue.ValueString() == "" {
 		return
 	}
 
-	d, err := time.Parse(dsmuser.ExpiryDateLayout, req.ConfigValue.ValueString())
-	if err != nil || d.Before(firstExpiryDate) || d.After(lastExpiryDate) {
+	if _, err := time.Parse(dsmuser.DateLayout, req.ConfigValue.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid expiration_date",
 			fmt.Sprintf("expiration_date must be %s; got %q.", v.Description(ctx), req.ConfigValue.ValueString()))
 	}

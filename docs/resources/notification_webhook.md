@@ -3,12 +3,12 @@
 page_title: "synology_notification_webhook Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A webhook DSM sends notifications to (Control Panel > Notification > Webhooks): a URL it calls with each message. The URL and headers often carry a token, so they are write-only; DSM's copy is never read into state, and a change made in DSM is not detected. SMS and LINE webhooks are not managed. The provider never sends a test message. Creating a webhook whose name DSM already lists is refused: import it instead, by its id. The webhook is bound to DSM's id and its name: a webhook under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id. A write DSM answers with an error is an error, even when the readable settings read back as configured; state keeps the prior url_wo_version and body, so the next apply sends the URL, headers and body again.
+  A webhook DSM sends notifications to (Control Panel > Notification > Webhooks): a URL it calls with each message. The URL and headers often carry a token, so they are write-only; DSM's copy is never read into state, and a change made to them in DSM is not detected. SMS and LINE webhooks are not managed. The provider never sends a test message. Creating a webhook whose name DSM already lists is refused: import it instead, by its id. The webhook is bound to DSM's id and its name: a webhook under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id. A write DSM answers with an error is an error, even when the readable settings read back as configured; state keeps the prior url_wo_version, so the next apply sends the URL and headers again.
 ---
 
 # synology_notification_webhook (Resource)
 
-A webhook DSM sends notifications to (Control Panel > Notification > Webhooks): a URL it calls with each message. The URL and headers often carry a token, so they are write-only; DSM's copy is never read into state, and a change made in DSM is not detected. SMS and LINE webhooks are not managed. The provider never sends a test message. Creating a webhook whose name DSM already lists is refused: import it instead, by its id. The webhook is bound to DSM's id and its name: a webhook under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id. A write DSM answers with an error is an error, even when the readable settings read back as configured; state keeps the prior `url_wo_version` and `body`, so the next apply sends the URL, headers and body again.
+A webhook DSM sends notifications to (Control Panel > Notification > Webhooks): a URL it calls with each message. The URL and headers often carry a token, so they are write-only; DSM's copy is never read into state, and a change made to them in DSM is not detected. SMS and LINE webhooks are not managed. The provider never sends a test message. Creating a webhook whose name DSM already lists is refused: import it instead, by its id. The webhook is bound to DSM's id and its name: a webhook under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id. A write DSM answers with an error is an error, even when the readable settings read back as configured; state keeps the prior `url_wo_version`, so the next apply sends the URL and headers again.
 
 ## Example Usage
 
@@ -43,14 +43,14 @@ resource "synology_notification_webhook" "chat" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `body` (String) The request body for `post`. DSM replaces `@@TEXT@@` with the message. Defaults to empty. DSM's copy may carry a token, so it is not read into state: after an import, state holds an empty body until an apply sends the configured one. When an update DSM acknowledged reads back another body than the one sent, the apply fails, state takes the body DSM shows (the only time it is read into state), and the next plan sends the configured body again.
-- `content_type` (String) The body's content type for `post`: `application/json`, `application/x-www-form-urlencoded`, `multipart/form-data`, `text/xml`. Defaults to `application/json`. For a `get`, it is not read back from DSM's headers.
+- `body` (String) The request body, unless `method` is `get`. DSM replaces `@@TEXT@@` with the message. Defaults to empty. It is read from DSM and shown in plans and state like any other setting, so keep a token in `url_wo` or `headers_wo` instead. A `get` sends no body, and then it is not read back. For a webhook that has a body in DSM, such as an imported one, set it before the next apply, and before upgrading from v0.5.0 or older, which did not read it: left unset, the apply empties DSM's body.
+- `content_type` (String) The body's content type, unless `method` is `get`: DSM's UI offers `application/json`, `application/x-www-form-urlencoded`, `multipart/form-data`, `text/xml`. Defaults to `application/json`. For a `get`, it is not read back from DSM's headers.
 - `headers_wo` (Map of String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Extra request headers, by name. Write-only: sent with every write, never stored.
 - `interval_minutes` (Number) The least time between two messages, in minutes; 0 (the default) sends each at once.
-- `method` (String) The HTTP method: `post` (the default) or `get`.
+- `method` (String) The HTTP method: `post` (the default), `get` or `put`; DSM's UI does not offer `put`.
 - `prefix` (String) Text DSM puts before each message. Defaults to empty.
 - `rule_template_id` (Number) The rule template that picks the events sent: 1 All, 2 Warning, 3 Critical, or the `id` of a `synology_notification_rule_template`. Defaults to 1.
-- `type` (String) The kind of service: `custom`, `chat` (Google Chat) or `teams` (Microsoft Teams). Defaults to `custom`. Changing it replaces the webhook.
+- `type` (String) The kind of service: `custom`, `chat` or `teams` (Microsoft Teams). Defaults to `custom`. Changing it replaces the webhook.
 - `url_wo_version` (Number) Any number; change it to send `url_wo` and `headers_wo` again when only they changed.
 - `use_default_language` (Boolean) Whether messages use the language of DSM's notifications rather than the browser's. Defaults to false.
 

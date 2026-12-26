@@ -20,18 +20,36 @@ type Volume struct {
 	DisplayName *string
 	Description *string
 	// FSType is the file system, such as btrfs or ext4.
-	FSType     *string
-	Status     *string
-	RAIDType   *string
-	Location   *string
-	PoolPath   *string
-	SizeBytes  *int64
-	FreeBytes  *int64
-	Encrypted  *bool
-	ReadOnly   *bool
-	Crashed    *bool
-	Deduped    *bool
-	Attributes *string
+	FSType    *string
+	Status    *string
+	RAIDType  *string
+	Location  *string
+	PoolPath  *string
+	SizeBytes *int64
+	FreeBytes *int64
+	Encrypted *bool
+	ReadOnly  *bool
+	Crashed   *bool
+	Deduped   *bool
+	// Attribute is generic for an ordinary volume, peta for a large one.
+	Attribute *string
+	// QuotaStatus is v1, v2 or incompatible: whether shared-folder quotas
+	// are available.
+	QuotaStatus *string
+}
+
+// Btrfs reports whether the volume's file system is btrfs.
+func (v Volume) Btrfs() bool {
+	return v.FSType != nil && *v.FSType == "btrfs"
+}
+
+// SizeMB is the volume's size in MB (MiB), or -1 when DSM did not report it.
+func (v Volume) SizeMB() int64 {
+	if v.SizeBytes == nil {
+		return -1
+	}
+
+	return *v.SizeBytes / (1024 * 1024)
 }
 
 // Pool is one storage pool, read leniently: DSM 7.4.1 on a virtual DSM has
@@ -59,7 +77,9 @@ type Disk struct {
 	SizeBytes *int64
 }
 
-// Volumes returns every internal volume, sorted by path.
+// Volumes returns every internal volume, sorted by path. It never uses
+// SYNO.Core.Storage.Volume get, which answers a missing volume with 117, a code
+// the client treats as transient.
 func Volumes(ctx context.Context, c *client.Client) ([]Volume, error) {
 	var data json.RawMessage
 
@@ -99,7 +119,8 @@ func Volumes(ctx context.Context, c *client.Client) ([]Volume, error) {
 			ReadOnly:    o.Bool("readonly"),
 			Crashed:     o.Bool("crashed"),
 			Deduped:     o.Bool("deduped"),
-			Attributes:  o.String("volume_attribute"),
+			Attribute:   o.String("volume_attribute"),
+			QuotaStatus: o.String("volume_quota_status"),
 		})
 	}
 

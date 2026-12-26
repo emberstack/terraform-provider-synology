@@ -3,12 +3,12 @@
 page_title: "synology_share_permissions Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The complete set of explicit local-user and local-group permissions on one shared folder (Control Panel > Shared Folder > Edit > Permissions). It is authoritative: an explicit permission on the folder that the configuration does not list is removed. Changes that lower access are applied before changes that raise it. Creating refuses to remove or lower permissions the folder already has, because a plan cannot show them: import the policy to review them as a diff. A principal with a custom (advanced) permission makes the provider refuse to manage the folder. While the shared folder is unavailable, the policy stays in state unchanged; when the shared folder is recreated, the policy leaves state with a warning and the next apply creates it on the new folder. Permission writes on one folder are serialised across the Terraform runs of one user on one machine that name DSM by the same endpoint; for other runs, an update that finds DSM's permissions changed since the plan stops, which catches most concurrent changes but not one that lands between that check and the write. Destroying forgets the policy and leaves DSM as it is.
+  The complete set of explicit local-user and local-group permissions on one shared folder (Control Panel > Shared Folder > Edit > Permissions). It is authoritative: an explicit permission on the folder that the configuration does not list is removed, except on create, which refuses to remove or lower permissions the folder already has, because a plan cannot show them: import them to review them as a diff. A principal with a custom (advanced) permission makes the provider refuse to manage the folder. While the shared folder is unavailable, the permissions stay in state unchanged. Destroying forgets them and leaves DSM as it is.
 ---
 
 # synology_share_permissions (Resource)
 
-The complete set of explicit local-user and local-group permissions on one shared folder (Control Panel > Shared Folder > Edit > Permissions). It is authoritative: an explicit permission on the folder that the configuration does not list is removed. Changes that lower access are applied before changes that raise it. Creating refuses to remove or lower permissions the folder already has, because a plan cannot show them: import the policy to review them as a diff. A principal with a custom (advanced) permission makes the provider refuse to manage the folder. While the shared folder is unavailable, the policy stays in state unchanged; when the shared folder is recreated, the policy leaves state with a warning and the next apply creates it on the new folder. Permission writes on one folder are serialised across the Terraform runs of one user on one machine that name DSM by the same endpoint; for other runs, an update that finds DSM's permissions changed since the plan stops, which catches most concurrent changes but not one that lands between that check and the write. Destroying forgets the policy and leaves DSM as it is.
+The complete set of explicit local-user and local-group permissions on one shared folder (Control Panel > Shared Folder > Edit > Permissions). It is authoritative: an explicit permission on the folder that the configuration does not list is removed, except on create, which refuses to remove or lower permissions the folder already has, because a plan cannot show them: import them to review them as a diff. A principal with a custom (advanced) permission makes the provider refuse to manage the folder. While the shared folder is unavailable, the permissions stay in state unchanged. Destroying forgets them and leaves DSM as it is.
 
 ## Example Usage
 
@@ -34,8 +34,8 @@ resource "synology_share_permissions" "docker" {
 
 ### Required
 
-- `groups` (Map of String) Local groups with an explicit permission, by name: `read_only`, `read_write` or `deny`. Must name `administrators`, normally with `read_write`; leaving it out would remove its access.
-- `share` (String) Shared folder name. Changing it forgets the policy on the old folder and applies it to the new one.
+- `groups` (Map of String) Local groups with an explicit permission, by name: `read_only`, `read_write` or `deny`. DSM gives `administrators` `read_write` on a new shared folder, so a create names it; leaving it out later removes that permission.
+- `share` (String) Shared folder name. Changing it forgets the permissions on the old folder and applies them to the new one.
 
 ### Optional
 
@@ -44,7 +44,7 @@ resource "synology_share_permissions" "docker" {
 ### Read-Only
 
 - `id` (String) The shared folder name.
-- `share_uuid` (String) UUID of the shared folder. The provider refuses to manage a folder whose UUID differs from the one in state.
+- `share_uuid` (String) UUID of the shared folder. When the shared folder is recreated, these permissions leave state with a warning, and the next apply creates them on the new folder.
 
 ## Import
 

@@ -7,6 +7,7 @@
     "api",
     "enable_daily_report",
     "enable_monthly_report",
+    "group",
     "method",
     "version"
   ],

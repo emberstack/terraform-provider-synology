@@ -3,12 +3,12 @@
 page_title: "synology_fileservice_time_machine Resource - Synology DSM"
 subcategory: ""
 description: |-
-  Time Machine over the network (Control Panel > File Services > Advanced > Bonjour Time Machine): which protocols announce Time Machine and which shared folders Macs may back up to. DSM announces Time Machine with Bonjour, which must be on (Control Panel > File Services > Advanced). For SMB, the provider refuses to turn it on unless synology_fileservice_smb allows SMB3 with opportunistic locking, SMB2 leases and durable handles, as DSM's own page sets them; make this resource depend on that one. shares is authoritative: a shared folder it does not list is removed from Time Machine, creating the resource refuses while DSM lists shared folders the configuration does not (import instead), and an apply refuses when DSM's list changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID time_machine. Destroying the resource leaves DSM's settings as they are.
+  Time Machine over the network (Control Panel > File Services > Advanced > Bonjour Time Machine): which protocols announce Time Machine and which shared folders Macs may back up to. DSM announces Time Machine with Bonjour, which must be on (Control Panel > File Services > Advanced). When it turns Time Machine over SMB on, DSM's own page also allows SMB3 and turns opportunistic locking, SMB2 leases and durable handles on; those are settings of synology_fileservice_smb, and DSM takes smb_enabled without them. shares is authoritative: a shared folder it does not list is removed from Time Machine, creating the resource refuses while DSM lists shared folders the configuration does not (import instead), and an apply refuses when DSM's list changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID time_machine. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_fileservice_time_machine (Resource)
 
-Time Machine over the network (Control Panel > File Services > Advanced > Bonjour Time Machine): which protocols announce Time Machine and which shared folders Macs may back up to. DSM announces Time Machine with Bonjour, which must be on (Control Panel > File Services > Advanced). For SMB, the provider refuses to turn it on unless `synology_fileservice_smb` allows SMB3 with opportunistic locking, SMB2 leases and durable handles, as DSM's own page sets them; make this resource depend on that one. `shares` is authoritative: a shared folder it does not list is removed from Time Machine, creating the resource refuses while DSM lists shared folders the configuration does not (import instead), and an apply refuses when DSM's list changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `time_machine`. Destroying the resource leaves DSM's settings as they are.
+Time Machine over the network (Control Panel > File Services > Advanced > Bonjour Time Machine): which protocols announce Time Machine and which shared folders Macs may back up to. DSM announces Time Machine with Bonjour, which must be on (Control Panel > File Services > Advanced). When it turns Time Machine over SMB on, DSM's own page also allows SMB3 and turns opportunistic locking, SMB2 leases and durable handles on; those are settings of `synology_fileservice_smb`, and DSM takes `smb_enabled` without them. `shares` is authoritative: a shared folder it does not list is removed from Time Machine, creating the resource refuses while DSM lists shared folders the configuration does not (import instead), and an apply refuses when DSM's list changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `time_machine`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
@@ -24,7 +24,7 @@ resource "synology_fileservice_time_machine" "this" {
   smb_enabled = true
   shares      = ["timemachine"]
 
-  # DSM needs the SMB settings above before Time Machine over SMB.
+  # DSM's own page sets the SMB settings above with Time Machine over SMB.
   depends_on = [synology_fileservice_smb.this]
 }
 ```

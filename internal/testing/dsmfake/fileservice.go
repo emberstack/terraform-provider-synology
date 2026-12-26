@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,11 +20,14 @@ import (
 // Codes DSM answers the file-service APIs with.
 const (
 	codeFTPBadRequest     = 1901
+	codeFTPBadTimeout     = 1902
 	codeFTPAnonymousShare = 1905
 	codeSMBBadRequest     = 2001
+	codeSMBProtocols      = 2002
 	codeAFPBadRequest     = 2101
 	codeNFSBadRequest     = 2301
 	codeTFTPNoRoot        = 6006
+	codeTFTPClientRange   = 6012
 	codeTFTPRootPath      = 6013
 	codeLogProtocol       = 5001
 	codeRsyncNoUser       = 6705
@@ -221,7 +225,7 @@ func (f *Fake) fileService(api, method string, form url.Values) (any, int) {
 				delete(out, "time_machine")
 			}
 		case fsTimeMachine:
-			// DSM drops shared folders that no longer exist.
+			// DSM drops shared folders that were deleted.
 			kept := []any{}
 
 			for _, name := range group["time_machine_shares"].([]any) {
@@ -264,7 +268,7 @@ var fileServiceRequired = map[string]struct {
 	fsFTP:  {[]string{"enable_ftp", "enable_ftps"}, codeFTPBadRequest},
 	fsSFTP: {[]string{"enable"}, codeFTPBadRequest},
 	// NFS advanced writes carry the whole dialog.
-	fsNFSAdvanced: {[]string{"custom_port_enable", "read_size", "write_size", "unix_pri_enable"}, codeNFSBadRequest},
+	fsNFSAdvanced: {[]string{"custom_port_enable", "nfs_v4_domain", "nlm_port", "read_size", "statd_port", "unix_pri_enable", "write_size"}, codeNFSBadRequest},
 }
 
 // refuseFileService returns the code DSM answers a set with, or 0. Callers
@@ -279,6 +283,24 @@ func (f *Fake) refuseFileService(api string, group, p map[string]any) int {
 	}
 
 	switch api {
+	case fsTimeMachine:
+		names, _ := p["time_machine_shares"].([]any)
+		if slices.ContainsFunc(names, func(v any) bool { name, _ := v.(string); return !f.hasShare(name) }) {
+			return codeShareNotFound
+		}
+	case fsSMB:
+		// DSM refuses the lowest protocol without the highest.
+		if p["smb_min_protocol"] != nil && p["smb_max_protocol"] == nil {
+			return codeSMBProtocols
+		}
+
+		if name, ok := p["workgroup"].(string); ok && (name == "" || len(name) > 15 || name[0] == ' ' || strings.ContainsAny(name, `*"`)) {
+			return codeSMBBadRequest
+		}
+
+		if ip, ok := p["wins"].(string); ok && ip != "" && net.ParseIP(ip) == nil {
+			return codeSMBBadRequest
+		}
 	case fsNFSAdvanced:
 		// DSM answers the flag as a number and refuses it back as one.
 		if _, ok := p["custom_port_enable"].(bool); !ok {
@@ -296,12 +318,29 @@ func (f *Fake) refuseFileService(api string, group, p map[string]any) int {
 			}
 		}
 
-		if on, _ := p["enable"].(bool); on && group["root_path"] == "" && p["root_path"] == nil {
+		for _, key := range []string{"startip", "endip"} {
+			if ip, ok := p[key].(string); ok && net.ParseIP(ip).To4() == nil {
+				return codeTFTPClientRange
+			}
+		}
+
+		on, sent := p["enable"].(bool)
+		if !sent {
+			on, _ = group["enable"].(bool)
+		}
+
+		// DSM refuses, but stores the flag all the same.
+		if on && group["root_path"] == "" && p["root_path"] == nil {
+			group["enable"] = true
 			return codeTFTPNoRoot
 		}
 	case fsFTP:
 		if ext, ok := p["ext_ip"]; ok && ext == "" {
 			return codeFTPBadRequest
+		}
+
+		if n, ok := p["timeout"].(float64); ok && (n < 1 || n > 7200) {
+			return codeFTPBadTimeout
 		}
 	case fsFTPSecurity:
 		if share, _ := p["anonymous_chroot_share"].(string); share != "" && !slices.Contains(f.ftpShares(), share) {
@@ -310,7 +349,7 @@ func (f *Fake) refuseFileService(api string, group, p map[string]any) int {
 	case fsSFTP:
 		// The provider never moves a listener of DSM's SSH server.
 		if port, ok := p["portnum"]; ok && fmt.Sprint(port) != fmt.Sprint(group["portnum"]) {
-			f.t.Errorf("dsmfake: SYNO.Core.FileServ.FTP.SFTP.set moves the port from %v to %v", group["portnum"], port)
+			f.neverSent("SYNO.Core.FileServ.FTP.SFTP.set moves the port from %v to %v", group["portnum"], port)
 		}
 	}
 
@@ -457,6 +496,10 @@ func (f *Fake) holdAccountWrite(method string) func() {
 func (f *Fake) rsyncAccount(s *fileServiceState, method string, p map[string]any) (any, int) {
 	name, _ := p["name"].(string)
 
+	if method == "list" {
+		f.readHooks(fsRsyncAcct + ".list")
+	}
+
 	// Deleting a user deletes its account.
 	s.accounts = slices.DeleteFunc(s.accounts, func(a map[string]any) bool { return !f.hasUser(a["name"].(string)) })
 
@@ -595,6 +638,21 @@ func (f *Fake) AddRsyncAccount(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	f.addRsyncAccount(name)
+}
+
+// AddRsyncAccountOnRead gives a user an rsync account right before the nth
+// list of the accounts from now answers: plan reads once, and apply reads
+// again, so 2 lands between them.
+func (f *Fake) AddRsyncAccountOnRead(nth int, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.onRead(fsRsyncAcct+".list", nth, func() { f.addRsyncAccount(name) })
+}
+
+// addRsyncAccount is AddRsyncAccount. Callers hold f.mu.
+func (f *Fake) addRsyncAccount(name string) {
 	s := f.fileServices()
 	s.accounts = append(s.accounts, map[string]any{"name": name, "description": ""})
 }

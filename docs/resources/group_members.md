@@ -3,12 +3,12 @@
 page_title: "synology_group_members Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The complete set of local users in one local group (Control Panel > User & Group > Group > Members). It is authoritative: a member DSM has that the configuration does not list is removed. Creating refuses to remove members the group already has, because the plan of a new resource cannot show them; import the resource to take them over. users, which holds every user, is refused, and in administrators the members admin and the provider's own account must stay and guest must not be added. Destroying the resource leaves the members in DSM as they are. The group is bound to its gid (group_gid) and the members to their uids (member_uids), not only their names.
+  The complete set of local users in one local group (Control Panel > User & Group > Group > Members). It is authoritative: a member DSM has that the configuration does not list is removed. Creating refuses to remove members the group already has, because the plan of a new resource cannot show them; import the resource to take them over. Destroying the resource leaves the members in DSM as they are. Changing the membership of the built-in users group has not been verified on a DSM: the group holds every local user, and DSM may ignore the change. The group is bound to its gid (group_gid) and the members to their uids (member_uids), not only their names.
 ---
 
 # synology_group_members (Resource)
 
-The complete set of local users in one local group (Control Panel > User & Group > Group > Members). It is authoritative: a member DSM has that the configuration does not list is removed. Creating refuses to remove members the group already has, because the plan of a new resource cannot show them; import the resource to take them over. `users`, which holds every user, is refused, and in `administrators` the members `admin` and the provider's own account must stay and `guest` must not be added. Destroying the resource leaves the members in DSM as they are. The group is bound to its gid (`group_gid`) and the members to their uids (`member_uids`), not only their names.
+The complete set of local users in one local group (Control Panel > User & Group > Group > Members). It is authoritative: a member DSM has that the configuration does not list is removed. Creating refuses to remove members the group already has, because the plan of a new resource cannot show them; import the resource to take them over. Destroying the resource leaves the members in DSM as they are. Changing the membership of the built-in `users` group has not been verified on a DSM: the group holds every local user, and DSM may ignore the change. The group is bound to its gid (`group_gid`) and the members to their uids (`member_uids`), not only their names.
 
 ## Example Usage
 

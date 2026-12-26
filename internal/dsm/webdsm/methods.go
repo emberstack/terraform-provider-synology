@@ -1,10 +1,10 @@
-// Package webdsm is DSM's own web service: the ports and domain it serves on
+// Package webdsm is DSM's own web service: the ports it serves on
 // (SYNO.Core.Web.DSM, read only) and the external address it advertises in
 // links (SYNO.Core.Web.DSM.External, Control Panel > External Access >
 // Advanced).
 //
-// The family never writes SYNO.Core.Web.DSM: changing DSM's own ports,
-// domain or HTTPS settings could cut the provider off from DSM.
+// The family has no write of SYNO.Core.Web.DSM: DSM's own ports, domain and
+// HTTPS settings are not managed.
 package webdsm
 
 import (

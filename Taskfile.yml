@@ -12,16 +12,25 @@ tasks:
       - go build -o bin/{{.BINARY}} .
 
   test:
-    desc: Offline tests, against the fake DSM; no network
+    desc: Offline tests, against the fake DSM and with a fresh build in bin/ for the Terraform CLI tests; no network
     cmds:
-      - go test ./... -count=1
+      - task: build
+      # An empty TF_ACC skips the acceptance tests also where the shell sets it.
+      # CHECKPOINT_DISABLE keeps the Terraform CLI from asking for a newer version.
+      - TF_ACC= CHECKPOINT_DISABLE=1 SYNOLOGY_TEST_PROVIDER_DIR='{{.ROOT_DIR}}/bin' go test ./... -count=1
+
+  test-race:
+    desc: Offline tests of the client, the locks, kit and the provider under the race detector (needs cgo and a C compiler)
+    cmds:
+      - TF_ACC= go test -race ./internal/client/... ./internal/dsm ./internal/kit/... ./internal/provider/... -count=1
 
   test-acc:
     desc: Read-only acceptance tests against the DSM in SYNOLOGY_ENDPOINT; write tests skip
     env:
       TF_ACC: "1"
     cmds:
-      - go test -p 1 ./... -count=1 -run '{{.RUN | default "TestAcc"}}' -timeout 60m -v
+      # An empty SYNOLOGY_ACC_WRITE keeps this read-only also where the shell sets it.
+      - SYNOLOGY_ACC_WRITE= go test -p 1 ./... -count=1 -run '{{.RUN | default "^TestAcc[A-Z]"}}' -timeout 60m -v
 
   test-acc-write:
     desc: All acceptance tests; creates, changes and deletes tfacc- objects on the DSM in SYNOLOGY_ENDPOINT (use a test DSM)
@@ -30,7 +39,7 @@ tasks:
       SYNOLOGY_ACC_WRITE: "1"
       SYNOLOGY_ACC_WRITE_PREFIX: tfacc-
     cmds:
-      - go test -p 1 ./... -count=1 -run '{{.RUN | default "TestAcc"}}' -timeout 60m -v
+      - go test -p 1 ./... -count=1 -run '{{.RUN | default "^TestAcc[A-Z]"}}' -timeout 60m -v
 
   test-acc-record:
     desc: All acceptance tests, recording every reply's shape into SHAPES (default .shapes) for fixtures:pin
@@ -40,18 +49,22 @@ tasks:
       SYNOLOGY_ACC_WRITE_PREFIX: tfacc-
       SYNOLOGY_RECORD_SHAPES: "{{.SHAPES}}"
     cmds:
-      - go test -p 1 ./... -count=1 -run '{{.RUN | default "TestAcc"}}' -timeout 60m -v
+      - go test -p 1 ./... -count=1 -run '{{.RUN | default "^TestAcc[A-Z]"}}' -timeout 60m -v
 
   fixtures:pin:
     desc: Pin the reply shapes a recording run wrote to SHAPES as the fixtures the offline contract tests compare with
     cmds:
-      - go run ./tools/pinfixtures -from "{{.SHAPES}}"
+      - go run ./tools/pinfixtures -from "{{.SHAPES}}" {{.CLI_ARGS}}
 
   lint:
-    desc: Vet and lint (needs golangci-lint v2)
+    desc: Vet and lint, for this platform and for Linux (needs golangci-lint v2)
     cmds:
       - go vet ./...
       - golangci-lint run ./...
+      # The files only Unix builds, and 32-bit constants, as CI checks them.
+      - GOOS=linux go vet ./...
+      - GOOS=linux GOARCH=386 go vet ./...
+      - GOOS=linux golangci-lint run ./...
 
   fmt:
     desc: Format Go sources and examples

@@ -51,19 +51,10 @@ data "synology_iscsi_targets" "all" {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
-		CheckDestroy: func(*terraform.State) error {
-			ctx := context.Background()
-
-			if _, found, err := dsmiscsi.FindTarget(ctx, c, targetName); err != nil || found {
-				return fmt.Errorf("target %s still exists (%v)", targetName, err)
-			}
-
-			if _, found, err := dsmiscsi.FindLUN(ctx, c, lunName); err != nil || found {
-				return fmt.Errorf("LUN %s still exists (%v)", lunName, err)
-			}
-
-			return nil
-		},
+		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
+			acctest.CheckGone(c, acctest.ISCSITargets, targetName),
+			acctest.CheckGone(c, acctest.ISCSILUNs, lunName),
+		),
 		Steps: []resource.TestStep{
 			{
 				Config: config(gib, "[synology_iscsi_lun.test.uuid]", 1),
@@ -79,7 +70,7 @@ data "synology_iscsi_targets" "all" {
 					resource.TestCheckResourceAttrSet("data.synology_iscsi_targets.all", "targets.0.name"),
 					func(*terraform.State) error {
 						l, found, err := dsmiscsi.FindLUN(context.Background(), c, lunName)
-						if err != nil || !found || !l.IsMapped() {
+						if err != nil || !found || l.Mapped == nil || !*l.Mapped {
 							return fmt.Errorf("DSM's LUN = %+v, %v, %v; want it mapped", l, found, err)
 						}
 
@@ -142,6 +133,82 @@ resource "synology_iscsi_target" "test" {
 				// Unmap, then destroy deletes the target and the LUN.
 				Config: config(2*gib, "[]", 2),
 				Check:  resource.TestCheckResourceAttr("synology_iscsi_target.test", "lun_uuids.#", "0"),
+			},
+		},
+	})
+}
+
+// TestAccISCSIMappedLUN replaces a LUN a target presents, then removes another
+// together with its lun_uuids entry in one apply, and destroys the last one
+// while it is mapped.
+func TestAccISCSIMappedLUN(t *testing.T) {
+	c, token := acctest.Setup(t, acctest.ISCSILUNs)
+	volume := acctest.ShareVolume(t, c)
+	first, second, targetName := acctest.Prefix+token+"-a", acctest.Prefix+token+"-b", acctest.Prefix+token+"-t"
+
+	lun := func(label, name string) string {
+		return fmt.Sprintf(`
+resource "synology_iscsi_lun" %q {
+  name                = %q
+  location            = %q
+  size_bytes          = %d
+  deletion_protection = false
+}
+`, label, name, volume, gib)
+	}
+
+	target := func(uuids string) string {
+		return fmt.Sprintf(`
+resource "synology_iscsi_target" "test" {
+  name      = %q
+  iqn       = "iqn.2000-01.com.example:%s"
+  lun_uuids = [%s]
+}
+`, targetName, targetName, uuids)
+	}
+
+	both := acctest.LiveConfig(lun("a", first) + lun("b", second) + target("synology_iscsi_lun.a.uuid, synology_iscsi_lun.b.uuid"))
+	before := ""
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
+			acctest.CheckGone(c, acctest.ISCSITargets, targetName),
+			acctest.CheckGone(c, acctest.ISCSILUNs, first, second),
+		),
+		Steps: []resource.TestStep{
+			{
+				Config: both,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_iscsi_target.test", "lun_uuids.#", "2"),
+					resource.TestCheckResourceAttrWith("synology_iscsi_lun.a", "uuid", func(uuid string) error {
+						before = uuid
+						return nil
+					}),
+				),
+			},
+			{
+				Taint:  []string{"synology_iscsi_lun.a"},
+				Config: both,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_iscsi_target.test", "lun_uuids.#", "2"),
+					resource.TestCheckTypeSetElemAttrPair("synology_iscsi_target.test", "lun_uuids.*", "synology_iscsi_lun.a", "uuid"),
+					resource.TestCheckResourceAttrWith("synology_iscsi_lun.a", "uuid", func(uuid string) error {
+						if uuid == before {
+							return fmt.Errorf("the LUN was not replaced")
+						}
+
+						return nil
+					}),
+				),
+			},
+			{
+				Config: acctest.LiveConfig(lun("a", first) + target("synology_iscsi_lun.a.uuid")),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_iscsi_target.test", "lun_uuids.#", "1"),
+					resource.TestCheckResourceAttrPair("synology_iscsi_target.test", "lun_uuids.0", "synology_iscsi_lun.a", "uuid"),
+					acctest.CheckGone(c, acctest.ISCSILUNs, second),
+				),
 			},
 		},
 	})

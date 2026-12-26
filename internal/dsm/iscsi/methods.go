@@ -13,7 +13,10 @@ const (
 	targetAPI = "SYNO.Core.ISCSI.Target"
 )
 
-// Codes DSM answers on SYNO.Core.ISCSI.LUN and SYNO.Core.ISCSI.Target.
+// Codes DSM answers on SYNO.Core.ISCSI.LUN and SYNO.Core.ISCSI.Target. Each
+// comment names the calls DSM was recorded answering with the code; the
+// tables below give it the same meaning on the family's other writes. The
+// codes for no space and for the two limits come from SAN Manager's own table.
 const (
 	// CodeNoSpace answers a LUN write the volume has no room for.
 	CodeNoSpace = 18990002
@@ -36,8 +39,8 @@ const (
 	// CodeTargetNameTaken answers a target create for a name another target
 	// has.
 	CodeTargetNameTaken = 18990744
-	// CodeIQNTaken answers a target create or set for an IQN another target
-	// has.
+	// CodeIQNTaken answers a target create for an IQN another target has. A set
+	// takes such an IQN.
 	CodeIQNTaken = 18990745
 )
 
@@ -63,7 +66,6 @@ var (
 		CodeTargetRefused:   "DSM refused the target's settings",
 		CodeTargetNotFound:  "no such target",
 		CodeTargetNameTaken: "a target with this name already exists",
-		CodeIQNTaken:        "another target has this IQN",
 		CodeLUNNotFound:     "no such LUN",
 	}
 )
@@ -83,9 +85,9 @@ var (
 // LUN creation and deletion on a large or busy volume can take minutes.
 const lunTimeout = 5 * time.Minute
 
-// LUNTypes are the LUN types list asks for, as DSM's iSCSI Manager does: all
-// of them, so the list is complete.
-var LUNTypes = []string{"BLOCK", "FILE", "THIN", "ADV", "SINK", "CINDER", "CINDER_BLUN", "CINDER_BLUN_THICK", "BLUN", "BLUN_THICK", "BLUN_SINK", "BLUN_THICK_SINK"}
+// lunTypes are the LUN types list asks for, as SAN Manager does: all of them,
+// so the list is complete.
+var lunTypes = []string{"BLOCK", "FILE", "THIN", "ADV", "SINK", "CINDER", "CINDER_BLUN", "CINDER_BLUN_THICK", "BLUN", "BLUN_THICK", "BLUN_SINK", "BLUN_THICK_SINK"}
 
 // The methods. LUN list, with types and additional fields, answers {luns};
 // a deleted LUN stays listed with status "deleting" until DSM has removed

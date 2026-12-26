@@ -553,6 +553,54 @@ func TestNASBindingProtocol(t *testing.T) {
 
 // Without a serial number the provider cannot tell the NAS, and plans no
 // create; a failed lookup is tried again on the next operation.
+// A binding is read as released versions wrote it, byte for byte: a refresh on
+// its NAS says nothing and leaves it alone, and another NAS is refused.
+func TestNASBindingAsReleased(t *testing.T) {
+	t.Parallel()
+
+	// The digest of fakeModel and fakeSerial.
+	const released = `{"v":1,"nas":"1d1c9d5b389b8d75d5952e79cab6df02e19913ed2c678e6ffdc38f92eaa4c5a0"}`
+
+	f := dsmfake.New(t)
+
+	r, diags := newNASServer(t, f, false).create("tfacc-a")
+	noErrors(t, "create", diags)
+
+	private, err := json.Marshal(map[string][]byte{"synology_nas": []byte(released)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func() *tfprotov6.ReadResourceResponse {
+		s := newNASServer(t, f, false)
+
+		resp, err := s.srv.ReadResource(context.Background(), &tfprotov6.ReadResourceRequest{
+			TypeName: s.name, CurrentState: r.state, Private: private, CurrentIdentity: r.identity,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return resp
+	}
+
+	resp := read()
+	if len(resp.Diagnostics) != 0 {
+		t.Errorf("a read on the same NAS says %v", resp.Diagnostics)
+	}
+
+	var kept map[string][]byte
+	if err := json.Unmarshal(resp.Private, &kept); err != nil || string(kept["synology_nas"]) != released {
+		t.Errorf("the binding is now %s, %v; want it unchanged", kept["synology_nas"], err)
+	}
+
+	f.SetSystemInfo("serial", otherSerial)
+
+	if diags := read().Diagnostics; !only(diags, tfprotov6.DiagnosticSeverityError, "belongs to another NAS") {
+		t.Errorf("a read on another NAS says %v", diags)
+	}
+}
+
 func TestNASBindingNoSerial(t *testing.T) {
 	t.Parallel()
 

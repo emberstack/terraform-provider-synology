@@ -40,7 +40,7 @@ type storageScrubbingScheduleResource struct {
 	data *kit.ProviderData
 }
 
-type scrubbingModel struct {
+type storageScrubbingScheduleResourceModel struct {
 	ID              types.String `tfsdk:"id"`
 	Enabled         types.Bool   `tfsdk:"enabled"`
 	IntervalMonths  types.Int64  `tfsdk:"interval_months"`
@@ -58,9 +58,9 @@ var spaceType = types.ObjectType{AttrTypes: map[string]attr.Type{
 	"volumes":    types.ListType{ElemType: types.StringType},
 }}
 
-// scrubbing is what the resource reads: the schedule and the spaces DSM can
-// scrub on it.
-type scrubbing struct {
+// scrubbingReading is what the resource reads: the schedule and the spaces DSM
+// can scrub on it.
+type scrubbingReading struct {
 	schedule dsmstorage.Scrubbing
 	spaces   []dsmstorage.Space
 }
@@ -80,22 +80,22 @@ func (r *storageScrubbingScheduleResource) Schema(_ context.Context, _ resource.
 		Attributes: map[string]schema.Attribute{
 			"id": kit.SettingsIDAttribute(scrubbingGroup),
 			"enabled": schema.BoolAttribute{
-				Description: "Whether DSM scrubs on the schedule. Turning it on needs `interval_months` and `start_time`, unless DSM has " +
-					"them already. DSM keeps `interval_months`, `start_time`, `limit_run_time` and new `run_window` hours only while the " +
+				Description: "Whether DSM scrubs on the schedule. Turning it on needs `interval_months` and `start_time` in the " +
+					"configuration, since DSM has neither while the schedule is off. DSM keeps `interval_months`, `start_time`, `limit_run_time` and new `run_window` hours only while the " +
 					"schedule is on: turning it off clears the first three, and setting them on a schedule that stays off is refused.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 			},
 			"interval_months": schema.Int64Attribute{
-				Description:   "Months between runs: 1, 3, 6 or 12. Null while DSM has never had a schedule.",
+				Description:   "Months between runs: 1, 3, 6 or 12. Null while the schedule is off.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Int64{kit.KeepUnset()},
 			},
 			"start_time": schema.StringAttribute{
 				Description: "When the schedule starts counting, as an RFC 3339 time, such as `2027-01-03T01:00:00Z`; runs repeat " +
-					"every `interval_months` from it. Null while DSM has never had one.",
+					"every `interval_months` from it. Null while the schedule is off.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{kit.KeepUnset()},
@@ -110,8 +110,8 @@ func (r *storageScrubbingScheduleResource) Schema(_ context.Context, _ resource.
 			"spaces": schema.ListAttribute{
 				Description: "Storage spaces scrubbed on the schedule, in run order, by their `space_path` from `available_spaces`. " +
 					"Spaces left out are not scrubbed on the schedule. Unset, DSM's order is kept as it is, spaces it can no longer " +
-					"schedule included, and such a space does not block a change to the other settings. Set, an apply that finds the " +
-					"order changed in DSM since the plan stops.",
+					"schedule included. An apply that changes the order stops when DSM cannot schedule a space in the list, or when the " +
+					"order changed in DSM since the plan; one that leaves the order as DSM has it changes the other settings either way.",
 				Optional:      true,
 				Computed:      true,
 				ElementType:   types.StringType,
@@ -147,20 +147,20 @@ func (r *storageScrubbingScheduleResource) Configure(_ context.Context, req reso
 }
 
 func (r *storageScrubbingScheduleResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config scrubbingModel
+	var config storageScrubbingScheduleResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if v := config.IntervalMonths; !v.IsNull() && !v.IsUnknown() {
+	if v := config.IntervalMonths; kit.Known(v) {
 		if _, ok := dsmstorage.IntervalFor(v.ValueInt64()); !ok {
 			resp.Diagnostics.AddAttributeError(path.Root("interval_months"), "Invalid interval",
 				fmt.Sprintf("DSM scrubs every 1, 3, 6 or 12 months; got %d.", v.ValueInt64()))
 		}
 	}
 
-	if v := config.StartTime; !v.IsNull() && !v.IsUnknown() {
+	if v := config.StartTime; kit.Known(v) {
 		if _, err := time.Parse(time.RFC3339, v.ValueString()); err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("start_time"), "Invalid start time",
 				"Set start_time to an RFC 3339 time, such as 2027-01-03T01:00:00Z.")
@@ -169,12 +169,13 @@ func (r *storageScrubbingScheduleResource) ValidateConfig(ctx context.Context, r
 
 	validateWindow(ctx, path.Root("run_window"), config.RunWindow, &resp.Diagnostics)
 
-	if emptyWindow(config.RunWindow) && !config.LimitRunTime.IsUnknown() && config.LimitRunTime.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("run_window"), "Empty run window",
-			"With limit_run_time = true, scrubbing would never run: give run_window at least one hour.")
+	if kit.Known(config.Enabled) && !config.Enabled.ValueBool() {
+		if name := discardedWhileOff(config); name != "" {
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Schedule is off", discardedProblem(name).Error())
+		}
 	}
 
-	if v := config.Spaces; !v.IsNull() && !v.IsUnknown() {
+	if v := config.Spaces; kit.Known(v) {
 		var spaces []types.String
 		resp.Diagnostics.Append(v.ElementsAs(ctx, &spaces, false)...)
 
@@ -200,7 +201,7 @@ func (r *storageScrubbingScheduleResource) ModifyPlan(ctx context.Context, req r
 		return
 	}
 
-	var plan, state, config scrubbingModel
+	var plan, state, config storageScrubbingScheduleResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -236,7 +237,7 @@ func (r *storageScrubbingScheduleResource) ModifyPlan(ctx context.Context, req r
 	}
 
 	if config.RunWindow.IsNull() {
-		plan.RunWindow = types.MapUnknown(types.SetType{ElemType: types.Int64Type})
+		plan.RunWindow = types.MapUnknown(hoursSetType)
 	}
 
 	if config.Spaces.IsNull() {
@@ -251,7 +252,7 @@ func (r *storageScrubbingScheduleResource) ModifyPlan(ctx context.Context, req r
 
 // sameInstant reports whether two known RFC 3339 times name one instant.
 func sameInstant(a, b types.String) bool {
-	if a.IsNull() || a.IsUnknown() || b.IsNull() || b.IsUnknown() {
+	if !kit.Known(a) || !kit.Known(b) {
 		return false
 	}
 
@@ -261,20 +262,20 @@ func sameInstant(a, b types.String) bool {
 	return errA == nil && errB == nil && ta.Equal(tb)
 }
 
-func (r *storageScrubbingScheduleResource) read(ctx context.Context) (scrubbing, error) {
+func (r *storageScrubbingScheduleResource) read(ctx context.Context) (scrubbingReading, error) {
 	c := r.data.Client
 
 	schedule, err := dsmstorage.GetScrubbing(ctx, c)
 	if err != nil {
-		return scrubbing{}, err
+		return scrubbingReading{}, err
 	}
 
 	spaces, err := dsmstorage.ScrubbingSpaces(ctx, c)
 	if err != nil {
-		return scrubbing{}, err
+		return scrubbingReading{}, err
 	}
 
-	return scrubbing{schedule: schedule, spaces: spaces}, nil
+	return scrubbingReading{schedule: schedule, spaces: spaces}, nil
 }
 
 // epochValue is an epoch time as RFC 3339; prior is kept when it names the
@@ -284,7 +285,7 @@ func epochValue(epoch int64, prior types.String) types.String {
 		return types.StringNull()
 	}
 
-	if !prior.IsNull() && !prior.IsUnknown() {
+	if kit.Known(prior) {
 		if t, err := time.Parse(time.RFC3339, prior.ValueString()); err == nil && t.Unix() == epoch {
 			return prior
 		}
@@ -295,17 +296,17 @@ func epochValue(epoch int64, prior types.String) types.String {
 
 // toModel turns what DSM has into state; prior gives the time strings to
 // keep.
-func (s scrubbing) toModel(prior scrubbingModel, diags *diag.Diagnostics) scrubbingModel {
-	window, ds := weekValue(s.schedule.Plan)
+func (s scrubbingReading) toModel(ctx context.Context, prior storageScrubbingScheduleResourceModel, diags *diag.Diagnostics) storageScrubbingScheduleResourceModel {
+	window, ds := weekValue(s.schedule.Hours)
 	diags.Append(ds...)
 
-	spaces, ds := types.ListValueFrom(context.Background(), types.StringType, s.schedule.Order)
+	spaces, ds := types.ListValueFrom(ctx, types.StringType, s.schedule.Order)
 	diags.Append(ds...)
 
 	available := make([]attr.Value, 0, len(s.spaces))
 
 	for _, sp := range s.spaces {
-		vols, ds := types.ListValueFrom(context.Background(), types.StringType, sp.Volumes)
+		vols, ds := types.ListValueFrom(ctx, types.StringType, sp.Volumes)
 		diags.Append(ds...)
 
 		obj, ds := types.ObjectValue(spaceType.AttrTypes, map[string]attr.Value{"space_path": types.StringValue(sp.Path), "volumes": vols})
@@ -322,7 +323,7 @@ func (s scrubbing) toModel(prior scrubbingModel, diags *diag.Diagnostics) scrubb
 		interval = types.Int64Value(months)
 	}
 
-	return scrubbingModel{
+	return storageScrubbingScheduleResourceModel{
 		ID:              types.StringValue(scrubbingGroup),
 		Enabled:         types.BoolValue(s.schedule.Enabled),
 		IntervalMonths:  interval,
@@ -335,27 +336,47 @@ func (s scrubbing) toModel(prior scrubbingModel, diags *diag.Diagnostics) scrubb
 	}
 }
 
-// wanted is the configuration resolved against what DSM has: every setting
-// the configuration leaves unset keeps DSM's value.
-type wanted struct {
+// scrubbingChange is the configuration resolved against what DSM has: every
+// setting the configuration leaves unset keeps DSM's value.
+type scrubbingChange struct {
 	plan   dsmstorage.ScrubbingPlan
 	spaces []string
-	// spacesConfigured reports spaces the configuration sets; unset, DSM's
-	// order is kept as it is, spaces it can no longer schedule included.
-	spacesConfigured bool
-	// heavy reports a change that restarts the schedule; light one that
-	// keeps it.
-	heavy, light, spacesChange bool
-	// offProblem says why a schedule that ends up off cannot take the
-	// configuration: DSM keeps no interval, start time, run-time limit or
-	// new hours while it is off.
-	offProblem string
+	// spacesChange reports a configured order other than DSM's. An unset one
+	// is DSM's as it is, spaces DSM can no longer schedule included.
+	spacesChange bool
+	// restartsSchedule reports a change that restarts the schedule,
+	// windowOnly one that keeps the planned run.
+	restartsSchedule, windowOnly bool
+	// discardedWhileOff is a configured setting DSM would discard, because
+	// the schedule ends up off; empty for none.
+	discardedWhileOff string
 }
 
-func resolve(ctx context.Context, config scrubbingModel, current scrubbing, diags *diag.Diagnostics) wanted {
-	s := current.schedule
-	w := wanted{
-		plan:   dsmstorage.ScrubbingPlan{StartTime: s.StartTime, Plan: s.Plan, Interval: s.Interval, Enabled: s.Enabled, RunTimeOption: s.RunTimeOption},
+// discardedWhileOff returns the first setting of config that DSM keeps only
+// while the schedule is on, whatever DSM has, or "".
+func discardedWhileOff(config storageScrubbingScheduleResourceModel) string {
+	switch {
+	case kit.Known(config.IntervalMonths):
+		return "interval_months"
+	case kit.Known(config.StartTime):
+		return "start_time"
+	case config.LimitRunTime.ValueBool():
+		return "limit_run_time"
+	}
+
+	return ""
+}
+
+// discardedProblem explains a setting discardedWhileOff found.
+func discardedProblem(name string) error {
+	return kit.Problemf("DSM keeps %s only while scheduled scrubbing is on: set enabled = true, or leave %s unset", name, name)
+}
+
+func resolveScrubbing(ctx context.Context, config storageScrubbingScheduleResourceModel, s dsmstorage.Scrubbing, diags *diag.Diagnostics) scrubbingChange {
+	w := scrubbingChange{
+		plan: dsmstorage.ScrubbingPlan{
+			StartTime: s.StartTime, Hours: s.Hours, Interval: s.Interval, Enabled: s.Enabled, RunTimeOption: s.RunTimeOption,
+		},
 		spaces: s.Order,
 	}
 
@@ -381,113 +402,119 @@ func resolve(ctx context.Context, config scrubbingModel, current scrubbing, diag
 	}
 
 	if !config.RunWindow.IsNull() {
-		week, ds := weekFrom(ctx, config.RunWindow)
+		hours, ds := weekFrom(ctx, config.RunWindow)
 		diags.Append(ds...)
-		w.plan.Plan = week
+		w.plan.Hours = hours
 	}
 
 	if !config.Spaces.IsNull() {
-		w.spaces, w.spacesConfigured = []string{}, true
+		w.spaces = []string{}
 		diags.Append(config.Spaces.ElementsAs(ctx, &w.spaces, false)...)
 	}
 
 	if !w.plan.Enabled {
-		switch {
-		case !config.IntervalMonths.IsNull():
-			w.offProblem = "interval_months"
-		case !config.StartTime.IsNull():
-			w.offProblem = "start_time"
-		case !config.LimitRunTime.IsNull() && config.LimitRunTime.ValueBool():
-			w.offProblem = "limit_run_time"
-		case w.plan.Plan != s.Plan:
-			w.offProblem = "run_window"
+		w.discardedWhileOff = discardedWhileOff(config)
+		if w.discardedWhileOff == "" && w.plan.Hours != s.Hours {
+			w.discardedWhileOff = "run_window"
 		}
 
 		// What DSM keeps while off: the hours it has, and nothing else.
-		w.plan.Plan, w.plan.RunTimeOption = s.Plan, dsmstorage.RunAllTime
+		w.plan.Hours, w.plan.RunTimeOption = s.Hours, dsmstorage.RunAllTime
 	}
 
 	w.spacesChange = !slices.Equal(w.spaces, s.Order)
-	w.heavy = w.spacesChange || w.plan.Enabled != s.Enabled || w.plan.Interval != s.Interval || w.plan.StartTime != s.StartTime
-	w.light = w.plan.Plan != s.Plan || w.plan.RunTimeOption != s.RunTimeOption
-	// Storage Manager restarts the schedule only when it stays on.
-	w.plan.NewSchedule = w.heavy && w.plan.Enabled
+	w.restartsSchedule = w.spacesChange || w.plan.Enabled != s.Enabled || w.plan.Interval != s.Interval || w.plan.StartTime != s.StartTime
+	w.windowOnly = !w.restartsSchedule && (w.plan.Hours != s.Hours || w.plan.RunTimeOption != s.RunTimeOption)
+	w.plan.NewSchedule = w.restartsSchedule
 
 	return w
 }
 
-// problem returns why DSM cannot take w, or nil. Spaces are checked only
-// when the configuration sets them: DSM's own order may name a space it can
-// no longer schedule, which Storage Manager leaves out of its form, and which
-// must not block a change to the rest.
-func (w wanted) problem(current scrubbing) error {
-	for _, p := range w.spaces {
-		if w.spacesConfigured && !slices.ContainsFunc(current.spaces, func(s dsmstorage.Space) bool { return s.Path == p }) {
-			return kit.Problemf("DSM cannot scrub space %q on a schedule; available_spaces lists the ones it can", p)
+// problem returns why DSM cannot take w, or nil; available are the spaces DSM
+// can scrub on the schedule. They are checked only when a new order would be
+// sent: DSM's own may name a space it can no longer schedule, which must not
+// block a change to the rest.
+func (w scrubbingChange) problem(available []dsmstorage.Space) error {
+	if w.spacesChange {
+		for _, p := range w.spaces {
+			if !slices.ContainsFunc(available, func(s dsmstorage.Space) bool { return s.Path == p }) {
+				return kit.Problemf("DSM cannot scrub space %q on a schedule; available_spaces lists the ones it can", p)
+			}
 		}
 	}
 
 	switch {
-	case w.offProblem != "":
-		return kit.Problemf("DSM keeps %s only while scheduled scrubbing is on: set enabled = true, or leave %s unset", w.offProblem, w.offProblem)
+	case w.discardedWhileOff != "":
+		return discardedProblem(w.discardedWhileOff)
+	// DSM stores a schedule that is on with interval 0 or start time 0. Neither
+	// was configured, though, and a schedule that counts from 1970 may start a
+	// run at once.
 	case w.plan.Enabled && w.plan.Interval == 0:
 		return kit.Problemf("DSM has no interval for the scrubbing schedule yet: set interval_months to turn it on")
 	case w.plan.Enabled && w.plan.StartTime == 0:
 		return kit.Problemf("DSM has no start time for the scrubbing schedule yet: set start_time to turn it on")
-	case w.plan.RunTimeOption == dsmstorage.RunSettingTime && w.plan.Plan.Empty():
-		return kit.Problemf("with limit_run_time = true, scrubbing would never run: give run_window at least one hour")
 	}
 
 	return nil
 }
 
-func (r *storageScrubbingScheduleResource) apply(ctx context.Context, config scrubbingModel, prior scrubbingModel, state *tfsdk.State,
+// shownBy reports whether DSM's schedule s shows w.
+func (w scrubbingChange) shownBy(s dsmstorage.Scrubbing) bool {
+	if s.Enabled != w.plan.Enabled || !slices.Equal(s.Order, w.spaces) {
+		return false
+	}
+
+	// Off, DSM clears the interval, start time and run-time option.
+	return !w.plan.Enabled || (s.Interval == w.plan.Interval && s.StartTime == w.plan.StartTime && s.Hours == w.plan.Hours &&
+		s.RunTimeOption == w.plan.RunTimeOption)
+}
+
+func (r *storageScrubbingScheduleResource) apply(ctx context.Context, config, prior storageScrubbingScheduleResourceModel, state *tfsdk.State,
 	identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics,
 ) {
 	c := r.data.Client
 
 	var (
-		want    wanted
-		refused bool
+		want   scrubbingChange
+		before *scrubbingReading
 	)
 
-	got, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[scrubbing]{
+	got, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[scrubbingReading]{
 		Kind:   "data scrubbing schedule",
 		Budget: r.data.Budget(readBackBudget),
 		Lock:   func() func() { return dsm.Serialize(c, dsmstorage.Lock) },
-		Read:   r.read,
-		Write: func(ctx context.Context, current scrubbing) (bool, error) {
-			want = resolve(ctx, config, current, diags)
+		Read: func(ctx context.Context) (scrubbingReading, error) {
+			// load_info can take minutes, and a write does not change the
+			// spaces DSM can scrub: the read-back reads the schedule only.
+			if before != nil {
+				schedule, err := dsmstorage.GetScrubbing(ctx, c)
+				return scrubbingReading{schedule: schedule, spaces: before.spaces}, err
+			}
+
+			first, err := r.read(ctx)
+			if err == nil {
+				before = &first
+			}
+
+			return first, err
+		},
+		Check: func(ctx context.Context, current scrubbingReading, diags *diag.Diagnostics) {
+			want = resolveScrubbing(ctx, config, current.schedule, diags)
 			if diags.HasError() {
-				return false, nil
+				return
 			}
 
-			if err := want.problem(current); err != nil {
+			if err := want.problem(current.spaces); err != nil {
 				kit.AddError(diags, "Writing DSM data scrubbing schedule", err)
-				refused = true
-
-				return false, nil
+				return
 			}
 
-			// Configured spaces are authoritative: an order changed in DSM
-			// after the plan would be overwritten unseen.
-			if want.spacesConfigured && !prior.Spaces.IsNull() && !prior.Spaces.IsUnknown() {
-				var before []string
-
-				diags.Append(prior.Spaces.ElementsAs(ctx, &before, false)...)
-
-				if !diags.HasError() && !slices.Equal(before, current.schedule.Order) {
-					diags.AddError("Scrubbing spaces changed after the plan",
-						"The spaces DSM scrubs on its schedule differ from the ones the plan was made against, so the apply stops instead of "+
-							"overwriting changes nobody reviewed. Run terraform plan again.")
-
-					refused = true
-
-					return false, nil
-				}
+			if want.spacesChange {
+				spacesChangedAfterPlan(ctx, prior.Spaces, current.schedule.Order, diags)
 			}
-
-			if !want.heavy && !want.light {
+		},
+		Write: func(ctx context.Context, current scrubbingReading) (bool, error) {
+			if !want.restartsSchedule && !want.windowOnly {
 				return false, nil
 			}
 
@@ -500,47 +527,56 @@ func (r *storageScrubbingScheduleResource) apply(ctx context.Context, config scr
 
 			return true, dsmstorage.SetScrubbingPlan(ctx, c, want.plan)
 		},
-		Shows: func(s scrubbing) bool {
-			got := s.schedule
-			p := want.plan
-
-			// Off, DSM clears the interval, start time and run-time option.
-			if !p.Enabled {
-				return !got.Enabled && slices.Equal(got.Order, want.spaces)
-			}
-
-			return got.Enabled == p.Enabled && got.Interval == p.Interval && got.StartTime == p.StartTime && got.Plan == p.Plan &&
-				got.RunTimeOption == p.RunTimeOption && slices.Equal(got.Order, want.spaces)
-		},
+		Shows: func(s scrubbingReading) bool { return want.shownBy(s.schedule) },
 	})
-	// After an error, state stays as it was (nothing, on create): DSM's read
-	// would contradict the plan, and Terraform would bury the error under
-	// inconsistent-result reports. The next refresh shows what DSM has.
-	if !ok || refused || diags.HasError() {
+	// After an error, state stays as it was (nothing, on create). The next
+	// refresh shows what DSM has.
+	if !ok || diags.HasError() {
 		return
 	}
 
-	if prior.StartTime.IsNull() || prior.StartTime.IsUnknown() {
+	if !kit.Known(prior.StartTime) {
 		prior.StartTime = config.StartTime
 	}
 
-	diags.Append(state.Set(ctx, got.toModel(prior, diags))...)
+	diags.Append(state.Set(ctx, got.toModel(ctx, prior, diags))...)
 	kit.SetSettingsIdentity(ctx, identity, scrubbingGroup, diags)
 }
 
+// spacesChangedAfterPlan reports, with an error, that DSM's order is no longer
+// the one in planned, the state the plan was made against. Configured spaces
+// are authoritative: writing them would overwrite that change unseen. planned
+// is null on create.
+func spacesChangedAfterPlan(ctx context.Context, planned types.List, order []string, diags *diag.Diagnostics) {
+	if !kit.Known(planned) {
+		return
+	}
+
+	var before []string
+
+	diags.Append(planned.ElementsAs(ctx, &before, false)...)
+	if diags.HasError() || slices.Equal(before, order) {
+		return
+	}
+
+	diags.AddError("Scrubbing spaces changed after the plan",
+		"The spaces DSM scrubs on its schedule differ from the ones the plan was made against, so the apply stops instead of "+
+			"overwriting changes nobody reviewed. Run terraform plan again.")
+}
+
 func (r *storageScrubbingScheduleResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var config scrubbingModel
+	var config storageScrubbingScheduleResourceModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	r.apply(ctx, config, scrubbingModel{StartTime: config.StartTime}, &resp.State, resp.Identity, &resp.Diagnostics)
+	r.apply(ctx, config, storageScrubbingScheduleResourceModel{StartTime: config.StartTime}, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
 func (r *storageScrubbingScheduleResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var prior scrubbingModel
+	var prior storageScrubbingScheduleResourceModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
 	if resp.Diagnostics.HasError() {
@@ -553,12 +589,12 @@ func (r *storageScrubbingScheduleResource) Read(ctx context.Context, req resourc
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, got.toModel(prior, &resp.Diagnostics))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, got.toModel(ctx, prior, &resp.Diagnostics))...)
 	kit.SetSettingsIdentity(ctx, resp.Identity, scrubbingGroup, &resp.Diagnostics)
 }
 
 func (r *storageScrubbingScheduleResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var config, prior, plan scrubbingModel
+	var config, prior, plan storageScrubbingScheduleResourceModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
@@ -569,7 +605,7 @@ func (r *storageScrubbingScheduleResource) Update(ctx context.Context, req resou
 	}
 
 	// The planned text of the start time is kept while DSM shows its instant.
-	if !plan.StartTime.IsNull() && !plan.StartTime.IsUnknown() {
+	if kit.Known(plan.StartTime) {
 		prior.StartTime = plan.StartTime
 	}
 

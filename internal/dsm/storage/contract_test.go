@@ -2,8 +2,8 @@ package storage_test
 
 import (
 	"context"
-	"errors"
 	"testing"
+	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest"
@@ -14,7 +14,8 @@ import (
 
 // contract is how the storage APIs answer the calls the provider makes. The
 // volume, pool and disk lists and the schedules are read; with writes, each
-// schedule is written back as DSM has it, which changes nothing.
+// schedule is written back as DSM has it, which changes nothing, and then
+// changed, which the caller restores.
 func contract(t *testing.T, c *client.Client, volume string, writes bool) {
 	t.Helper()
 
@@ -74,7 +75,7 @@ func contract(t *testing.T, c *client.Client, volume string, writes bool) {
 	}
 
 	err = storage.SetScrubbingPlan(ctx, c, storage.ScrubbingPlan{
-		StartTime: scrubbing.StartTime, Plan: scrubbing.Plan, Interval: scrubbing.Interval, Enabled: scrubbing.Enabled,
+		StartTime: scrubbing.StartTime, Hours: scrubbing.Hours, Interval: scrubbing.Interval, Enabled: scrubbing.Enabled,
 		RunTimeOption: scrubbing.RunTimeOption,
 	})
 	if err != nil {
@@ -97,13 +98,132 @@ func contract(t *testing.T, c *client.Client, volume string, writes bool) {
 		t.Errorf("space reclamation schedule after writing it back = %+v, %v; was %+v", after, err, reclaim)
 	}
 
-	if after, err := storage.GetScrubbing(ctx, c); err != nil || after.Plan != scrubbing.Plan || after.Interval != scrubbing.Interval ||
+	if after, err := storage.GetScrubbing(ctx, c); err != nil || after.Hours != scrubbing.Hours || after.Interval != scrubbing.Interval ||
 		after.StartTime != scrubbing.StartTime || after.Enabled != scrubbing.Enabled || after.RunTimeOption != scrubbing.RunTimeOption {
 		t.Errorf("scrubbing schedule after writing it back = %+v, %v; was %+v", after, err, scrubbing)
 	}
 
 	if after, err := storage.GetDedupe(ctx, c); err != nil || after != dedupe {
 		t.Errorf("dedupe plan after writing it back differs: %v", err)
+	}
+
+	scrubbingContract(t, c, scrubbing.Hours)
+	oddScrubbingContract(t, c, spaces, scrubbing.Order)
+
+	// A reclamation window without an hour is kept as sent.
+	never := storage.Reclaim{RunTimeOption: storage.RunSettingTime}
+	if err := storage.SetReclaim(ctx, c, never); err != nil {
+		t.Errorf("write an empty space reclamation window: %v", err)
+	}
+
+	if after, err := storage.GetReclaim(ctx, c); err != nil || after != never {
+		t.Errorf("space reclamation schedule after an empty window = %+v, %v; want %+v", after, err, never)
+	}
+}
+
+// scrubbingContract is what DSM keeps of a scrubbing plan while the schedule
+// is off and on; hours are the ones it has. No write plans a run: none asks
+// for a new schedule, and the start time is a year ahead.
+func scrubbingContract(t *testing.T, c *client.Client, hours storage.Week) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	var night storage.Week
+	night[6][23] = true
+
+	plan := storage.ScrubbingPlan{
+		StartTime: time.Now().AddDate(1, 0, 0).Unix(), Hours: night, Interval: 2, RunTimeOption: storage.RunSettingTime,
+	}
+
+	write := func(enabled bool) storage.Scrubbing {
+		t.Helper()
+
+		plan.Enabled = enabled
+		if err := storage.SetScrubbingPlan(ctx, c, plan); err != nil {
+			t.Fatalf("write a scrubbing plan, enabled %t: %v", enabled, err)
+		}
+
+		got, err := storage.GetScrubbing(ctx, c)
+		if err != nil {
+			t.Fatalf("scrubbing schedule after a plan, enabled %t: %v", enabled, err)
+		}
+
+		return got
+	}
+
+	off := func(got storage.Scrubbing, hours storage.Week) bool {
+		return !got.Enabled && got.Interval == 0 && got.StartTime == 0 && got.NextStartTime == 0 && !got.Limited() && got.Hours == hours
+	}
+
+	if got := write(false); !off(got, hours) {
+		t.Errorf("a plan written off reads back as %+v; want it discarded and the hours %s kept", got, hours)
+	}
+
+	if got := write(true); !got.Enabled || got.Interval != plan.Interval || got.StartTime != plan.StartTime || !got.Limited() ||
+		got.Hours != night || got.NextStartTime != 0 {
+		t.Errorf("a plan written on, without a new schedule, reads back as %+v; want %+v and no next run", got, plan)
+	}
+
+	plan.Hours = hours
+
+	if got := write(false); !off(got, night) {
+		t.Errorf("turned off, the schedule = %+v; want only the hours %s kept", got, night)
+	}
+}
+
+// oddScrubbingContract is what DSM makes of schedules Storage Manager never
+// sends: it stores a plan without hours, an interval or a start time as sent,
+// answers 117 for a space it does not know, and applies an order without a
+// space, answering 117 while the plan has no interval. The next run is not
+// compared: DSM picks one itself, the first of the next month, once it has
+// taken a changed order. Turning the schedule off, as the tests' snapshot does
+// where it was off, clears it.
+func oddScrubbingContract(t *testing.T, c *client.Client, spaces []storage.Space, order []string) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	if err := storage.SetScrubbingSpaces(ctx, c, spaces, []string{"/dev/tfacc-none"}); client.ErrorCode(err) != 117 {
+		t.Errorf("scheduling a space DSM does not have: %v; want code 117", err)
+	}
+
+	var night storage.Week
+	night[6][23] = true
+
+	start := time.Now().AddDate(1, 0, 0).Unix()
+
+	for _, tc := range []struct {
+		what    string
+		plan    storage.ScrubbingPlan
+		noSpace int
+	}{
+		{"without hours", storage.ScrubbingPlan{StartTime: start, Interval: 2}, 0},
+		{"without a start", storage.ScrubbingPlan{Hours: night, Interval: 2}, 0},
+		{"without an interval", storage.ScrubbingPlan{StartTime: start, Hours: night}, 117},
+	} {
+		what, p := tc.what, tc.plan
+		p.Enabled, p.RunTimeOption = true, storage.RunSettingTime
+		if err := storage.SetScrubbingPlan(ctx, c, p); err != nil {
+			t.Errorf("a plan %s: %v", what, err)
+		}
+
+		if got, err := storage.GetScrubbing(ctx, c); err != nil || !got.Enabled || !got.Limited() || got.StartTime != p.StartTime ||
+			got.Interval != p.Interval || got.Hours != p.Hours {
+			t.Errorf("a plan %s reads back as %+v, %v; want %+v", what, got, err, p)
+		}
+
+		if err := storage.SetScrubbingSpaces(ctx, c, spaces, nil); client.ErrorCode(err) != tc.noSpace {
+			t.Errorf("scheduling no space with a plan %s: %v; want code %d", what, err, tc.noSpace)
+		}
+
+		if got, err := storage.GetScrubbing(ctx, c); err != nil || len(got.Order) != 0 {
+			t.Errorf("after scheduling no space, the order is %v, %v; want none", got.Order, err)
+		}
+	}
+
+	if err := storage.SetScrubbingSpaces(ctx, c, spaces, order); err != nil {
+		t.Errorf("scheduling the spaces again: %v", err)
 	}
 }
 
@@ -130,61 +250,21 @@ func TestAccStorageContract(t *testing.T) {
 	contract(t, c, acctest.ShareVolume(t, c), false)
 }
 
-// TestAccStorageScheduleContract writes each schedule back as DSM has it, so
-// it is a settings test.
+// TestAccStorageScheduleContract writes the schedules, so it is a settings
+// test.
 func TestAccStorageScheduleContract(t *testing.T) {
 	acctest.PreCheckSettings(t)
 
 	c := acctest.Client(t)
-	acctest.SettingsSnapshot(t, readSchedules(c), restoreSchedules(c))
+	acctest.ScrubbingSnapshot(t, c)
+	acctest.SettingsSnapshot(t,
+		func(ctx context.Context) (storage.Week, error) { return storage.GetDedupe(ctx, c) },
+		func(ctx context.Context, w storage.Week) error { return storage.SetDedupe(ctx, c, w) })
+	acctest.SettingsSnapshot(t,
+		func(ctx context.Context) (storage.Reclaim, error) { return storage.GetReclaim(ctx, c) },
+		func(ctx context.Context, r storage.Reclaim) error { return storage.SetReclaim(ctx, c, r) })
+
 	contract(t, c, acctest.ShareVolume(t, c), true)
-}
-
-// schedules are the writable parts of both schedules.
-type schedules struct {
-	Scrubbing storage.ScrubbingPlan
-	Order     []string
-	Dedupe    storage.Week
-	Reclaim   storage.Reclaim
-}
-
-func readSchedules(c *client.Client) func(context.Context) (schedules, error) {
-	return func(ctx context.Context) (schedules, error) {
-		s, err := storage.GetScrubbing(ctx, c)
-		if err != nil {
-			return schedules{}, err
-		}
-
-		d, err := storage.GetDedupe(ctx, c)
-		if err != nil {
-			return schedules{}, err
-		}
-
-		r, err := storage.GetReclaim(ctx, c)
-
-		return schedules{
-			Reclaim:   r,
-			Scrubbing: storage.ScrubbingPlan{StartTime: s.StartTime, Plan: s.Plan, Interval: s.Interval, Enabled: s.Enabled, RunTimeOption: s.RunTimeOption},
-			Order:     s.Order,
-			Dedupe:    d,
-		}, err
-	}
-}
-
-func restoreSchedules(c *client.Client) func(context.Context, schedules) error {
-	return func(ctx context.Context, s schedules) error {
-		spaces, err := storage.ScrubbingSpaces(ctx, c)
-		if err != nil {
-			return err
-		}
-
-		return errors.Join(
-			storage.SetScrubbingSpaces(ctx, c, spaces, s.Order),
-			storage.RestoreScrubbing(ctx, c, s.Scrubbing),
-			storage.SetDedupe(ctx, c, s.Dedupe),
-			storage.SetReclaim(ctx, c, s.Reclaim),
-		)
-	}
 }
 
 func TestWeek(t *testing.T) {
@@ -217,66 +297,11 @@ func TestWeek(t *testing.T) {
 		}
 	}
 
-	if !(storage.Week{}).Empty() || storage.Full().Empty() {
-		t.Error("Empty is wrong")
-	}
-
 	if v, ok := storage.IntervalFor(3); !ok || v != 2 || storage.Intervals[4] != 12 {
 		t.Error("intervals are wrong")
 	}
 
 	if _, ok := storage.IntervalFor(2); ok {
 		t.Error("IntervalFor(2) accepted a period DSM does not offer")
-	}
-}
-
-// RestoreScrubbing puts back a plan whose schedule was off, hours included,
-// although DSM ignores the hours it is sent while the schedule is off.
-func TestRestoreScrubbing(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	c, _ := dsmtest.FakeClient(t, f)
-	ctx := context.Background()
-
-	before, err := storage.GetScrubbing(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var night storage.Week
-	night[6][23] = true
-
-	// The schedule on with other hours, then off: DSM keeps those hours.
-	if err := storage.SetScrubbingPlan(ctx, c, storage.ScrubbingPlan{StartTime: 1, Plan: night, Interval: 2, Enabled: true, RunTimeOption: storage.RunSettingTime}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := storage.SetScrubbingPlan(ctx, c, storage.ScrubbingPlan{Plan: before.Plan, RunTimeOption: storage.RunAllTime}); err != nil {
-		t.Fatal(err)
-	}
-
-	if got, _ := storage.GetScrubbing(ctx, c); got.Plan != night || got.Enabled {
-		t.Fatalf("off, the schedule = %+v; want the night hours kept", got)
-	}
-
-	p := storage.ScrubbingPlan{StartTime: before.StartTime, Plan: before.Plan, Interval: before.Interval, Enabled: before.Enabled, RunTimeOption: before.RunTimeOption}
-	if err := storage.RestoreScrubbing(ctx, c, p); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := storage.GetScrubbing(ctx, c)
-	if err != nil || got.Plan != before.Plan || got.Enabled || got.Interval != 0 || got.StartTime != 0 || got.RunTimeOption != storage.RunAllTime || got.NextStartTime != 0 {
-		t.Fatalf("after the restore = %+v, %v; want %+v", got, err, before)
-	}
-
-	// An enabled plan is written as it is, without planning a run.
-	p = storage.ScrubbingPlan{StartTime: 99, Plan: night, Interval: 4, Enabled: true, RunTimeOption: storage.RunSettingTime}
-	if err := storage.RestoreScrubbing(ctx, c, p); err != nil {
-		t.Fatal(err)
-	}
-
-	if got, _ := storage.GetScrubbing(ctx, c); !got.Enabled || got.Plan != night || got.Interval != 4 || got.StartTime != 99 || got.NextStartTime != 0 {
-		t.Fatalf("after restoring an enabled plan = %+v", got)
 	}
 }

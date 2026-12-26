@@ -3,12 +3,12 @@
 page_title: "synology_share_recycle_bin_empty Action - Synology DSM"
 subcategory: ""
 description: |-
-  Empties one shared folder's recycle bin (Control Panel > Shared Folder > Action > Empty recycle bin), deleting everything in its #recycle folder for good, and waits up to 10 minutes for DSM to finish. It never empties every shared folder's recycle bin. The homes shared folder is refused: DSM empties home folders' recycle bins with its own dialog. Needs Terraform 1.14 or later.
+  Empties one shared folder's recycle bin (Control Panel > Shared Folder > Action > Empty recycle bin), deleting everything in its #recycle folder for good, and waits up to 10 minutes for DSM to finish. It never empties every shared folder's recycle bin. Emptying the recycle bin of the built-in homes shared folder has not been verified on a DSM. Needs Terraform 1.14 or later.
 ---
 
 # synology_share_recycle_bin_empty (Action)
 
-Empties one shared folder's recycle bin (Control Panel > Shared Folder > Action > Empty recycle bin), deleting everything in its `#recycle` folder for good, and waits up to 10 minutes for DSM to finish. It never empties every shared folder's recycle bin. The `homes` shared folder is refused: DSM empties home folders' recycle bins with its own dialog. Needs Terraform 1.14 or later.
+Empties one shared folder's recycle bin (Control Panel > Shared Folder > Action > Empty recycle bin), deleting everything in its `#recycle` folder for good, and waits up to 10 minutes for DSM to finish. It never empties every shared folder's recycle bin. Emptying the recycle bin of the built-in `homes` shared folder has not been verified on a DSM. Needs Terraform 1.14 or later.
 
 ## Example Usage
 

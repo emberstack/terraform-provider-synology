@@ -27,8 +27,6 @@ type Entry struct {
 	Posix *int64
 	// ACLMode reports whether the path uses Windows ACLs.
 	ACLMode *bool
-	// Writable is whether the signed-in account may write to the path.
-	Writable *bool
 	// Unix seconds: last access, last modification, last change of
 	// metadata, and creation.
 	ATime, MTime, CTime, CrTime *int64
@@ -93,9 +91,6 @@ type getinfoFile struct {
 		Perm struct {
 			Posix   *int64 `json:"posix"`
 			ACLMode *bool  `json:"is_acl_mode"`
-			ACL     struct {
-				Write *bool `json:"write"`
-			} `json:"acl"`
 		} `json:"perm"`
 		MountPointType *string `json:"mount_point_type"`
 	} `json:"additional"`
@@ -138,7 +133,7 @@ func getinfo(ctx context.Context, c *client.Client, paths []string) ([]Entry, []
 		entries[i], found[i] = Entry{
 			Path: *f.Path, IsDir: *f.IsDir, RealPath: a.RealPath, Size: a.Size,
 			Owner: a.Owner.User, Group: a.Owner.Group, UID: a.Owner.UID, GID: a.Owner.GID,
-			Posix: a.Perm.Posix, ACLMode: a.Perm.ACLMode, Writable: a.Perm.ACL.Write,
+			Posix: a.Perm.Posix, ACLMode: a.Perm.ACLMode,
 			ATime: a.Time.ATime, MTime: a.Time.MTime, CTime: a.Time.CTime, CrTime: a.Time.CrTime,
 			MountPointType: a.MountPointType,
 		}, true
@@ -249,37 +244,17 @@ func Download(ctx context.Context, c *client.Client, p string) ([]byte, error) {
 // waiting up to budget. A task DSM drops before reporting it (its status
 // reply lost) is started once more within the budget.
 func MD5(ctx context.Context, c *client.Client, p string, budget time.Duration) (string, error) {
-	deadline := time.Now().Add(budget)
-
-	for attempt := 0; ; attempt++ {
-		var started struct {
-			TaskID *string `json:"taskid"`
-		}
-
-		if err := c.Call(ctx, MethodMD5Start, client.Params{"file_path": p}, &started); err != nil {
-			return "", err
-		}
-
-		if started.TaskID == nil {
-			return "", &client.UnexpectedReplyError{API: MethodMD5Start.API, Method: MethodMD5Start.Name, What: "the reply has no taskid"}
-		}
-
-		status, err := WaitTask(ctx, c, MethodMD5Status, *started.TaskID, time.Until(deadline))
-		if IsTaskGone(err) && attempt == 0 && time.Now().Before(deadline) {
-			continue
-		}
-
-		if err != nil {
-			return "", err
-		}
-
-		sum := status.String("md5")
-		if sum == nil || !isHexMD5(*sum) {
-			return "", &client.UnexpectedReplyError{API: MethodMD5Status.API, Method: MethodMD5Status.Name, What: "a finished task has no MD5 digest"}
-		}
-
-		return strings.ToLower(*sum), nil
+	status, err := runReadTask(ctx, c, MethodMD5Start, MethodMD5Status, client.Params{"file_path": p}, budget)
+	if err != nil {
+		return "", err
 	}
+
+	sum := status.String("md5")
+	if sum == nil || !isHexMD5(*sum) {
+		return "", &client.UnexpectedReplyError{API: MethodMD5Status.API, Method: MethodMD5Status.Name, What: "a finished task has no MD5 digest"}
+	}
+
+	return strings.ToLower(*sum), nil
 }
 
 func isHexMD5(s string) bool {
@@ -296,45 +271,28 @@ func isHexMD5(s string) bool {
 	return true
 }
 
-// DirSize is what DSM counts below a folder: the bytes of every file, and
-// how many files and folders there are (the folder itself not included).
-type DirSize struct {
+// FolderTotals is what DSM counts below a folder: the bytes of every file, and
+// how many files and folders there are (the folder itself not included). A
+// file counts as itself: its size and one file.
+type FolderTotals struct {
 	Bytes, Files, Folders int64
 }
 
-// FolderSize counts what lies below the folder p, waiting up to budget.
-func FolderSize(ctx context.Context, c *client.Client, p string, budget time.Duration) (DirSize, error) {
-	deadline := time.Now().Add(budget)
-
-	for attempt := 0; ; attempt++ {
-		var started struct {
-			TaskID *string `json:"taskid"`
-		}
-
-		if err := c.Call(ctx, MethodDirSizeStart, client.Params{"path": p}, &started); err != nil {
-			return DirSize{}, err
-		}
-
-		if started.TaskID == nil {
-			return DirSize{}, &client.UnexpectedReplyError{API: MethodDirSizeStart.API, Method: MethodDirSizeStart.Name, What: "the reply has no taskid"}
-		}
-
-		status, err := WaitTask(ctx, c, MethodDirSizeStatus, *started.TaskID, time.Until(deadline))
-		if IsTaskGone(err) && attempt == 0 && time.Now().Before(deadline) {
-			continue
-		}
-
-		if err != nil {
-			return DirSize{}, err
-		}
-
-		size, files, dirs := status.Int("total_size"), status.Int("num_file"), status.Int("num_dir")
-		if size == nil || files == nil || dirs == nil {
-			return DirSize{}, &client.UnexpectedReplyError{API: MethodDirSizeStatus.API, Method: MethodDirSizeStatus.Name, What: "a finished task lacks its counts"}
-		}
-
-		return DirSize{Bytes: *size, Files: *files, Folders: *dirs}, nil
+// FolderSize counts what lies below the folder p, or the file p, waiting up to
+// budget. DSM counts a missing path as nothing, so callers check it exists
+// first. Like MD5, it starts a dropped task once more.
+func FolderSize(ctx context.Context, c *client.Client, p string, budget time.Duration) (FolderTotals, error) {
+	status, err := runReadTask(ctx, c, MethodDirSizeStart, MethodDirSizeStatus, client.Params{"path": p}, budget)
+	if err != nil {
+		return FolderTotals{}, err
 	}
+
+	size, files, dirs := status.Int("total_size"), status.Int("num_file"), status.Int("num_dir")
+	if size == nil || files == nil || dirs == nil {
+		return FolderTotals{}, &client.UnexpectedReplyError{API: MethodDirSizeStatus.API, Method: MethodDirSizeStatus.Name, What: "a finished task lacks its counts"}
+	}
+
+	return FolderTotals{Bytes: *size, Files: *files, Folders: *dirs}, nil
 }
 
 // CanWrite reports whether the signed-in account could write a file named
@@ -347,7 +305,7 @@ func CanWrite(ctx context.Context, c *client.Client, folder, name string, overwr
 	switch client.ErrorCode(err) {
 	case 0:
 		return err == nil, err
-	case 105, CodeNoPrivilege, CodeNoPrivilegeOther, CodeReadOnly:
+	case client.CodeNoPermission, CodeNoPrivilege, CodeNoPrivilegeOther, CodeReadOnly:
 		return false, nil
 	}
 

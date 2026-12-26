@@ -27,8 +27,8 @@ func (r Rule) entry(base map[string]any) map[string]any {
 	frontend["https"] = https
 	frontend["protocol"] = r.Source.Protocol
 	frontend["port"] = r.Source.Port
-	frontend["fqdn"] = hostValue(r.Source.Host)
-	frontend["acl"] = hostValue(r.Profile)
+	frontend["fqdn"] = nullable(r.Source.Host)
+	frontend["acl"] = nullable(r.ProfileID)
 
 	backend := object(e["backend"])
 	if backend == nil {
@@ -37,7 +37,7 @@ func (r Rule) entry(base map[string]any) map[string]any {
 
 	backend["protocol"] = r.Destination.Protocol
 	backend["port"] = r.Destination.Port
-	backend["fqdn"] = hostValue(r.Destination.Host)
+	backend["fqdn"] = nullable(r.Destination.Host)
 
 	headers := make([]map[string]any, 0, len(r.Headers))
 	for _, h := range r.Headers {
@@ -63,22 +63,13 @@ func (r Rule) entry(base map[string]any) map[string]any {
 	return e
 }
 
-func hostValue(p *string) any {
+// nullable is what p points at, or JSON null.
+func nullable(p *string) any {
 	if p == nil {
 		return nil
 	}
 
 	return *p
-}
-
-// LockRuleSet holds, until the returned function is called, the in-process
-// lock that keeps reverse proxy rules' descriptions unique, which DSM does
-// not: a caller holds it from its check for another rule with the same
-// description or source until it has read its own create or update back.
-// The writes take their own, inner lock, so they may be called while it is
-// held.
-func LockRuleSet(c *client.Client) func() {
-	return dsm.Serialize(c, rpAPI+"/descriptions")
 }
 
 // CreateRule creates r; DSM answers no data. Find the rule by its source,
@@ -155,7 +146,7 @@ func SetAlias(ctx context.Context, c *client.Client, app Application, alias *str
 
 	p := client.Params{"acl": nil, "fqdn": nil}
 	maps.Copy(p, client.Params(app.raw))
-	p["alias"] = hostValue(alias)
+	p["alias"] = nullable(alias)
 
 	return c.Call(ctx, MethodPortalSet, p, nil)
 }

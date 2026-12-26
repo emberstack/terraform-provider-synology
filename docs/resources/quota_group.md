@@ -3,12 +3,12 @@
 page_title: "synology_quota_group Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The quota of one local group on one shared folder on a btrfs volume (Control Panel > Group > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). DSM applies a group's quota to each of its members, not to the group as a whole. The quota is refused for administrators, as DSM's dialog masks it. Quotas on whole ext4 volumes are not managed.
+  The quota of one local group on one shared folder on a btrfs volume (Control Panel > Group > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). DSM applies a group's quota to each of its members, not to the group as a whole. Quotas on whole ext4 volumes are not managed.
 ---
 
 # synology_quota_group (Resource)
 
-The quota of one local group on one shared folder on a btrfs volume (Control Panel > Group > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). DSM applies a group's quota to each of its members, not to the group as a whole. The quota is refused for `administrators`, as DSM's dialog masks it. Quotas on whole ext4 volumes are not managed.
+The quota of one local group on one shared folder on a btrfs volume (Control Panel > Group > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). DSM applies a group's quota to each of its members, not to the group as a whole. Quotas on whole ext4 volumes are not managed.
 
 ## Example Usage
 

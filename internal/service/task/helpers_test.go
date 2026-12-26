@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
-	"github.com/emberstack/terraform-provider-synology/internal/provider"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
@@ -27,23 +25,6 @@ func taskFake(t *testing.T) *dsmfake.Fake {
 	f.Users = append(f.Users, map[string]any{"name": f.Username, "uid": 1026, "description": "", "email": "", "expired": "normal"})
 
 	return f
-}
-
-// factories are provider factories for f with the given execution opt-ins:
-// "scripts", "root" or both.
-func factories(f *dsmfake.Fake, optIns ...string) map[string]func() (tfprotov6.ProviderServer, error) {
-	var extra []string
-
-	for _, o := range optIns {
-		switch o {
-		case "scripts":
-			extra = append(extra, provider.EnvAllowScriptTasks, "true")
-		case "root":
-			extra = append(extra, provider.EnvAllowRootTasks, "true")
-		}
-	}
-
-	return acctest.Factories(acctest.FakeEnv(f, extra...))
 }
 
 // scheduledConfig is a scheduled script task with the given body lines.

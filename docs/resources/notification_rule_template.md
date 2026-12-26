@@ -3,19 +3,19 @@
 page_title: "synology_notification_rule_template Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A notification rule template (Control Panel > Notification > Rules): the events a notification channel, such as a synology_notification_webhook, sends. Every event DSM knows and the configuration does not list is off. Creating a template whose name DSM already lists is refused: import it instead, by its id. The built-in templates All, Warning and Critical (ids 1-3) cannot be managed. Events a template holds that DSM does not list among its notification events, such as those of a package removed since, are not managed: they are neither shown nor changed. The template is bound to DSM's id and its name: a template under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id.
+  A notification rule template (Control Panel > Notification > Rules): the events a notification channel, such as a synology_notification_webhook, sends. Every event DSM knows and the configuration does not list is off. Creating a template whose name DSM already lists is refused: import it instead, by its id. DSM's built-in templates All, Warning and Critical (ids 1-3) import like any other. What DSM does when one is changed or deleted is untested, and destroying the resource asks DSM to delete the template. Events a template holds that DSM does not list among its notification events, such as those of a package removed since, are not managed: they are neither shown nor changed. The template is bound to DSM's id and its name: a template under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id.
 ---
 
 # synology_notification_rule_template (Resource)
 
-A notification rule template (Control Panel > Notification > Rules): the events a notification channel, such as a `synology_notification_webhook`, sends. Every event DSM knows and the configuration does not list is off. Creating a template whose name DSM already lists is refused: import it instead, by its id. The built-in templates All, Warning and Critical (ids 1-3) cannot be managed. Events a template holds that DSM does not list among its notification events, such as those of a package removed since, are not managed: they are neither shown nor changed. The template is bound to DSM's id and its name: a template under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id.
+A notification rule template (Control Panel > Notification > Rules): the events a notification channel, such as a `synology_notification_webhook`, sends. Every event DSM knows and the configuration does not list is off. Creating a template whose name DSM already lists is refused: import it instead, by its id. DSM's built-in templates All, Warning and Critical (ids 1-3) import like any other. What DSM does when one is changed or deleted is untested, and destroying the resource asks DSM to delete the template. Events a template holds that DSM does not list among its notification events, such as those of a package removed since, are not managed: they are neither shown nor changed. The template is bound to DSM's id and its name: a template under the id with another name, one renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id.
 
 ## Example Usage
 
 ```terraform
-resource "synology_notification_rule_template" "storage" {
-  name           = "Storage"
-  enabled_events = ["VolumeCrashed", "DiskFull"]
+resource "synology_notification_rule_template" "security" {
+  name           = "Security"
+  enabled_events = ["AutoBlockAdd", "AutoBlockDatabaseRulesWarning"]
 }
 ```
 
@@ -24,7 +24,7 @@ resource "synology_notification_rule_template" "storage" {
 
 ### Required
 
-- `enabled_events` (Set of String) The tags of the events the template sends, such as `AutoBlockAdd` or `SystemBoot`, at least one. Each must be an event DSM knows; Control Panel > Notification > Rules lists them. An update stops when it finds them changed in DSM since the plan.
+- `enabled_events` (Set of String) The tags of the events the template sends, such as `AutoBlockAdd`; with none, it sends nothing. Each must be an event DSM knows; Control Panel > Notification > Rules lists them. An update stops when it finds them changed in DSM since the plan.
 - `name` (String) The template's name.
 
 ### Read-Only
@@ -39,7 +39,7 @@ In Terraform v1.12.0 and later, the [`import` block](https://developer.hashicorp
 
 ```terraform
 import {
-  to = synology_notification_rule_template.storage
+  to = synology_notification_rule_template.security
   identity = {
     id = "4"
   }
@@ -58,7 +58,7 @@ In Terraform v1.5.0 and later, the [`import` block](https://developer.hashicorp.
 ```terraform
 # Import a rule template by DSM's id for it.
 import {
-  to = synology_notification_rule_template.storage
+  to = synology_notification_rule_template.security
   id = "4"
 }
 ```

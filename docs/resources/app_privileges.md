@@ -3,12 +3,12 @@
 page_title: "synology_app_privileges Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The rules of one application for local users and groups (Control Panel > Application Privileges). It is authoritative for local users and groups: a rule of one the configuration does not list is removed. The default privilege (the everyone rule) and rules of directory accounts are neither shown nor changed. Creating refuses to remove or change a rule the application already has; import the resource to take the rules over. DSM itself (SYNO.Desktop) is refused, because a rule there decides who may sign in. Rules for admin and guest are refused, as in DSM's own dialog. A rule that denies the provider's own account the application, directly or through a group it belongs to (users holds every user), is refused: deny, or custom, which may not list the provider's address. Destroying the resource leaves the rules in DSM as they are. DSM drops the rules of a deleted user or group, so the rules are bound to the IDs of the users and groups they name (user_ids, group_ids).
+  The rules of one application for local users and groups (Control Panel > Application Privileges). It is authoritative for local users and groups: a rule of one the configuration does not list is removed. The default privilege is changed only when everyone is set, and rules of directory accounts are neither shown nor changed. Creating refuses to remove or change a rule a user or group already has; import the resource to take the rules over. Destroying the resource leaves the rules in DSM as they are, the default privilege included. DSM drops the rules of a deleted user or group, so the rules are bound to the IDs of the users and groups they name (user_ids, group_ids).
 ---
 
 # synology_app_privileges (Resource)
 
-The rules of one application for local users and groups (Control Panel > Application Privileges). It is authoritative for local users and groups: a rule of one the configuration does not list is removed. The default privilege (the everyone rule) and rules of directory accounts are neither shown nor changed. Creating refuses to remove or change a rule the application already has; import the resource to take the rules over. DSM itself (`SYNO.Desktop`) is refused, because a rule there decides who may sign in. Rules for `admin` and `guest` are refused, as in DSM's own dialog. A rule that denies the provider's own account the application, directly or through a group it belongs to (`users` holds every user), is refused: `deny`, or `custom`, which may not list the provider's address. Destroying the resource leaves the rules in DSM as they are. DSM drops the rules of a deleted user or group, so the rules are bound to the IDs of the users and groups they name (`user_ids`, `group_ids`).
+The rules of one application for local users and groups (Control Panel > Application Privileges). It is authoritative for local users and groups: a rule of one the configuration does not list is removed. The default privilege is changed only when `everyone` is set, and rules of directory accounts are neither shown nor changed. Creating refuses to remove or change a rule a user or group already has; import the resource to take the rules over. Destroying the resource leaves the rules in DSM as they are, the default privilege included. DSM drops the rules of a deleted user or group, so the rules are bound to the IDs of the users and groups they name (`user_ids`, `group_ids`).
 
 ## Example Usage
 
@@ -16,8 +16,10 @@ The rules of one application for local users and groups (Control Panel > Applica
 resource "synology_app_privileges" "ftp" {
   app_id = "SYNO.FTP"
 
-  # Authoritative for local users and groups; the default privilege
-  # (everyone) is left as it is.
+  # The default privilege. Leave it out to keep what DSM has.
+  everyone = { access = "deny" }
+
+  # Authoritative for local users and groups.
   users = {
     (synology_user.backup.name) = {
       access    = "custom"
@@ -36,10 +38,11 @@ resource "synology_app_privileges" "ftp" {
 
 ### Required
 
-- `app_id` (String) The application's ID, such as `SYNO.FTP` or `SYNO.SDS.App.FileStation3.Instance`; one DSM lists for local accounts. Changing it forgets the old application's rules, leaving them in DSM.
+- `app_id` (String) The application's ID, such as `SYNO.FTP` or `SYNO.SDS.App.FileStation3.Instance`. One DSM lists must be offered to local accounts; one it does not list, such as that of a package that is not installed, is taken as written, and DSM keeps its rules. `SYNO.Desktop` is DSM itself: a rule there decides who may sign in. Changing it forgets the old application's rules, leaving them in DSM.
 
 ### Optional
 
+- `everyone` (Attributes) The application's default privilege: the rule DSM keeps for everyone, next to those of users and groups. Unset, it is not managed: it shows what DSM has, null when DSM has none, and is never changed. Set, creating the resource replaces the rule DSM has instead of refusing. It cannot be deleted: removing it from the configuration leaves the rule in DSM as it is. (see [below for nested schema](#nestedatt--everyone))
 - `groups` (Attributes Map) Rules for local groups, keyed by group name; every one must exist. A local group not listed gets no rule of its own and inherits the default privilege and its groups' rules. Defaults to none. (see [below for nested schema](#nestedatt--groups))
 - `users` (Attributes Map) Rules for local users, keyed by user name; every one must exist. A local user not listed gets no rule of its own and inherits the default privilege and its groups' rules. Defaults to none. (see [below for nested schema](#nestedatt--users))
 
@@ -48,6 +51,19 @@ resource "synology_app_privileges" "ftp" {
 - `group_ids` (Map of Number) The gid of each group with a rule, keyed by name. When DSM lists one of them with another gid, it was deleted and created again outside Terraform, and DSM dropped its rules: the resource leaves state with a warning, and the next plan shows creating the rules again, which refuses to take over rules DSM has. An apply whose plan was made before the change is refused.
 - `id` (String) The application's ID.
 - `user_ids` (Map of Number) The uid of each user with a rule, keyed by name. When DSM lists one of them with another uid, it was deleted and created again outside Terraform, and DSM dropped its rules: the resource leaves state with a warning, and the next plan shows creating the rules again, which refuses to take over rules DSM has. An apply whose plan was made before the change is refused.
+
+<a id="nestedatt--everyone"></a>
+### Nested Schema for `everyone`
+
+Required:
+
+- `access` (String) `allow` or `deny` from every address, or `custom` for the addresses in `allow_ips` and `deny_ips`. Deny wins over allow.
+
+Optional:
+
+- `allow_ips` (Set of String) With `custom`: the addresses allowed, each an IPv4 address, an IPv4 network as `address/dotted-mask` (`192.0.2.0/255.255.255.0`) or `address/prefix`, an IPv6 address or an IPv6 network as `address/prefix`. IPv6 is written as DSM stores it: lower case and shortened (`2001:db8::1`), and an IPv4-mapped address as IPv4.
+- `deny_ips` (Set of String) With `custom`: the addresses denied, in the forms `allow_ips` takes.
+
 
 <a id="nestedatt--groups"></a>
 ### Nested Schema for `groups`
@@ -58,7 +74,7 @@ Required:
 
 Optional:
 
-- `allow_ips` (Set of String) With `custom`: the addresses allowed, each an IPv4 address, an IPv4 network as `address/dotted-mask` (`192.0.2.0/255.255.255.0`), an IPv6 address or an IPv6 network as `address/prefix`. IPv6 is written as DSM stores it: lower case and shortened (`2001:db8::1`), and an IPv4-mapped address as IPv4.
+- `allow_ips` (Set of String) With `custom`: the addresses allowed, each an IPv4 address, an IPv4 network as `address/dotted-mask` (`192.0.2.0/255.255.255.0`) or `address/prefix`, an IPv6 address or an IPv6 network as `address/prefix`. IPv6 is written as DSM stores it: lower case and shortened (`2001:db8::1`), and an IPv4-mapped address as IPv4.
 - `deny_ips` (Set of String) With `custom`: the addresses denied, in the forms `allow_ips` takes.
 
 
@@ -71,7 +87,7 @@ Required:
 
 Optional:
 
-- `allow_ips` (Set of String) With `custom`: the addresses allowed, each an IPv4 address, an IPv4 network as `address/dotted-mask` (`192.0.2.0/255.255.255.0`), an IPv6 address or an IPv6 network as `address/prefix`. IPv6 is written as DSM stores it: lower case and shortened (`2001:db8::1`), and an IPv4-mapped address as IPv4.
+- `allow_ips` (Set of String) With `custom`: the addresses allowed, each an IPv4 address, an IPv4 network as `address/dotted-mask` (`192.0.2.0/255.255.255.0`) or `address/prefix`, an IPv6 address or an IPv6 network as `address/prefix`. IPv6 is written as DSM stores it: lower case and shortened (`2001:db8::1`), and an IPv4-mapped address as IPv4.
 - `deny_ips` (Set of String) With `custom`: the addresses denied, in the forms `allow_ips` takes.
 
 ## Import

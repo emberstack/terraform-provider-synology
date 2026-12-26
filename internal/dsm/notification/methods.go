@@ -18,22 +18,32 @@ const (
 	apiVariables = "SYNO.Core.Notification.Advance.Variables"
 )
 
+// WebhooksLock is the key of the in-process lock a webhook create or rename
+// holds from the list that shows the name is free to the list that confirms the
+// write: a create is found by its name, so no two webhooks may take one name at
+// once.
+const WebhooksLock = apiWebhook
+
 // Codes DSM answers.
 const (
 	// CodeMailIncomplete answers a Mail.Conf set that lacks part of the
 	// form, such as one carrying only sender_name.
 	CodeMailIncomplete = 4600
-	// CodeTemplateExists answers a template create with a name another
-	// template has.
+	// CodeWebhookExists answers a webhook create or set with a name another
+	// webhook has.
+	CodeWebhookExists = 4682
+	// CodeTemplateExists answers a template create or set with a name
+	// another template has.
 	CodeTemplateExists = 4732
 )
 
 var (
 	mailCodes     = map[int]string{CodeMailIncomplete: "DSM wants the whole mail form"}
+	webhookCodes  = map[int]string{CodeWebhookExists: "a webhook with this name exists"}
 	templateCodes = map[int]string{CodeTemplateExists: "a rule template with this name exists"}
 )
 
-// The built-in rule templates, which are never deleted.
+// The ids of DSM's built-in rule templates.
 const (
 	TemplateAll      = 1
 	TemplateWarning  = 2
@@ -69,11 +79,11 @@ var (
 
 	MethodWebhookList   = client.Method{API: apiWebhook, Name: "list", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead}
 	MethodWebhookCreate = client.Method{
-		API: apiWebhook, Name: "create", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindWrite,
+		API: apiWebhook, Name: "create", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: webhookCodes,
 		Checks: []client.Check{{Param: "provider", Is: client.IsName}},
 	}
 	MethodWebhookSet = client.Method{
-		API: apiWebhook, Name: "set", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindWrite,
+		API: apiWebhook, Name: "set", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: webhookCodes,
 		Checks: []client.Check{{Param: "profile_id", Is: client.IsSeenID}, {Param: "provider", Is: client.IsName}},
 	}
 	MethodWebhookDelete = client.Method{
@@ -90,7 +100,7 @@ var (
 		Checks: []client.Check{{Param: "template_name", Is: client.IsName}},
 	}
 	MethodTemplateSet = client.Method{
-		API: apiTemplate, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite,
+		API: apiTemplate, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: templateCodes,
 		Checks: []client.Check{{Param: "template_id", Is: client.IsSeenID}, {Param: "template_name", Is: client.IsName}},
 	}
 	MethodTemplateDelete = client.Method{

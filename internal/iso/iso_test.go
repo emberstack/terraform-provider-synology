@@ -6,11 +6,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"math/rand" //nolint:gosec // shuffles test input, not a secret
+	"math/rand"
 	"strings"
 	"testing"
 	"unicode/utf16"
 
+	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/iso"
 )
 
@@ -226,8 +227,15 @@ func TestBuildRefuses(t *testing.T) {
 		"delete character":    {"l", []iso.File{{Path: "a\x7f"}}},
 		"path over 240 bytes": {"l", []iso.File{{Path: strings.Repeat("abcdefghi/", 24) + "x"}}},
 	} {
-		if _, err := iso.Build(tc.label, tc.files); err == nil {
+		_, err := iso.Build(tc.label, tc.files)
+		if err == nil {
 			t.Errorf("%s: built an image", name)
+			continue
+		}
+
+		// Otherwise the diagnostic names the error's type, not the reason.
+		if !client.IsSafe(err) {
+			t.Errorf("%s: %T is not marked free of secrets", name, err)
 		}
 	}
 }
@@ -291,5 +299,32 @@ func TestBuildShuffled(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("permutation %d built another image", i)
 		}
+	}
+}
+
+// The error names the same path whatever the order of the input.
+func TestCheckTree(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		p     string
+		why   string
+	}{
+		{"nothing", nil, "", ""},
+		{"files and folders", []string{"b", "a/b", "a/c/d", "a.txt"}, "", ""},
+		{"twice", []string{"a", "b", "a"}, "a", "is given twice"},
+		{"below a file", []string{"a/b", "a"}, "a/b", `lies below "a", which is a file`},
+		{"deep below a file", []string{"z", "a/b", "a/b/c/d"}, "a/b/c/d", `lies below "a/b", which is a file`},
+		{"two below files", []string{"b/x", "b", "a", "a/x"}, "a/x", `lies below "a", which is a file`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if p, why := iso.CheckTree(tc.paths); p != tc.p || why != tc.why {
+				t.Errorf("got %q, %q; want %q, %q", p, why, tc.p, tc.why)
+			}
+		})
 	}
 }

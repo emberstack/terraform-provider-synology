@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.ISCSI.Target",
+  "error_code": 18990531,
+  "http_status": 200,
+  "method": "map_lun",
+  "request_keys": [
+    "_sid",
+    "api",
+    "lun_uuids",
+    "method",
+    "target_id",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

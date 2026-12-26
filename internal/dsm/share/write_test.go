@@ -32,3 +32,33 @@ func TestSetRefusalNamesCopyOnWrite(t *testing.T) {
 		t.Errorf("set of compression without copy-on-write answered %v, want code %d naming copy-on-write", err, share.CodeRefused)
 	}
 }
+
+// TestMatchesTakesAnAbsentSettingAsOff: a btrfs setting DSM does not report
+// matches off, 0 and nothing else; a hidden-entries setting it does not report
+// matches neither value.
+func TestMatchesTakesAnAbsentSettingAsOff(t *testing.T) {
+	t.Parallel()
+
+	on, off, none, some := true, false, int64(0), int64(10)
+	text, volume := "", "/volume1"
+	reported := share.Share{Volume: &volume, Description: &text, Hidden: &off, RecycleBin: &off, RecycleBinAdminOnly: &off}
+
+	for name, c := range map[string]struct {
+		settings share.Settings
+		want     bool
+	}{
+		"nothing set":         {share.Settings{}, true},
+		"copy-on-write off":   {share.Settings{CopyOnWrite: &off}, true},
+		"copy-on-write on":    {share.Settings{CopyOnWrite: &on}, false},
+		"compression off":     {share.Settings{Compression: &off}, true},
+		"compression on":      {share.Settings{Compression: &on}, false},
+		"no quota":            {share.Settings{QuotaMB: &none}, true},
+		"a quota":             {share.Settings{QuotaMB: &some}, false},
+		"hide unreadable off": {share.Settings{HideUnreadable: &off}, false},
+	} {
+		c.settings.Volume = volume
+		if got := c.settings.Matches(reported); got != c.want {
+			t.Errorf("%s: matches = %v, want %v", name, got, c.want)
+		}
+	}
+}

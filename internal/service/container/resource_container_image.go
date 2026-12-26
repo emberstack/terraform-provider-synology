@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -80,7 +81,7 @@ func (r *containerImageResource) Schema(ctx context.Context, _ resource.SchemaRe
 		Description: "A Docker image pulled by Container Manager (Container Manager > Image) from the active registry, by repository " +
 			"and tag. Creating refuses an image DSM already has (import it instead). A tag can move to a newer image: refresh shows the " +
 			"new `image_id`, and a change of `pull_triggers` pulls again. Deleting removes the tag, and the image with its last tag; it " +
-			"is refused while a container uses the image. DSM deletes the images a Container Manager project used, this one included, when it " +
+			"is refused while a container uses the image and the tag is its only one. DSM deletes the images a Container Manager project used, this one included, when it " +
 			"deletes the project; the next plan then pulls it again. This was seen with an image no other container used; whether DSM " +
 			"keeps an image another container still uses is unverified. Pulls from a registry that needs a sign-in are not offered.",
 		Attributes: map[string]schema.Attribute{
@@ -151,13 +152,13 @@ func (r *containerImageResource) ValidateConfig(ctx context.Context, req resourc
 		return
 	}
 
-	if v := config.Repository; known(v) && !imageRepository.MatchString(v.ValueString()) {
+	if v := config.Repository; kit.Known(v) && !imageRepository.MatchString(v.ValueString()) {
 		resp.Diagnostics.AddAttributeError(tfpath.Root("repository"), "Invalid repository",
 			"A repository is lowercase path components such as busybox or owner/app, optionally after a registry host such as ghcr.io/; "+
 				"the tag goes in tag.")
 	}
 
-	if v := config.Tag; known(v) && !imageTag.MatchString(v.ValueString()) {
+	if v := config.Tag; kit.Known(v) && !imageTag.MatchString(v.ValueString()) {
 		resp.Diagnostics.AddAttributeError(tfpath.Root("tag"), "Invalid tag",
 			"A tag is letters, digits, \"_\", \".\" and \"-\", at most 128, and does not start with \".\" or \"-\".")
 	}
@@ -175,8 +176,8 @@ func (r *containerImageResource) ModifyPlan(ctx context.Context, req resource.Mo
 	}
 
 	if req.Plan.Raw.IsNull() {
-		if !state.DeletionProtection.IsNull() && state.DeletionProtection.ValueBool() {
-			resp.Diagnostics.AddError("Deletion protection is on", kit.ProtectionDetail(imageKind, reference(state)))
+		if imageProtected(state) {
+			resp.Diagnostics.AddError("Deletion protection is on", kit.ProtectionDetail(imageKind, imageReference(state)))
 		}
 
 		return
@@ -198,8 +199,14 @@ func (r *containerImageResource) ModifyPlan(ctx context.Context, req resource.Mo
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 }
 
-func reference(m containerImageResourceModel) string {
+func imageReference(m containerImageResourceModel) string {
 	return m.Repository.ValueString() + ":" + m.Tag.ValueString()
+}
+
+// imageProtected reports whether Terraform refuses to delete the image; a state
+// without a value counts as protected.
+func imageProtected(state containerImageResourceModel) bool {
+	return state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool()
 }
 
 func (r *containerImageResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -230,7 +237,7 @@ func (r *containerImageResource) Create(ctx context.Context, req resource.Create
 		return
 	}
 
-	img, ok := r.pull(ctx, c, repo, tag, &resp.Diagnostics)
+	img, ok := r.pull(ctx, c, repo, tag, false, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -238,44 +245,23 @@ func (r *containerImageResource) Create(ctx context.Context, req resource.Create
 	r.save(ctx, &resp.State, resp.Identity, plan, img, true, &resp.Diagnostics)
 }
 
-// pull pulls repository:tag and waits until DSM lists it. A pull whose reply
-// was lost is not started again: the list decides.
-func (r *containerImageResource) pull(ctx context.Context, c *client.Client, repo, tag string, diags *diag.Diagnostics) (dsmcontainer.Image, bool) {
+// pull pulls repository:tag and waits until the pull ends; repull says that DSM
+// already has the tag, so its presence proves nothing. A pull whose reply was
+// lost is not started again: on a create the image list decides, on a re-pull
+// it is an error.
+//
+// One outcome stays unknown: when someone else read the status that reported
+// the end of a re-pull, DSM cannot say whether it failed. pull then returns the
+// image the tag names.
+func (r *containerImageResource) pull(ctx context.Context, c *client.Client, repo, tag string, repull bool, diags *diag.Diagnostics) (dsmcontainer.Image, bool) {
 	task, err := dsmcontainer.PullStart(ctx, c, repo, tag)
-	if err != nil && !client.OutcomeUnknown(err) {
+	if err != nil && (repull || !client.OutcomeUnknown(err)) {
 		kit.AddError(diags, "Pulling Docker image", err)
 		return dsmcontainer.Image{}, false
 	}
 
-	if err == nil {
-		// DSM forgets a task once anyone, such as Container Manager's open
-		// UI, has read the status that reports its end, and then answers
-		// with the code it also uses for "busy". So that answer alone never
-		// ends the wait, and neither does the image list, which still shows
-		// the old image during a re-pull: the wait ends once the list of
-		// pull tasks no longer holds this one. The image list read after
-		// the wait decides the outcome.
-		finished, err := kit.Converge(ctx, time.Until(deadline(ctx)), func(ctx context.Context) (bool, error) {
-			p, err := dsmcontainer.PullStatus(ctx, c, task)
-			if err != nil || !p.Gone {
-				return p.Ended(), err
-			}
-
-			listed, err := dsmcontainer.PullListed(ctx, c, task)
-
-			return !listed && err == nil, err
-		})
-
-		switch {
-		case err != nil:
-			kit.AddError(diags, "Reading the pull of Docker image "+repo+":"+tag, err)
-			return dsmcontainer.Image{}, false
-		case !finished:
-			diags.AddError("Docker image pull did not finish",
-				fmt.Sprintf("DSM was still pulling %s:%s when the timeout ran out. The pull goes on in DSM; once Container Manager > Image "+
-					"shows the image, import it, or raise timeouts.create and apply again after deleting it.", repo, tag))
-			return dsmcontainer.Image{}, false
-		}
+	if err == nil && !waitPull(ctx, c, task, repo+":"+tag, repull, diags) {
+		return dsmcontainer.Image{}, false
 	}
 
 	var img dsmcontainer.Image
@@ -290,27 +276,71 @@ func (r *containerImageResource) pull(ctx context.Context, c *client.Client, rep
 	switch {
 	case readErr != nil:
 		kit.AddError(diags, "Reading DSM Docker images after the pull", readErr)
-		return img, false
 	case !shown && err != nil:
 		kit.AddError(diags, "Pulling Docker image", err)
-		return img, false
 	case !shown:
-		diags.AddError("Docker image pull failed",
-			fmt.Sprintf("DSM finished pulling %s:%s, but does not list it: the repository or tag may not exist on the active registry, "+
-				"the registry may need a sign-in, or it could not be reached. Container Manager > Image shows the same pull.", repo, tag))
-		return img, false
+		diags.AddError("Docker image pull failed", fmt.Sprintf("DSM finished pulling %s:%s, but does not list it: %s", repo, tag, pullFailures))
+	default:
+		return img, true
 	}
 
-	return img, true
+	return img, false
 }
 
-// deadline is ctx's deadline, or an hour from now.
-func deadline(ctx context.Context) time.Time {
-	if d, ok := ctx.Deadline(); ok {
-		return d
+// pullFailures is why DSM may have failed a pull; it does not say.
+const pullFailures = "the repository or tag may not exist on the active registry, the registry may need a sign-in, or it could not be " +
+	"reached. Container Manager > Image shows the same pull."
+
+// waitPull waits until the pull task ends and reports a pull that failed or did
+// not end in time.
+func waitPull(ctx context.Context, c *client.Client, task, ref string, repull bool, diags *diag.Diagnostics) bool {
+	var last dsmcontainer.Pull
+
+	// DSM forgets a task once anyone, such as Container Manager's open UI,
+	// has read the status that reports its end, and then answers with the
+	// code it also uses for "busy". So that answer alone never ends the wait,
+	// and neither does the image list, which still shows the old image during
+	// a re-pull: the wait ends once the list of pull tasks no longer holds
+	// this one.
+	ended, err := kit.Converge(ctx, timeLeft(ctx), func(ctx context.Context) (bool, error) {
+		p, err := dsmcontainer.PullStatus(ctx, c, task)
+		if err != nil {
+			return false, err
+		}
+
+		last = p
+		if !p.Gone {
+			return p.Ended(), nil
+		}
+
+		listed, err := dsmcontainer.PullListed(ctx, c, task)
+
+		return !listed && err == nil, err
+	})
+
+	switch {
+	case ended && last.Failed:
+		detail := fmt.Sprintf("DSM could not pull %s: %s", ref, pullFailures)
+		if repull {
+			detail += " The image DSM had is unchanged, and the prior pull_triggers are kept, so the next apply pulls again."
+		}
+
+		diags.AddError("Docker image pull failed", detail)
+	case ended:
+		return true
+	case err == nil || errors.Is(ctx.Err(), context.DeadlineExceeded):
+		next := "Once Container Manager > Image shows the image, import it, or delete it, raise timeouts.create and apply again."
+		if repull {
+			next = "The prior pull_triggers are kept, so the next apply pulls again; raise timeouts.update if the pull needs longer."
+		}
+
+		diags.AddError("Docker image pull did not finish",
+			fmt.Sprintf("DSM was still pulling %s when the timeout ran out. The pull goes on in DSM. %s", ref, next))
+	default:
+		kit.AddError(diags, "Reading the pull of Docker image "+ref, err)
 	}
 
-	return time.Now().Add(time.Hour)
+	return false
 }
 
 func (r *containerImageResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -346,6 +376,14 @@ func (r *containerImageResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 
+	// Without a pull, only settings DSM does not know changed, and the plan
+	// holds the image's values as read: a tag that moved since shows in the
+	// next refresh.
+	if plan.PullTriggers.Equal(state.PullTriggers) {
+		storeImage(ctx, &resp.State, resp.Identity, plan, &resp.Diagnostics)
+		return
+	}
+
 	timeout, diags := plan.Timeouts.Update(ctx, defaultPullTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -358,28 +396,11 @@ func (r *containerImageResource) Update(ctx context.Context, req resource.Update
 	c := r.data.Client
 	repo, tag := state.Repository.ValueString(), state.Tag.ValueString()
 
-	if plan.PullTriggers.Equal(state.PullTriggers) {
-		img, found, err := dsmcontainer.FindImage(ctx, c, repo, tag)
-		if err != nil || !found {
-			if err == nil {
-				err = kit.Problemf("DSM no longer lists %s %s:%s", imageKind, repo, tag)
-			}
-
-			kit.AddError(&resp.Diagnostics, "Reading DSM Docker image", err)
-
-			return
-		}
-
-		r.save(ctx, &resp.State, resp.Identity, plan, img, img.ID != state.ImageID.ValueString(), &resp.Diagnostics)
-
-		return
-	}
-
 	// Until the pull is done, an error keeps the prior state, triggers
 	// included, so the next apply pulls again.
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 
-	img, ok := r.pull(ctx, c, repo, tag, &resp.Diagnostics)
+	img, ok := r.pull(ctx, c, repo, tag, true, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -394,9 +415,9 @@ func (r *containerImageResource) Delete(ctx context.Context, req resource.Delete
 		return
 	}
 
-	ref := reference(state)
+	ref := imageReference(state)
 
-	if state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool() {
+	if imageProtected(state) {
 		resp.Diagnostics.AddError("Deletion protection is on", kit.ProtectionDetail(imageKind, ref))
 		return
 	}
@@ -432,7 +453,9 @@ func (r *containerImageResource) Delete(ctx context.Context, req resource.Delete
 	var users []string
 
 	for _, x := range containers {
-		if x.Image == ref || (x.ImageID != "" && x.ImageID == img.ID) {
+		// While the image has another tag, DSM only takes this one off it, a
+		// running container included.
+		if len(img.Tags) == 1 && (x.Image == ref || (x.ImageID != "" && x.ImageID == img.ID)) {
 			users = append(users, x.Name)
 		}
 	}
@@ -495,11 +518,16 @@ func (r *containerImageResource) save(ctx context.Context, state *tfsdk.State, i
 	if detail || m.Digest.IsUnknown() {
 		m.Digest = types.StringNull()
 
-		if d, err := dsmcontainer.GetImage(ctx, r.data.Client, reference(m)); err == nil && d.Digest != nil && *d.Digest != "" {
+		if d, err := dsmcontainer.GetImage(ctx, r.data.Client, imageReference(m)); err == nil && d.Digest != nil && *d.Digest != "" {
 			m.Digest = types.StringValue(*d.Digest)
 		}
 	}
 
+	storeImage(ctx, state, identity, m, diags)
+}
+
+// storeImage writes m to state and identity.
+func storeImage(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, m containerImageResourceModel, diags *diag.Diagnostics) {
 	diags.Append(state.Set(ctx, m)...)
 
 	if identity != nil {

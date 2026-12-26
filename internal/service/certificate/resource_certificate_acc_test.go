@@ -1,15 +1,19 @@
 package certificate_test
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/certificate"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
@@ -26,10 +30,11 @@ resource "synology_certificate" "test" {
 `, description, tc.Cert, tc.Key, version, extra))
 }
 
-// The certificate is never the default and never serves DSM's own web
-// service, so DSM's HTTPS port keeps its certificate throughout.
+// The certificate is never the default (TestAccCertificateDefault is on that)
+// and never serves DSM's own web service, so DSM's HTTPS port keeps its
+// certificate throughout.
 func TestAccCertificate(t *testing.T) {
-	_, token := acctest.Setup(t, acctest.Certificates)
+	c, token := acctest.Setup(t, acctest.Certificates)
 
 	host := "tfacc-" + token + ".example.com"
 	a := acctest.NewTestCertificate(t, host)
@@ -40,6 +45,7 @@ func TestAccCertificate(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy:             acctest.CheckGone(c, acctest.Certificates, desc, desc+"-2"),
 		Steps: []resource.TestStep{
 			{
 				Config: accCertConfig(desc, a, 1, ""),
@@ -61,8 +67,9 @@ func TestAccCertificate(t *testing.T) {
 				Check:  resource.TestCheckResourceAttr(certAddr, "description", desc+"-2"),
 			},
 			{
-				// New material and key: imported into the same certificate.
-				Config: accCertConfig(desc+"-2", b, 2, "  deletion_protection = false\n"),
+				// New material and key, as from a renewal: imported into the
+				// same certificate, without a new key version.
+				Config: accCertConfig(desc+"-2", b, 1, "  deletion_protection = false\n"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(certAddr, "common_name", "b-"+host),
 					func(s *terraform.State) error {
@@ -74,7 +81,15 @@ func TestAccCertificate(t *testing.T) {
 					},
 				),
 			},
-			{Config: accCertConfig(desc+"-2", b, 2, "  deletion_protection = false\n"), PlanOnly: true},
+			{Config: accCertConfig(desc+"-2", b, 1, "  deletion_protection = false\n"), PlanOnly: true},
+			{
+				// A new key version alone imports the same material again.
+				Config: accCertConfig(desc+"-2", b, 2, "  deletion_protection = false\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(certAddr, "private_key_wo_version", "2"),
+					resource.TestCheckResourceAttr(certAddr, "common_name", "b-"+host),
+				),
+			},
 			{
 				ResourceName:            certAddr,
 				ImportState:             true,
@@ -86,10 +101,125 @@ func TestAccCertificate(t *testing.T) {
 	})
 }
 
+// A tfacc- certificate becomes DSM's default, on create and on update, and
+// moves no service, so DSM's HTTPS port keeps its certificate throughout. The
+// original default certificate, which the write allow-list has to name, is the
+// default again before the destroy, and after the test in any case. Deletion
+// protection stays on until then, so that a failing step never has Terraform
+// delete the default certificate.
+func TestAccCertificateDefault(t *testing.T) {
+	c, token := acctest.Setup(t, acctest.Certificates)
+	restore := acctest.SetupDefaultCertificate(t, c)
+
+	desc := "tfacc-" + token
+	a := acctest.NewTestCertificate(t, desc+".example.com")
+
+	// services maps every service DSM had before to the certificate it is on.
+	services := func() (map[string]string, error) {
+		certs, err := certificate.List(context.Background(), c)
+		if err != nil {
+			return nil, err
+		}
+
+		on := map[string]string{}
+
+		for _, cert := range certs {
+			for _, s := range cert.Services {
+				on[s.Key()] = cert.ID
+			}
+		}
+
+		return on, nil
+	}
+
+	before, err := services()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unmoved := func(*terraform.State) error {
+		now, err := services()
+		if err == nil && !maps.Equal(now, before) {
+			err = fmt.Errorf("services are on %v, were on %v", now, before)
+		}
+
+		return err
+	}
+
+	isDefault := func(description string) resource.TestStep {
+		return resource.TestStep{
+			Config: accCertConfig(description, a, 1, "  is_default = true\n"),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(certAddr, "is_default", "true"),
+				resource.TestCheckResourceAttr(certAddr, "description", description),
+				unmoved,
+			),
+		}
+	}
+
+	again := isDefault(desc + "-2")
+	again.PreConfig = restore
+	again.ConfigPlanChecks = resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(certAddr, plancheck.ResourceActionUpdate)},
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy:             acctest.CheckGone(c, acctest.Certificates, desc, desc+"-2"),
+		Steps: []resource.TestStep{
+			isDefault(desc),
+			{Config: accCertConfig(desc, a, 1, "  is_default = true\n"), PlanOnly: true},
+			// Renamed, it stays the default.
+			isDefault(desc + "-2"),
+			// The default moved back in DSM: planned and made again.
+			again,
+			{
+				PreConfig: restore,
+				Config:    accCertConfig(desc+"-2", a, 1, "  deletion_protection = false\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(certAddr, "is_default", "false"),
+					unmoved,
+				),
+			},
+		},
+	})
+}
+
+// DSM takes a private key in the PKCS#1 and SEC1 forms OpenSSL writes, as well
+// as in PKCS#8.
+func TestAccCertificateKeyForms(t *testing.T) {
+	c, token := acctest.Setup(t, acctest.Certificates)
+
+	for form, newCertificate := range map[string]func(testing.TB, string) acctest.TestCertificate{
+		"pkcs1": acctest.NewTestCertificatePKCS1,
+		"sec1":  acctest.NewTestCertificateECDSA,
+	} {
+		t.Run(form, func(t *testing.T) {
+			desc := "tfacc-" + token + "-" + form
+			config := accCertConfig(desc, newCertificate(t, desc+".example.com"), 1, "  deletion_protection = false\n")
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.LiveFactories(),
+				CheckDestroy:             acctest.CheckGone(c, acctest.Certificates, desc),
+				Steps: []resource.TestStep{
+					{
+						Config: config,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(certAddr, "common_name", desc+".example.com"),
+							resource.TestCheckResourceAttrSet(certAddr, "signature_algorithm"),
+						),
+					},
+					{Config: config, PlanOnly: true},
+				},
+			})
+		})
+	}
+}
+
 // A tfacc- reverse proxy rule's service is bound to a tfacc- certificate and
 // moved back by one destroy of all three.
 func TestAccCertificateServiceBinding(t *testing.T) {
-	_, token := acctest.Setup(t, acctest.Certificates, acctest.ReverseProxyRules)
+	c, token := acctest.Setup(t, acctest.Certificates, acctest.ReverseProxyRules)
 
 	host := "tfacc-" + token + ".example.com"
 	a := acctest.NewTestCertificate(t, host)
@@ -114,6 +244,10 @@ resource "synology_certificate_service_binding" "test" {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
+			acctest.CheckGone(c, acctest.Certificates, "tfacc-"+token),
+			acctest.CheckGone(c, acctest.ReverseProxyRules, "tfacc-"+token),
+		),
 		Steps: []resource.TestStep{
 			{
 				Config: config(bound),
@@ -172,7 +306,7 @@ data "synology_certificate" "default" {
 // whose names start with an IP address and hold an e-mail address reads back
 // as configured, and the next plan imports nothing.
 func TestAccCertificateIPAndEmailNames(t *testing.T) {
-	_, token := acctest.Setup(t, acctest.Certificates)
+	c, token := acctest.Setup(t, acctest.Certificates)
 
 	host := "tfacc-" + token + ".example.com"
 	a := acctest.NewTestCertificateOrdered(t, host, net.ParseIP("192.0.2.10"), host, "tfacc@example.com", net.ParseIP("2001:db8::1"), "*."+host)
@@ -180,6 +314,7 @@ func TestAccCertificateIPAndEmailNames(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy:             acctest.CheckGone(c, acctest.Certificates, "tfacc-"+token),
 		Steps: []resource.TestStep{
 			{
 				Config: config,

@@ -6,15 +6,15 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	dsmnfs "github.com/emberstack/terraform-provider-synology/internal/dsm/nfsprivilege"
+	dsmnfsprivilege "github.com/emberstack/terraform-provider-synology/internal/dsm/nfsprivilege"
 )
 
 // The provider's names for DSM's values.
@@ -47,28 +47,24 @@ func providerName(names map[string]string, wire string) string {
 	return wire
 }
 
-// toRules turns configured rules into DSM's.
-func toRules(ctx context.Context, rules []ruleModel) ([]dsmnfs.Rule, diag.Diagnostics) {
+// toRules turns the rules of a plan or a state into DSM's. The schema's
+// defaults have filled in what the configuration left out.
+func toRules(ctx context.Context, rules []ruleModel) ([]dsmnfsprivilege.Rule, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	out := make([]dsmnfs.Rule, 0, len(rules))
+	out := make([]dsmnfsprivilege.Rule, 0, len(rules))
 	for _, r := range rules {
 		var security []string
 		diags.Append(r.Security.ElementsAs(ctx, &security, false)...)
 
-		squash := r.Squash.ValueString()
-		if squash == "" {
-			squash = "none"
-		}
-
-		out = append(out, dsmnfs.Rule{
+		out = append(out, dsmnfsprivilege.Rule{
 			Client:            r.Client.ValueString(),
 			Privilege:         accessNames[r.Access.ValueString()],
-			RootSquash:        squashNames[squash],
-			Async:             r.Async.IsNull() || r.Async.ValueBool(),
+			RootSquash:        squashNames[r.Squash.ValueString()],
+			Async:             r.Async.ValueBool(),
 			Insecure:          r.AllowNonprivilegedPorts.ValueBool(),
 			CrossMount:        r.CrossMount.ValueBool(),
-			Sys:               slices.Contains(security, "sys") || r.Security.IsNull(),
+			Sys:               slices.Contains(security, "sys"),
 			Kerberos:          slices.Contains(security, "krb5"),
 			KerberosIntegrity: slices.Contains(security, "krb5i"),
 			KerberosPrivacy:   slices.Contains(security, "krb5p"),
@@ -79,7 +75,7 @@ func toRules(ctx context.Context, rules []ruleModel) ([]dsmnfs.Rule, diag.Diagno
 }
 
 // fromRules turns DSM's rules into the provider's.
-func fromRules(rules []dsmnfs.Rule) []ruleModel {
+func fromRules(rules []dsmnfsprivilege.Rule) []ruleModel {
 	out := make([]ruleModel, 0, len(rules))
 
 	for _, r := range rules {
@@ -105,81 +101,47 @@ func fromRules(rules []dsmnfs.Rule) []ruleModel {
 	return out
 }
 
-// hostName is a host name or a wildcard host name, as DSM's dialog accepts
-// one: letters, digits, hyphens and dots, with * and ? as wildcards.
-var hostName = regexp.MustCompile(`^[A-Za-z0-9*?]([A-Za-z0-9*?.-]*[A-Za-z0-9*?])?$`)
+// maxClient is the longest client DSM keeps in a rule with every option on. It
+// acknowledges a longer one and stores no rule at all; how long depends on the
+// rule's other settings (428 with the fewest tried).
+const maxClient = 393
 
-// clientProblem returns why DSM's dialog would refuse client, or "". It
-// accepts *, an IPv4 or IPv6 address, an address with a prefix length or an
-// IPv4 netmask, a host name and a wildcard host name; it refuses IPv4
-// wildcards such as 10.0.0.*.
+// refusedInClient are the characters DSM refuses in a client (2301).
+const refusedInClient = `=|'"()`
+
+// clientProblem returns why client can never admit a client, or "". DSM refuses
+// one with a space or a character of refusedInClient (2301), makes two rules of
+// one with a tab, and stores nearly anything else as sent: names, wildcards,
+// netgroups such as @hosts, and addresses it does not check.
 func clientProblem(client string) string {
 	switch {
-	case client == "*":
-		return ""
-	case client == "" || len(client) > 1024:
-		return "must be 1 to 1024 characters"
-	case strings.ContainsAny(client, " \t`=~!#$%&()_+{}|;'\",<>"):
-		return "contains a character DSM does not accept"
+	case client == "" || len(client) > maxClient:
+		return fmt.Sprintf("must be 1 to %d bytes", maxClient)
+	case strings.IndexFunc(client, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
+		return "contains a space, which DSM does not accept"
+	case strings.ContainsAny(client, refusedInClient):
+		return "contains one of " + refusedInClient + ", which DSM does not accept"
 	case strings.HasSuffix(client, "/"):
 		return "must not end in a slash"
 	}
 
-	if addr, mask, ok := strings.Cut(client, "/"); ok {
-		a, err := netip.ParseAddr(addr)
-		if err != nil {
-			return "has a prefix, but is not an IP address before it"
-		}
-
-		if _, err := netip.ParsePrefix(client); err == nil {
-			return ""
-		}
-
-		if m, err := netip.ParseAddr(mask); err == nil && a.Is4() && m.Is4() {
-			return ""
-		}
-
-		return "has a prefix length or netmask DSM does not accept"
-	}
-
-	if _, err := netip.ParseAddr(client); err == nil {
+	addr, mask, ok := strings.Cut(client, "/")
+	if !ok {
 		return ""
 	}
 
-	if regexp.MustCompile(`^[0-9.*?]+$`).MatchString(client) {
-		return "is an IPv4 wildcard, which DSM refuses; use a prefix such as 10.0.0.0/24"
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return "has a prefix, but is not an IP address before it"
 	}
 
-	if !hostName.MatchString(client) {
-		return "is neither an address, a network nor a host name"
+	if _, err := netip.ParsePrefix(client); err == nil {
+		return ""
 	}
 
-	return ""
-}
-
-// validateRules checks configured rules as DSM's dialog does, and reports
-// each problem on its attribute.
-func validateRules(rules []ruleModel) []string {
-	var problems []string
-
-	seen := map[string]bool{}
-
-	for i, r := range rules {
-		if r.Client.IsUnknown() || r.Client.IsNull() {
-			continue
-		}
-
-		c := r.Client.ValueString()
-		if why := clientProblem(c); why != "" {
-			problems = append(problems, fmt.Sprintf("rule %d: client %q %s", i, c, why))
-		}
-
-		if seen[strings.ToLower(c)] {
-			problems = append(problems, fmt.Sprintf("rule %d: client %q appears twice; DSM keeps one rule per client", i, c))
-		}
-
-		seen[strings.ToLower(c)] = true
+	if m, err := netip.ParseAddr(mask); err == nil && a.Is4() && m.Is4() {
+		return ""
 	}
 
-	return problems
+	return "has a prefix length or netmask that is not one"
 }

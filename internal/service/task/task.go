@@ -6,6 +6,7 @@ package task
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
+	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmtask "github.com/emberstack/terraform-provider-synology/internal/dsm/task"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -26,34 +28,36 @@ import (
 // write.
 const readBackBudget = 30 * time.Second
 
-// gate refuses a change of a script task, or a run, that the provider's
-// execution opt-ins do not allow. root is whether the task is, or becomes,
-// owned by root. Without provider data, as before the provider is
-// configured, it refuses nothing; the apply checks again.
-func gate(data *kit.ProviderData, what string, root bool) diag.Diagnostics {
+const ownerDescription = "The account the script runs as: a local user name, or `root`, in lower case, which makes " +
+	"every write confirm the provider's password with DSM again. Changed in place."
+
+// checkOwner checks an owner name is not empty, has no surrounding spaces and
+// spells root in lower case. TaskScheduler refuses another spelling, and
+// EventScheduler stores the account's own name, which would never read back as
+// configured.
+func checkOwner(owner types.String) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	switch {
-	case data == nil:
-	case !data.AllowScriptTasks:
-		diags.AddError("Task scripts are not allowed by the provider configuration",
-			fmt.Sprintf("%s runs a script on DSM with every right of its owner. Set allow_script_tasks = true in the provider block "+
-				"(or SYNOLOGY_ALLOW_SCRIPT_TASKS=true) to allow it. Destroying a task needs no opt-in.", what))
-	case root && !data.AllowRootTasks:
-		diags.AddError("Root tasks are not allowed by the provider configuration",
-			fmt.Sprintf("%s involves a task owned by root, whose script runs with full control of DSM. Set allow_root_tasks = true in "+
-				"the provider block (or SYNOLOGY_ALLOW_ROOT_TASKS=true) to allow it. Destroying a task needs no opt-in.", what))
+	if !kit.Known(owner) {
+		return diags
+	}
+
+	switch o := owner.ValueString(); {
+	case strings.TrimSpace(o) == "":
+		diags.AddAttributeError(path.Root("owner"), "Invalid owner", "Set owner to a local user name or root.")
+	case strings.TrimSpace(o) != o:
+		diags.AddAttributeError(path.Root("owner"), "Invalid owner", "Write the owner without surrounding spaces.")
+	case dsmtask.IsRoot(o) && o != dsmtask.RootOwner:
+		diags.AddAttributeError(path.Root("owner"), "Invalid owner", "Write root in lower case: "+strconv.Quote(dsmtask.RootOwner)+".")
 	}
 
 	return diags
 }
 
-// rootWarning is shown on every plan that creates or changes a root-owned
-// task.
-func rootWarning(diags *diag.Diagnostics, name string) {
-	diags.AddWarning("The task's script runs as root",
-		fmt.Sprintf("The task %q is owned by root: its script runs with full control of DSM, and whoever can change the script, "+
-			"in Terraform or in DSM, controls the NAS. Each write confirms the provider's password with DSM again.", name))
+// mayHaveApplied reports whether DSM may have acted on a write that answered
+// err.
+func mayHaveApplied(err error) bool {
+	return err == nil || client.OutcomeUnknown(err)
 }
 
 // notificationModel is the optional mail notification of a task.
@@ -74,7 +78,7 @@ func notificationAttribute() schema.SingleNestedAttribute {
 		Optional: true,
 		Attributes: map[string]schema.Attribute{
 			"emails": schema.ListAttribute{
-				Description: "Addresses to notify; at least one, each without a comma or surrounding spaces.",
+				Description: "Addresses to notify, each without a comma or surrounding spaces. DSM also stores an empty list.",
 				Required:    true,
 				ElementType: types.StringType,
 			},
@@ -97,7 +101,7 @@ type notification struct {
 
 // readNotification reads a notification block; null is off.
 func readNotification(ctx context.Context, v types.Object) (notification, diag.Diagnostics) {
-	if v.IsNull() || v.IsUnknown() {
+	if !kit.Known(v) {
 		return notification{}, nil
 	}
 
@@ -118,17 +122,13 @@ func readNotification(ctx context.Context, v types.Object) (notification, diag.D
 func checkNotification(ctx context.Context, v types.Object) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	if v.IsNull() || v.IsUnknown() {
+	if !kit.Known(v) {
 		return diags
 	}
 
 	var n notificationModel
 	if diags.Append(v.As(ctx, &n, basetypes.ObjectAsOptions{})...); diags.HasError() || n.Emails.IsUnknown() {
 		return diags
-	}
-
-	if len(n.Emails.Elements()) == 0 {
-		diags.AddAttributeError(path.Root("notification").AtName("emails"), "No addresses", "List at least one address to notify, or remove the notification block.")
 	}
 
 	for _, e := range n.Emails.Elements() {
@@ -142,6 +142,16 @@ func checkNotification(ctx context.Context, v types.Object) diag.Diagnostics {
 	}
 
 	return diags
+}
+
+// notificationMatches reports whether the notification DSM shows, in the
+// fields of its reply, is the one want wrote.
+func notificationMatches(on *bool, mail *string, onlyOnError *bool, want notification) bool {
+	if shown := on != nil && *on; shown != want.On {
+		return false
+	}
+
+	return !want.On || (mail != nil && *mail == strings.Join(want.Emails, ",") && onlyOnError != nil && *onlyOnError == want.OnlyOnError)
 }
 
 // notificationValue is the state of a notification as DSM holds it: null
@@ -170,16 +180,19 @@ func notificationValue(on bool, mail string, onlyOnError bool) (types.Object, di
 	return obj, diags
 }
 
-// scriptAttributes are the script attributes both script resources share.
-func scriptAttributes(attrs map[string]schema.Attribute) {
+// scriptAttributes adds the script attributes both script resources share to
+// attrs. note ends the description of script.
+func scriptAttributes(attrs map[string]schema.Attribute, note string) {
 	attrs["script"] = schema.StringAttribute{
-		Description: "The script DSM runs with its shell, as the task's owner; at most 8192 bytes. Exactly one of `script` and " +
-			"`script_wo` is required. It is kept in state and refreshed from DSM, so an edit made in DSM shows as a diff.",
+		Description: "The script DSM runs with its shell, as the task's owner. Exactly one of `script` and " +
+			"`script_wo` is required. It is kept in state and refreshed from DSM, so an edit made in DSM shows as a diff. " + note,
 		Optional: true,
 	}
 	attrs["script_wo"] = schema.StringAttribute{
-		Description: "The script, write-only: never stored in state or plans, for a script that embeds a secret. It is sent on create " +
-			"and whenever `script_wo_version` changes, so an edit made in DSM is not detected.",
+		Description: "The script, write-only: the configured value is never stored in state or plans, for a script that embeds a " +
+			"secret. It is sent on create and whenever `script_wo_version` changes, so an edit made in DSM is not detected. " +
+			"Importing a task is the exception: it reads the script DSM holds into `script`, so that script is in the plan of the " +
+			"import, and in state until the next apply. Change a secret the script embeds after importing it.",
 		Optional:  true,
 		WriteOnly: true,
 		Sensitive: true,
@@ -188,18 +201,6 @@ func scriptAttributes(attrs map[string]schema.Attribute) {
 		Description: "Version of `script_wo`. Change it to send the script again. Required with `script_wo`.",
 		Optional:    true,
 	}
-}
-
-// withNote appends note to a string attribute's description.
-func withNote(a schema.Attribute, note string) schema.Attribute {
-	s, ok := a.(schema.StringAttribute)
-	if !ok {
-		return a
-	}
-
-	s.Description += note
-
-	return s
 }
 
 // checkScript checks the script attributes of a configuration.
@@ -215,17 +216,22 @@ func checkScript(script, scriptWO types.String, version types.Int64) diag.Diagno
 		diags.AddAttributeError(path.Root("script"), "Missing script", "Set exactly one of script and script_wo.")
 	case !script.IsNull() && !scriptWO.IsNull():
 		diags.AddAttributeError(path.Root("script_wo"), "Conflicting script", "Set exactly one of script and script_wo.")
-	case !scriptWO.IsNull() && version.IsNull():
-		diags.AddAttributeError(path.Root("script_wo_version"), "Missing script_wo_version",
-			"Set script_wo_version together with script_wo, and change it whenever the script should be sent again.")
-	case scriptWO.IsNull() && !version.IsNull() && !version.IsUnknown():
-		diags.AddAttributeError(path.Root("script_wo_version"), "script_wo_version without script_wo",
-			"script_wo_version only means something together with script_wo.")
+	default:
+		kit.CheckSecretVersion("script_wo", scriptWO, version, &diags)
 	}
 
+	return diags
+}
+
+// checkScriptLength checks the script of a scheduled task is not longer than
+// DSM keeps. DSM stores a triggered task's script whatever its length.
+func checkScriptLength(script, scriptWO types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+
 	for name, v := range map[string]types.String{"script": script, "script_wo": scriptWO} {
-		if !v.IsNull() && len(v.ValueString()) > dsmtask.MaxScript {
-			diags.AddAttributeError(path.Root(name), "Script too long", fmt.Sprintf("A task's script is at most %d bytes long.", dsmtask.MaxScript))
+		if kit.Known(v) && len(v.ValueString()) > dsmtask.MaxScript {
+			diags.AddAttributeError(path.Root(name), "Script too long",
+				fmt.Sprintf("A scheduled task's script is at most %d bytes long.", dsmtask.MaxScript))
 		}
 	}
 
@@ -256,5 +262,30 @@ func scriptToSend(ctx context.Context, config tfsdk.Config, planScript types.Str
 	return current, nil
 }
 
-const ownerDescription = "The account the script runs as: a local user name, or `root`, in lower case, which needs `allow_root_tasks` " +
-	"and makes every write confirm the provider's password with DSM again. Changed in place."
+// scriptMode is how state holds a task's script: Keep keeps the script DSM
+// shows; without it the script stays null, as it does while it is managed
+// write-only. Version is script_wo_version.
+type scriptMode struct {
+	Keep    bool
+	Version types.Int64
+}
+
+// scriptModeAfter is the script mode state takes after a set. sent is the
+// script the set sent, writeErr its error, and shown the script a read-back
+// showed last, or nil when none saw the task.
+//
+// State takes the planned mode once DSM shows the script sent; until then it
+// keeps the prior one, so the next apply sends the script again. A write-only
+// script DSM did not show may still be applied later, so state then keeps no
+// script: a read never copies a write-only script into state.
+func scriptModeAfter(planned, prior scriptMode, sent string, shown *string, writeErr error) scriptMode {
+	if shown != nil && *shown == sent {
+		return planned
+	}
+
+	if !planned.Keep && mayHaveApplied(writeErr) {
+		prior.Keep = false
+	}
+
+	return prior
+}

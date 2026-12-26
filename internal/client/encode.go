@@ -32,9 +32,9 @@ func (f Format) String() string {
 	return "JSON"
 }
 
-// Params are a method's parameters. Values may be string, Secret, bool, the
-// integer types, json.RawMessage, or (FormatJSON only) anything encoding/json
-// can marshal. A Secret must be a parameter of its own: inside a list or an
+// Params are a method's parameters. Values may be string, Secret, int or int64
+// and, for FormatJSON only, json.RawMessage or anything encoding/json can
+// marshal. A Secret must be a parameter of its own: inside a list or an
 // object it fails to encode.
 type Params map[string]any
 

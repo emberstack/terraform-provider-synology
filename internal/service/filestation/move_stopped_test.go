@@ -32,7 +32,7 @@ func movedKinds() []movedObject {
 			body:     "  content = \"mine\"\n",
 			fill:     func(*dsmfake.Fake, string) {},
 			stranger: func(f *dsmfake.Fake, p string) { f.AddFile(p, []byte("other")) },
-			holds:    func(f *dsmfake.Fake, p, want string) resource.TestCheckFunc { return fileHolds(f, p, want) },
+			holds:    fileContentIs,
 		},
 		movedObject{
 			name: "image", kind: "file", typ: "synology_filestation_iso", x: "x.iso", y: "y.iso",
@@ -41,7 +41,7 @@ func movedKinds() []movedObject {
 			stranger: func(f *dsmfake.Fake, p string) { f.AddFile(p, []byte("other")) },
 			holds: func(f *dsmfake.Fake, p, want string) resource.TestCheckFunc {
 				if want == "other" {
-					return fileHolds(f, p, want)
+					return fileContentIs(f, p, want)
 				}
 
 				return func(*terraform.State) error {
@@ -69,14 +69,16 @@ func boundByTimeKinds() []movedObject {
 				f.AddFolder(p)
 				f.AddFile(p+"/DATA.txt", []byte("other"))
 			},
-			holds: func(f *dsmfake.Fake, p, want string) resource.TestCheckFunc { return fileHolds(f, p+"/DATA.txt", want) },
+			holds: func(f *dsmfake.Fake, p, want string) resource.TestCheckFunc {
+				return fileContentIs(f, p+"/DATA.txt", want)
+			},
 		},
 		{
 			name: "write-only file", kind: "file", typ: "synology_filestation_file", x: "x.txt", y: "y.txt",
 			body:     "  content_wo         = \"mine\"\n  content_wo_version = 1\n",
 			fill:     func(*dsmfake.Fake, string) {},
 			stranger: func(f *dsmfake.Fake, p string) { f.AddFile(p, []byte("other")) },
-			holds:    func(f *dsmfake.Fake, p, want string) resource.TestCheckFunc { return fileHolds(f, p, want) },
+			holds:    fileContentIs,
 		},
 	}
 }
@@ -88,6 +90,21 @@ func (k movedObject) config(f *dsmfake.Fake, p string) string {
 
 func (k movedObject) address() string {
 	return k.typ + ".test"
+}
+
+// undoStep makes the next request to step, which takes the object from from to
+// to, come to nothing: right after it, the object is back at from and a
+// stranger stands at to. The provider sees a step DSM acknowledged and did not
+// apply, or, with lostReply, one whose reply was lost.
+func (k movedObject) undoStep(f *dsmfake.Fake, step, from, to string, lostReply bool) {
+	f.AfterOnce(step, func() {
+		f.MovePath(to, from)
+		k.stranger(f, to)
+	})
+
+	if lostReply {
+		f.FailAfterOnce(step, 100)
+	}
 }
 
 // A move and rename in one apply (/a/x to /b/y) while /b/x holds a stranger
@@ -141,7 +158,7 @@ func TestFileStationMoveStoppedNeverFollowsToTheTakenPlace(t *testing.T) {
 						{Config: k.config(f, from), Check: func(*terraform.State) error {
 							k.fill(f, from)
 							k.stranger(f, taken)
-							sameSecond(f, from, taken)
+							setSameSecond(f, from, taken)
 
 							return nil
 						}},
@@ -210,7 +227,7 @@ func TestFileStationMoveWithoutRefreshNeverTakesTheOldNameElsewhere(t *testing.T
 					{Config: k.config(f, from), Check: func(*terraform.State) error {
 						k.fill(f, from)
 						k.stranger(f, taken)
-						sameSecond(f, from, taken)
+						setSameSecond(f, from, taken)
 
 						return nil
 					}},
@@ -290,14 +307,14 @@ resource "synology_filestation_folder" "child" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_filestation_folder.root", "path", "/tfacc-s/q/app"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.child", "path", "/tfacc-s/q/app/a"),
-					fileHolds(f, "/tfacc-s/q/app/a/A.txt", "a"),
+					fileContentIs(f, "/tfacc-s/q/app/a/A.txt", "a"),
 				),
 			},
 			{
 				Config: config("/tfacc-s/q/app", "renamed"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_filestation_folder.child", "path", "/tfacc-s/q/app/renamed"),
-					fileHolds(f, "/tfacc-s/q/app/renamed/A.txt", "a"),
+					fileContentIs(f, "/tfacc-s/q/app/renamed/A.txt", "a"),
 					pathGone(f, "/tfacc-s/q/app/a"),
 				),
 			},
@@ -504,7 +521,7 @@ func TestFileStationMoveStoppedBesideASiblingOfItsSecondIsFollowed(t *testing.T)
 							k.fill(f, from)
 							k.stranger(f, taken)
 							k.stranger(f, sibling)
-							sameSecond(f, from, sibling)
+							setSameSecond(f, from, sibling)
 
 							return nil
 						}},
@@ -576,7 +593,7 @@ func TestFileStationMoveWithoutRefreshSkipsTheOtherType(t *testing.T) {
 					{Config: k.config(f, from), Check: func(*terraform.State) error {
 						k.fill(f, from)
 						other.stranger(f, taken)
-						sameSecond(f, from, taken)
+						setSameSecond(f, from, taken)
 
 						return nil
 					}},
@@ -652,11 +669,10 @@ func TestFileStationMoveSecondStepIgnoredNeverTakesAStranger(t *testing.T) {
 
 // A folder's one-step move (a rename, or a move under the same name) does
 // nothing: DSM acknowledges the rename without applying it, or the step's
-// reply is lost. Right before the step, someone takes the planned path with
-// a folder of another second. The folder is still at its old path, so the
-// move is not done, and the stranger at the planned path is never taken for
-// it: state keeps the old path, and the stranger keeps its data, also
-// through the destroy.
+// reply is lost, and someone takes the planned path with a folder of another
+// second. The folder is still at its old path, so the move is not done, and
+// the stranger at the planned path is never taken for it: state keeps the old
+// path, and the stranger keeps its data, also through the destroy.
 func TestFileStationMoveOneStepDidNothingNeverTakesAStranger(t *testing.T) {
 	t.Parallel()
 
@@ -664,12 +680,12 @@ func TestFileStationMoveOneStepDidNothingNeverTakesAStranger(t *testing.T) {
 
 	cases := []struct {
 		name, to, method string
-		ignore           bool
+		lostReply        bool
 		err              string
 	}{
-		{"rename/acknowledged, not applied", "/tfacc-s/a/y", "SYNO.FileStation.Rename.rename", true, "DSM accepted the move, but did not show it"},
-		{"rename/reply lost, nothing done", "/tfacc-s/a/y", "SYNO.FileStation.Rename.rename", false, "The move did not complete"},
-		{"move/reply lost, nothing done", "/tfacc-s/b/x", "SYNO.FileStation.CopyMove.start", false, "The move did not complete"},
+		{"rename/acknowledged, not applied", "/tfacc-s/a/y", "SYNO.FileStation.Rename.rename", false, "DSM accepted the move, but did not show it"},
+		{"rename/reply lost, nothing done", "/tfacc-s/a/y", "SYNO.FileStation.Rename.rename", true, "The move did not complete"},
+		{"move/reply lost, nothing done", "/tfacc-s/b/x", "SYNO.FileStation.CopyMove.start", true, "The move did not complete"},
 	}
 
 	for _, c := range cases {
@@ -690,17 +706,8 @@ func TestFileStationMoveOneStepDidNothingNeverTakesAStranger(t *testing.T) {
 						return nil
 					}},
 					{
-						PreConfig: func() {
-							// The mount check is the last read before the step.
-							f.AfterOnce("SYNO.FileStation.Mount.List.get", func() { k.stranger(f, c.to) })
-
-							if c.ignore {
-								f.IgnoreOnce(c.method)
-							} else {
-								f.FailOnce(c.method, 100)
-							}
-						},
-						Config: k.config(f, c.to),
+						PreConfig: func() { k.undoStep(f, c.method, from, c.to, c.lostReply) },
+						Config:    k.config(f, c.to),
 						ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)%s.*check\s+%q,\s+%q\s+in\s+DSM.*State\s+holds\s+%q`,
 							regexp.QuoteMeta(c.err), from, c.to, from)),
 					},
@@ -715,6 +722,201 @@ func TestFileStationMoveOneStepDidNothingNeverTakesAStranger(t *testing.T) {
 					},
 				},
 				CheckDestroy: k.holds(f, c.to, "other"),
+			})
+		})
+	}
+}
+
+// The folder /a/x is moved to /b/x outside Terraform (as a parent folder's
+// move would), and a plan made without a refresh moves it to /b/y. It is
+// found half way, at /b/x, and renamed from there in one step, which does
+// nothing (its reply lost, or acknowledged and not applied), and someone takes
+// /b/y with a folder of another second. The folder never left where the step
+// began, so the move is not done and the stranger at /b/y is never taken for
+// it: state follows the folder to /b/x.
+func TestFileStationMoveReadBackHalfWayNeverTakesAStranger(t *testing.T) {
+	t.Parallel()
+
+	k := boundByTimeKinds()[0]
+
+	for _, c := range []struct {
+		name      string
+		lostReply bool
+		err       string
+	}{
+		{"reply lost", true, "The move did not complete"},
+		{"acknowledged, not applied", false, "DSM accepted the move, but did not show it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/a")
+			f.AddFolder("/tfacc-s/b")
+
+			from, halfWay, to := "/tfacc-s/a/x", "/tfacc-s/b/x", "/tfacc-s/b/y"
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+				Steps: []resource.TestStep{
+					{Config: k.config(f, from), Check: func(*terraform.State) error {
+						k.fill(f, from)
+						return nil
+					}},
+					{
+						PreConfig: func() {
+							f.MovePath(from, halfWay)
+							k.undoStep(f, "SYNO.FileStation.Rename.rename", halfWay, to, c.lostReply)
+						},
+						Config:      k.config(f, to),
+						ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)%s.*State\s+holds\s+%q`, regexp.QuoteMeta(c.err), halfWay)),
+					},
+					{
+						RefreshState:       true,
+						ExpectNonEmptyPlan: true,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(k.address(), "path", halfWay),
+							k.holds(f, halfWay, "mine"),
+							k.holds(f, to, "other"),
+						),
+					},
+				},
+				CheckDestroy: k.holds(f, to, "other"),
+			})
+		})
+	}
+}
+
+// A move and rename in one apply (/a/x to /b/y), moved first. The rename to
+// /b/y is refused because something took /b/y right after the move. That
+// entry binds as the object (the object's second, or for a file bound by its
+// content, the object's content), but no step of this apply can have put the
+// object at /b/y: DSM refused the only step that would have. The object is at
+// /b/x, where the move left it, so state must follow it there, and the entry
+// at /b/y must be left alone.
+func TestFileStationMoveRefusedStepNeverCountsThePlannedPath(t *testing.T) {
+	t.Parallel()
+
+	kinds := movedKinds()
+	folder, content := kinds[0], kinds[2]
+
+	cases := []struct {
+		name  string
+		k     movedObject
+		taker func(f *dsmfake.Fake, via, to string)
+	}{
+		{"folder/same second", folder, func(f *dsmfake.Fake, via, to string) {
+			folder.stranger(f, to)
+			setSameSecond(f, via, to)
+		}},
+		{"file/same content", content, func(f *dsmfake.Fake, _, to string) {
+			f.AddFile(to, []byte("mine"))
+		}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			k := c.k
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/a")
+			f.AddFolder("/tfacc-s/b")
+
+			from, via, to := "/tfacc-s/a/"+k.x, "/tfacc-s/b/"+k.x, "/tfacc-s/b/"+k.y
+			want := "other"
+
+			if k.name == "file" {
+				want = "mine"
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: k.config(f, from), Check: func(*terraform.State) error {
+						k.fill(f, from)
+						return nil
+					}},
+					{
+						PreConfig:   func() { f.AfterOnce("SYNO.FileStation.CopyMove.start", func() { c.taker(f, via, to) }) },
+						Config:      k.config(f, to),
+						ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)Destination exists.*%q\s+is\s+not\s+renamed`, via)),
+					},
+					{
+						RefreshState:       true,
+						ExpectNonEmptyPlan: true,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(k.address(), "path", via),
+							k.holds(f, via, "mine"),
+							fileContentIs(f, takenFile(k, to), want),
+						),
+					},
+				},
+				CheckDestroy: fileContentIs(f, takenFile(k, to), want),
+			})
+		})
+	}
+}
+
+// takenFile is the file that holds the data of the entry at p.
+func takenFile(k movedObject, p string) string {
+	if k.kind == "folder" {
+		return p + "/DATA.txt"
+	}
+
+	return p
+}
+
+// The object /a/x is renamed to /a/y outside Terraform, and /a also holds an
+// entry of the other type created in the object's second. A plan made
+// without a refresh moves the object to /b/y. Under a name that is not its
+// own, the object binds only when nothing else in its folder was created in
+// that second, whatever its type: the move is refused, and nothing is moved.
+func TestFileStationMoveSiblingOfTheOtherTypeStillCrowds(t *testing.T) {
+	t.Parallel()
+
+	kinds := boundByTimeKinds()
+
+	for i, k := range kinds {
+		other := kinds[1-i]
+
+		t.Run(k.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/a")
+			f.AddFolder("/tfacc-s/b")
+
+			from, renamed, sibling, to := "/tfacc-s/a/"+k.x, "/tfacc-s/a/"+k.y, "/tfacc-s/a/sibling", "/tfacc-s/b/"+k.y
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+				Steps: []resource.TestStep{
+					{Config: k.config(f, from), Check: func(*terraform.State) error {
+						k.fill(f, from)
+						other.stranger(f, sibling)
+						setSameSecond(f, from, sibling)
+
+						return nil
+					}},
+					{
+						PreConfig:   func() { f.MovePath(from, renamed) },
+						Config:      k.config(f, to),
+						ExpectError: regexp.MustCompile(`(?s)Cannot tell the moved .* apart.*holds\s+more\s+than\s+one\s+entry\s+created\s+in\s+the\s+same\s+second`),
+					},
+					{
+						RefreshState:       true,
+						ExpectNonEmptyPlan: true,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							k.holds(f, renamed, "mine"),
+							other.holds(f, sibling, "other"),
+							pathGone(f, to),
+						),
+					},
+				},
 			})
 		})
 	}

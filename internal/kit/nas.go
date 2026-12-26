@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+
+	"github.com/emberstack/terraform-provider-synology/internal/client"
 )
 
 // Every resource is bound to the NAS it was created on or imported from: its
@@ -37,10 +39,11 @@ const nasKey = "synology_nas"
 type NASIdentity func(ctx context.Context) (model, serial string, err error)
 
 // nasCache holds the digest of the NAS the provider reaches once it has been
-// read. A failed read is not kept, so the next operation tries again.
+// read. Operations that need it during a read share the read's result. A failed
+// read is not kept, so a later operation tries again.
 type nasCache struct {
-	mu     sync.Mutex
-	digest string
+	digest atomic.Pointer[string]
+	read   client.Flight[string]
 }
 
 var errNoSerial = &Problem{What: "DSM reports no serial number (Control Panel > Info Center), so the provider cannot tell which NAS it reaches"}
@@ -54,18 +57,28 @@ func NASDigest(model, serial string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// nas returns the digest of the NAS the provider reaches, or "" when the
+// nasDigest returns the digest of the NAS the provider reaches, or "" when the
 // provider has no way to tell (no Identify).
-func (p *ProviderData) nas(ctx context.Context) (string, error) {
+func (p *ProviderData) nasDigest(ctx context.Context) (string, error) {
 	if p.Identify == nil {
 		return "", nil
 	}
 
-	p.nasCache.mu.Lock()
-	defer p.nasCache.mu.Unlock()
+	if digest := p.nasCache.digest.Load(); digest != nil {
+		return *digest, nil
+	}
 
-	if p.nasCache.digest != "" {
-		return p.nasCache.digest, nil
+	digest, err := p.nasCache.read.Do(ctx, p.readNASDigest)
+	if err != nil && ctx.Err() != nil {
+		return "", Problemf("stopped waiting for DSM to say which NAS it is: %s", ctx.Err())
+	}
+
+	return digest, err
+}
+
+func (p *ProviderData) readNASDigest(ctx context.Context) (string, error) {
+	if digest := p.nasCache.digest.Load(); digest != nil {
+		return *digest, nil
 	}
 
 	model, serial, err := p.Identify(ctx)
@@ -77,9 +90,10 @@ func (p *ProviderData) nas(ctx context.Context) (string, error) {
 		return "", errNoSerial
 	}
 
-	p.nasCache.digest = NASDigest(model, serial)
+	digest := NASDigest(model, serial)
+	p.nasCache.digest.Store(&digest)
 
-	return p.nasCache.digest, nil
+	return digest, nil
 }
 
 // nasBinding is the binding as private state keeps it.
@@ -138,12 +152,11 @@ func isDigest(s string) bool {
 	return err == nil
 }
 
-// Bindable reports why BindToNAS cannot wrap r, or nil. The wrapper forwards
-// Configure, ImportState, IdentitySchema, ModifyPlan and ValidateConfig, so r
-// must implement the first three and none of the interfaces it does not
-// forward.
+// Bindable reports why BindToNAS cannot wrap r, or nil: r must implement
+// Configure, ImportState and IdentitySchema, which the wrapper calls without
+// asking. It forwards every other optional method of a resource when r has it.
 func Bindable(r resource.Resource) error {
-	var missing, extra []string
+	var missing []string
 
 	if _, ok := r.(resource.ResourceWithConfigure); !ok {
 		missing = append(missing, "Configure")
@@ -157,27 +170,11 @@ func Bindable(r resource.Resource) error {
 		missing = append(missing, "IdentitySchema")
 	}
 
-	if _, ok := r.(resource.ResourceWithMoveState); ok {
-		extra = append(extra, "MoveState")
-	}
-
-	if _, ok := r.(resource.ResourceWithUpgradeState); ok {
-		extra = append(extra, "UpgradeState")
-	}
-
-	if _, ok := r.(resource.ResourceWithUpgradeIdentity); ok {
-		extra = append(extra, "UpgradeIdentity")
-	}
-
-	if _, ok := r.(resource.ResourceWithConfigValidators); ok {
-		extra = append(extra, "ConfigValidators")
-	}
-
-	if len(missing) == 0 && len(extra) == 0 {
+	if len(missing) == 0 {
 		return nil
 	}
 
-	return fmt.Errorf("%T: the NAS binding needs %v and does not forward %v", r, missing, extra)
+	return fmt.Errorf("%T: the NAS binding needs %v", r, missing)
 }
 
 // BindToNAS wraps a resource constructor so every resource it makes is bound
@@ -200,11 +197,15 @@ type nasBound struct {
 }
 
 var (
-	_ resource.ResourceWithConfigure      = (*nasBound)(nil)
-	_ resource.ResourceWithImportState    = (*nasBound)(nil)
-	_ resource.ResourceWithIdentity       = (*nasBound)(nil)
-	_ resource.ResourceWithModifyPlan     = (*nasBound)(nil)
-	_ resource.ResourceWithValidateConfig = (*nasBound)(nil)
+	_ resource.ResourceWithConfigure        = (*nasBound)(nil)
+	_ resource.ResourceWithImportState      = (*nasBound)(nil)
+	_ resource.ResourceWithIdentity         = (*nasBound)(nil)
+	_ resource.ResourceWithModifyPlan       = (*nasBound)(nil)
+	_ resource.ResourceWithValidateConfig   = (*nasBound)(nil)
+	_ resource.ResourceWithConfigValidators = (*nasBound)(nil)
+	_ resource.ResourceWithUpgradeState     = (*nasBound)(nil)
+	_ resource.ResourceWithUpgradeIdentity  = (*nasBound)(nil)
+	_ resource.ResourceWithMoveState        = (*nasBound)(nil)
 )
 
 // Unwrap returns the wrapped resource.
@@ -235,15 +236,55 @@ func (b *nasBound) ValidateConfig(ctx context.Context, req resource.ValidateConf
 	}
 }
 
-// current returns the digest of the NAS the provider reaches, or "" when the
+func (b *nasBound) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
+	if r, ok := b.inner.(resource.ResourceWithConfigValidators); ok {
+		return r.ConfigValidators(ctx)
+	}
+
+	return nil
+}
+
+// UpgradeState and UpgradeIdentity leave the binding alone: upgraded state keeps
+// its private state. Without an upgrader, or a mover, the framework refuses the
+// operation, as it does for a resource that lacks the method.
+func (b *nasBound) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	if r, ok := b.inner.(resource.ResourceWithUpgradeState); ok {
+		return r.UpgradeState(ctx)
+	}
+
+	return nil
+}
+
+func (b *nasBound) UpgradeIdentity(ctx context.Context) map[int64]resource.IdentityUpgrader {
+	if r, ok := b.inner.(resource.ResourceWithUpgradeIdentity); ok {
+		return r.UpgradeIdentity(ctx)
+	}
+
+	return nil
+}
+
+// MoveState hands over the resource's movers as they are. The framework starts
+// a mover's target private state empty, so a move drops the binding, and the
+// moved resource would be bound to whichever NAS is reached next. No resource
+// has a mover yet: the first that gets one must carry nasKey (synology_nas)
+// over from the source's private state.
+func (b *nasBound) MoveState(ctx context.Context) []resource.StateMover {
+	if r, ok := b.inner.(resource.ResourceWithMoveState); ok {
+		return r.MoveState(ctx)
+	}
+
+	return nil
+}
+
+// currentDigest returns the digest of the NAS the provider reaches, or "" when the
 // binding is off (no provider data, or no way to tell). ok is false after an
 // error.
-func (b *nasBound) current(ctx context.Context, diags *diag.Diagnostics) (digest string, ok bool) {
+func (b *nasBound) currentDigest(ctx context.Context, diags *diag.Diagnostics) (digest string, ok bool) {
 	if b.data == nil {
 		return "", true
 	}
 
-	digest, err := b.data.nas(ctx)
+	digest, err := b.data.nasDigest(ctx)
 	if err != nil {
 		AddError(diags, "Cannot tell which NAS the provider reaches", err)
 		return "", false
@@ -252,14 +293,14 @@ func (b *nasBound) current(ctx context.Context, diags *diag.Diagnostics) (digest
 	return digest, true
 }
 
-// check refuses a resource bound to another NAS than the one the provider
+// checkBinding refuses a resource bound to another NAS than the one the provider
 // reaches, and binds one that has no binding (or is rebound) in to. It
 // reports whether the operation may go on.
-func (b *nasBound) check(ctx context.Context, from PrivateReader, to PrivateWriter, diags *diag.Diagnostics) bool {
+func (b *nasBound) checkBinding(ctx context.Context, from PrivateReader, to PrivateWriter, diags *diag.Diagnostics) bool {
 	var local diag.Diagnostics
 	defer func() { diags.Append(local...) }()
 
-	digest, ok := b.current(ctx, &local)
+	digest, ok := b.currentDigest(ctx, &local)
 	if !ok {
 		return false
 	}
@@ -296,7 +337,7 @@ func (b *nasBound) check(ctx context.Context, from PrivateReader, to PrivateWrit
 }
 
 func (b *nasBound) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	digest, ok := b.current(ctx, &resp.Diagnostics)
+	digest, ok := b.currentDigest(ctx, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -313,7 +354,7 @@ func (b *nasBound) Create(ctx context.Context, req resource.CreateRequest, resp 
 }
 
 func (b *nasBound) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	if !b.check(ctx, req.Private, resp.Private, &resp.Diagnostics) {
+	if !b.checkBinding(ctx, req.Private, resp.Private, &resp.Diagnostics) {
 		return
 	}
 
@@ -327,11 +368,11 @@ func (b *nasBound) Read(ctx context.Context, req resource.ReadRequest, resp *res
 func (b *nasBound) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	switch {
 	case !req.State.Raw.IsNull():
-		if !b.check(ctx, req.Private, resp.Private, &resp.Diagnostics) {
+		if !b.checkBinding(ctx, req.Private, resp.Private, &resp.Diagnostics) {
 			return
 		}
 	case !req.Plan.Raw.IsNull():
-		digest, ok := b.current(ctx, &resp.Diagnostics)
+		digest, ok := b.currentDigest(ctx, &resp.Diagnostics)
 		if !ok {
 			return
 		}
@@ -349,7 +390,7 @@ func (b *nasBound) ModifyPlan(ctx context.Context, req resource.ModifyPlanReques
 }
 
 func (b *nasBound) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	if !b.check(ctx, req.Private, resp.Private, &resp.Diagnostics) {
+	if !b.checkBinding(ctx, req.Private, resp.Private, &resp.Diagnostics) {
 		resp.State.Raw = req.State.Raw.Copy()
 		return
 	}
@@ -358,7 +399,7 @@ func (b *nasBound) Update(ctx context.Context, req resource.UpdateRequest, resp 
 }
 
 func (b *nasBound) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	if !b.check(ctx, req.Private, nil, &resp.Diagnostics) {
+	if !b.checkBinding(ctx, req.Private, nil, &resp.Diagnostics) {
 		return
 	}
 
@@ -366,7 +407,7 @@ func (b *nasBound) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 }
 
 func (b *nasBound) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	digest, ok := b.current(ctx, &resp.Diagnostics)
+	digest, ok := b.currentDigest(ctx, &resp.Diagnostics)
 	if !ok {
 		return
 	}

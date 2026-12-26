@@ -11,15 +11,15 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*firewallGeoipCountriesDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*firewallGeoIPCountriesDataSource)(nil)
 
-// NewFirewallGeoipCountriesDataSource returns the
+// NewFirewallGeoIPCountriesDataSource returns the
 // synology_firewall_geoip_countries data source.
-func NewFirewallGeoipCountriesDataSource() datasource.DataSource {
-	return &firewallGeoipCountriesDataSource{}
+func NewFirewallGeoIPCountriesDataSource() datasource.DataSource {
+	return &firewallGeoIPCountriesDataSource{}
 }
 
-type firewallGeoipCountriesDataSource struct {
+type firewallGeoIPCountriesDataSource struct {
 	data *kit.ProviderData
 }
 
@@ -27,11 +27,11 @@ type codesModel struct {
 	Codes []types.String `tfsdk:"codes"`
 }
 
-func (d *firewallGeoipCountriesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *firewallGeoIPCountriesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_firewall_geoip_countries"
 }
 
-func (d *firewallGeoipCountriesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *firewallGeoIPCountriesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Lists the countries DSM's GeoIP database knows, which firewall rules can match by location. The address " +
 			"ranges of each country are not read: they are too large for state.",
@@ -45,13 +45,13 @@ func (d *firewallGeoipCountriesDataSource) Schema(_ context.Context, _ datasourc
 	}
 }
 
-func (d *firewallGeoipCountriesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *firewallGeoIPCountriesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *firewallGeoipCountriesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *firewallGeoIPCountriesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	codes, err := dsmsecurity.CountryCodes(ctx, d.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM GeoIP countries", err)

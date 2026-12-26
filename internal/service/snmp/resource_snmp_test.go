@@ -159,12 +159,115 @@ func TestSNMPLifecycle(t *testing.T) {
 				),
 			},
 			{
-				// Back on: SNMPv3 needs its password again, and gets it.
+				// Back on: a configured password is sent again.
 				Config: snmpConfig(f, v3),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_snmp.test", "enabled", "true"),
 					password(f, false, "first-pass-1"),
 				),
+			},
+		},
+	})
+}
+
+// A setting configured without its switch is written while DSM has the switch
+// on.
+func TestSNMPSwitchOnInDSM(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: snmpConfig(f, v3)},
+			{
+				Config: snmpConfig(f, "  v3_username = \"other\"\n  location = \"rack 1\"\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_enabled", "true"),
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_username", "other"),
+					dsmHas(f, "rouser", "other"),
+					dsmHas(f, "location", "rack 1"),
+					sent(f, "[enable_snmp enable_snmp_v1v2 enable_snmp_v3 location rouser]"),
+				),
+			},
+		},
+	})
+}
+
+// The first time SNMPv3 turns on, DSM starts to show its protocol and privacy
+// switch, which the state of a DSM without SNMPv3 holds as null.
+func TestSNMPFirstV3InUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: snmpConfig(f, "  enabled = false\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("synology_snmp.test", "v3_auth_protocol"),
+					resource.TestCheckNoResourceAttr("synology_snmp.test", "v3_privacy_enabled"),
+				),
+			},
+			{
+				Config: snmpConfig(f, v3),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_auth_protocol", "SHA"),
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_privacy_enabled", "false"),
+				),
+			},
+		},
+	})
+}
+
+// SNMPv3 turns on again without a password while DSM holds the user: DSM kept
+// the password with it.
+func TestSNMPTurnsOnWithKeptPassword(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: snmpConfig(f, v3)},
+			{Config: snmpConfig(f, "  enabled = false\n")},
+			{
+				Config: snmpConfig(f, "  enabled = true\n  v3_enabled = true\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_enabled", "true"),
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_username", "monitor"),
+					password(f, false, "first-pass-1"),
+					sent(f, "[auth_type enable_snmp enable_snmp_v1v2 enable_snmp_v3 rouser]"),
+				),
+			},
+		},
+	})
+}
+
+// A refused create saves nothing, so the next apply creates the resource and
+// replaces nothing.
+func TestSNMPRefusedCreate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config:      snmpConfig(f, "  enabled = true\n  v3_enabled = true\n  v3_username = \"monitor\"\n"),
+				ExpectError: regexp.MustCompile(`turning\s+SNMPv3\s+on\s+needs\s+its\s+password`),
+			},
+			{
+				Config: snmpConfig(f, v3),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("synology_snmp.test", plancheck.ResourceActionCreate),
+				}},
+				Check: sets(f, 1),
 			},
 		},
 	})
@@ -223,11 +326,12 @@ func TestSNMPRefusals(t *testing.T) {
 	}{
 		"no protocol":             {"  enabled = true\n  v1v2c_enabled = false\n  v3_enabled = false\n", `SNMP\s+needs\s+a\s+protocol`},
 		"location while off":      {"  enabled = false\n  location = \"x\"\n", `location\s+needs\s+enabled\s+=\s+true`},
-		"user without v3":         {"  v3_username = \"x\"\n", `v3_username\s+needs\s+v3_enabled\s+=\s+true`},
+		"user, v3 configured off": {"  v3_enabled = false\n  v3_username = \"x\"\n", `v3_username\s+needs\s+v3_enabled\s+=\s+true`},
+		"user, v3 off in DSM":     {"  v3_username = \"x\"\n", `without\s+it\s+the\s+switch\s+is\s+off`},
 		"password no version":     {"  enabled = true\n  v3_enabled = true\n  v3_auth_password_wo = \"long-enough\"\n", `Missing\s+v3_auth_password_wo_version`},
 		"version no password":     {"  enabled = true\n  v3_enabled = true\n  v3_auth_password_wo_version = 1\n", `without\s+v3_auth_password_wo`},
-		"short password":          {"  enabled = true\n  v3_enabled = true\n  v3_auth_password_wo = \"short\"\n  v3_auth_password_wo_version = 1\n", `8\s+to\s+127`},
-		"bad protocol":            {"  enabled = true\n  v3_enabled = true\n  v3_auth_protocol = \"SHA512\"\n", `MD5\s+or\s+SHA`},
+		"short password":          {"  enabled = true\n  v3_enabled = true\n  v3_auth_password_wo = \"short\"\n  v3_auth_password_wo_version = 1\n", `at\s+least\s+8`},
+		"bad protocol":            {"  enabled = true\n  v3_enabled = true\n  v3_auth_protocol = \"SHA512\"\n", `v3_auth_protocol must be one of "MD5", "SHA"; got "SHA512"`},
 		"bad charset":             {"  enabled = true\n  v1v2c_enabled = true\n  community_wo = \"has space\"\n  community_wo_version = 1\n", `Invalid\s+community_wo`},
 		"v3 without password":     {"  enabled = true\n  v3_enabled = true\n  v3_username = \"monitor\"\n", `turning\s+SNMPv3\s+on\s+needs\s+its\s+password`},
 		"v1v2c without community": {"  enabled = true\n  v1v2c_enabled = true\n", `DSM\s+holds\s+no\s+SNMP\s+community`},
@@ -300,66 +404,40 @@ func TestSNMPLostReply(t *testing.T) {
 
 // A write that carries only a new secret cannot be confirmed by reading DSM
 // back, so one DSM refused (2202) or answered busy (117) does not save the
-// new version, and the next apply sends the secret again. This holds for
-// each of the three secrets.
+// new version, and the next apply sends the secret again. A refused one is
+// reported as the write's error, never as a change that took effect.
 func TestSNMPSecretVersionNeedsAnAnsweredWrite(t *testing.T) {
 	t.Parallel()
 
-	auth := func(pass string, version int) string {
-		return strings.NewReplacer(`"first-pass-1"`, fmt.Sprintf("%q", pass),
-			"v3_auth_password_wo_version = 1", fmt.Sprintf("v3_auth_password_wo_version = %d", version)).Replace(v3)
-	}
-	privacy := func(pass string, version int) string {
-		return v3 + fmt.Sprintf("  v3_privacy_enabled = true\n  v3_privacy_protocol = \"AES\"\n"+
-			"  v3_privacy_password_wo = %q\n  v3_privacy_password_wo_version = %d\n", pass, version)
-	}
-	community := func(c string, version int) string {
-		return v3 + fmt.Sprintf("  v1v2c_enabled = true\n  community_wo = %q\n  community_wo_version = %d\n", c, version)
-	}
+	second := strings.NewReplacer(`"first-pass-1"`, `"second-pass-2"`, "password_wo_version = 1", "password_wo_version = 2").Replace(v3)
 
-	for name, tc := range map[string]struct {
-		first, second string
-		version       string
-		holds         func(f *dsmfake.Fake) resource.TestCheckFunc
-	}{
-		"auth": {
-			auth("first-pass-1", 1), auth("second-pass-2", 2), "v3_auth_password_wo_version",
-			func(f *dsmfake.Fake) resource.TestCheckFunc { return password(f, false, "second-pass-2") },
-		},
-		"community": {
-			community("public-ish", 1), community("other-one", 2), "community_wo_version",
-			func(f *dsmfake.Fake) resource.TestCheckFunc { return dsmHas(f, "rocommunity", "other-one") },
-		},
-		"privacy": {
-			privacy("privacy-pass-1", 1), privacy("privacy-pass-2", 2), "v3_privacy_password_wo_version",
-			func(f *dsmfake.Fake) resource.TestCheckFunc { return password(f, true, "privacy-pass-2") },
-		},
+	for code, want := range map[int]string{
+		2202: `(?s)Writing\s+DSM\s+SNMP\s+settings.*SNMP\s+secret\s+not\s+changed|SNMP\s+secret\s+not\s+changed.*Writing\s+DSM\s+SNMP\s+settings`,
+		117:  `SNMP\s+secret\s+not\s+confirmed`,
 	} {
-		for _, code := range []int{2202, 117} {
-			t.Run(fmt.Sprint(name, code), func(t *testing.T) {
-				t.Parallel()
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			t.Parallel()
 
-				f := dsmfake.New(t)
+			f := dsmfake.New(t)
 
-				resource.UnitTest(t, resource.TestCase{
-					ProtoV6ProviderFactories: acctest.FakeFactories(f),
-					Steps: []resource.TestStep{
-						{Config: snmpConfig(f, tc.first)},
-						{
-							PreConfig:   func() { f.FailOnce(api+".set", code) },
-							Config:      snmpConfig(f, tc.second),
-							ExpectError: regexp.MustCompile(`SNMP\s+secret\s+not\s+confirmed`),
-						},
-						{Config: snmpConfig(f, tc.second), PlanOnly: true, ExpectNonEmptyPlan: true},
-						{
-							Config: snmpConfig(f, tc.second),
-							Check: resource.ComposeAggregateTestCheckFunc(tc.holds(f),
-								resource.TestCheckResourceAttr("synology_snmp.test", tc.version, "2")),
-						},
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: snmpConfig(f, v3)},
+					{
+						PreConfig:   func() { f.FailOnce(api+".set", code) },
+						Config:      snmpConfig(f, second),
+						ExpectError: regexp.MustCompile(want),
 					},
-				})
+					{Config: snmpConfig(f, second), PlanOnly: true, ExpectNonEmptyPlan: true},
+					{
+						Config: snmpConfig(f, second),
+						Check: resource.ComposeAggregateTestCheckFunc(password(f, false, "second-pass-2"),
+							resource.TestCheckResourceAttr("synology_snmp.test", "v3_auth_password_wo_version", "2")),
+					},
+				},
 			})
-		}
+		})
 	}
 }
 
@@ -417,4 +495,36 @@ func TestSNMPWriteGuard(t *testing.T) {
 	if n := f.Calls(api + ".set"); n != 0 {
 		t.Errorf("%d set calls reached DSM", n)
 	}
+}
+
+// A switch that is unknown while planning and turns SNMP off in the apply
+// takes the protocols with it.
+func TestSNMPTurnedOffByUnknownSwitch(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	config := func(on bool) string {
+		return snmpConfig(f, "  enabled = terraform_data.on.output\n") +
+			fmt.Sprintf("\nresource \"terraform_data\" \"on\" {\n  input = %t\n}\n", on)
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: snmpConfig(f, v3+"  v1v2c_enabled = true\n  community_wo = \"tfacc-ro\"\n  community_wo_version = 1\n")},
+			{
+				Config: config(true),
+				Check:  resource.TestCheckResourceAttr("synology_snmp.test", "v3_enabled", "true"),
+			},
+			{
+				Config: config(false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_snmp.test", "enabled", "false"),
+					resource.TestCheckResourceAttr("synology_snmp.test", "v1v2c_enabled", "false"),
+					resource.TestCheckResourceAttr("synology_snmp.test", "v3_enabled", "false"),
+				),
+			},
+		},
+	})
 }

@@ -5,6 +5,7 @@
   "request_keys": [
     "_sid",
     "api",
+    "as_default",
     "desc",
     "id",
     "method",

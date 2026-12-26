@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 // Codes DSM answers SYNO.Core.User with.
@@ -17,16 +19,6 @@ const (
 // user serves SYNO.Core.User the way DSM answers it. Passwords are kept apart
 // from the user maps, so a list can never return one. Callers hold f.mu.
 func (f *Fake) user(w http.ResponseWriter, method string, form url.Values) {
-	index := func(name string) int {
-		for i, u := range f.Users {
-			if u["name"] == name {
-				return i
-			}
-		}
-
-		return -1
-	}
-
 	// str decodes a JSON string parameter; present is false when the key is
 	// absent.
 	str := func(key string) (value string, present bool) {
@@ -44,7 +36,7 @@ func (f *Fake) user(w http.ResponseWriter, method string, form url.Values) {
 
 	for _, key := range []string{"send_password", "notify_by_email"} {
 		if _, ok := form[key]; ok {
-			f.t.Errorf("dsmfake: SYNO.Core.User.%s asks DSM to mail the user (%s)", method, key)
+			f.neverSent("SYNO.Core.User.%s asks DSM to mail the user (%s)", method, key)
 		}
 	}
 
@@ -74,6 +66,8 @@ func (f *Fake) user(w http.ResponseWriter, method string, form url.Values) {
 		}
 
 		replyOK(w, map[string]any{"users": listed, "total": len(f.Users), "offset": 0})
+	case "get":
+		f.userGet(w, form)
 	case "create":
 		name, _ := str("name")
 		password, ok := str("password")
@@ -81,7 +75,7 @@ func (f *Fake) user(w http.ResponseWriter, method string, form url.Values) {
 			f.t.Errorf("dsmfake: SYNO.Core.User.create without a password")
 		}
 
-		if index(name) >= 0 {
+		if f.userIndex(name) >= 0 {
 			replyFail(w, codeUserExists)
 			return
 		}
@@ -97,7 +91,7 @@ func (f *Fake) user(w http.ResponseWriter, method string, form url.Values) {
 		replyOK(w, map[string]any{"name": name, "uid": uid})
 	case "set":
 		name, _ := str("name")
-		i := index(name)
+		i := f.userIndex(name)
 		if i < 0 {
 			replyFail(w, codeUserNotFound)
 			return
@@ -117,23 +111,93 @@ func (f *Fake) user(w http.ResponseWriter, method string, form url.Values) {
 		if v, ok := str("password"); ok {
 			f.passwords[name] = v
 			reply["password_last_change"] = 20000
+
+			// The account the provider signs in with. Its sessions stay: what
+			// DSM does with them is not recorded.
+			if name == f.Username {
+				f.Password = v
+			}
 		}
 
 		replyOK(w, reply)
 	case "delete":
 		name, _ := str("name")
-		i := index(name)
+		i := f.userIndex(name)
 		if i < 0 {
 			replyFail(w, codeUserDeleteNotFound)
 			return
 		}
 
-		f.Users = append(f.Users[:i], f.Users[i+1:]...)
-		delete(f.passwords, name)
-		f.dropPrincipal("user", name)
+		f.deleteUser(i)
 		// DSM answers a successful delete with an errors list too.
 		replyOK(w, map[string]any{"errors": []int{3102}})
 	}
+}
+
+// userGet serves SYNO.Core.User get: one user by name, matched
+// case-insensitively, with the additional keys asked for; 3106 for a name
+// DSM does not have and for the keys get does not offer. Callers hold f.mu.
+func (f *Fake) userGet(w http.ResponseWriter, form url.Values) {
+	var names []string
+
+	raw := form.Get("name")
+	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+		var one string
+		if err := json.Unmarshal([]byte(raw), &one); err != nil {
+			f.t.Errorf("dsmfake: SYNO.Core.User.get name is neither a JSON string nor an array")
+			replyFail(w, 101)
+			return
+		}
+
+		names = []string{one}
+	}
+
+	var additional []string
+	if a := form.Get("additional"); a != "" && json.Unmarshal([]byte(a), &additional) != nil {
+		f.t.Errorf("dsmfake: SYNO.Core.User.get additional is not a JSON array of names")
+	}
+
+	if slices.Contains(additional, "uid") || slices.Contains(additional, "2fa_status") {
+		replyFail(w, codeUserNotFound)
+		return
+	}
+
+	users := []map[string]any{}
+
+	for _, name := range names {
+		var found map[string]any
+
+		for _, u := range f.Users {
+			if n, _ := u["name"].(string); strings.EqualFold(n, name) {
+				found = u
+			}
+		}
+
+		if found == nil {
+			replyFail(w, codeUserNotFound)
+			return
+		}
+
+		view := userView(found)
+		out := map[string]any{"name": view["name"], "uid": view["uid"]}
+
+		for _, key := range additional {
+			switch key {
+			case "description", "email", "expired", "cannot_chg_passwd", "passwd_never_expire":
+				out[key] = view[key]
+			case "password_last_change":
+				out[key] = 20000
+			case "is_password_pending":
+				out[key] = false
+			case "member_of":
+				out[key] = f.memberOf(view["name"].(string))
+			}
+		}
+
+		users = append(users, out)
+	}
+
+	replyOK(w, map[string]any{"users": users})
 }
 
 // RemoveUser removes a user as if someone deleted it in DSM.
@@ -141,14 +205,8 @@ func (f *Fake) RemoveUser(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for i, u := range f.Users {
-		if u["name"] == name {
-			f.Users = append(f.Users[:i], f.Users[i+1:]...)
-			delete(f.passwords, name)
-			f.dropPrincipal("user", name)
-
-			return
-		}
+	if i := f.userIndex(name); i >= 0 {
+		f.deleteUser(i)
 	}
 }
 
@@ -173,13 +231,21 @@ func (f *Fake) ReplaceUserOnRead(nth int, name string) {
 
 // replaceUser is ReplaceUser. Callers hold f.mu.
 func (f *Fake) replaceUser(name string) {
-	for _, u := range f.Users {
-		if u["name"] == name {
-			f.nextUID++
-			u["uid"] = 1025 + f.nextUID
-			f.dropPrincipal("user", name)
-		}
+	if i := f.userIndex(name); i >= 0 {
+		f.nextUID++
+		f.Users[i]["uid"] = 1025 + f.nextUID
+		f.dropPrincipal("user", name)
 	}
+}
+
+// deleteUser deletes the user at index i, with what DSM drops with it.
+// Callers hold f.mu.
+func (f *Fake) deleteUser(i int) {
+	name, _ := f.Users[i]["name"].(string)
+
+	f.Users = append(f.Users[:i], f.Users[i+1:]...)
+	delete(f.passwords, name)
+	f.dropPrincipal("user", name)
 }
 
 // User returns a copy of the named user, without its password, or nil.
@@ -187,10 +253,8 @@ func (f *Fake) User(name string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for _, u := range f.Users {
-		if u["name"] == name {
-			return pick(userView(u), "name", "uid", "description", "email", "expired", "cannot_chg_passwd", "passwd_never_expire", "2fa_status")
-		}
+	if i := f.userIndex(name); i >= 0 {
+		return pick(userView(f.Users[i]), "name", "uid", "description", "email", "expired", "cannot_chg_passwd", "passwd_never_expire", "2fa_status")
 	}
 
 	return nil
@@ -274,9 +338,21 @@ func (f *Fake) SetUserFlag(name, key string, value any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for _, u := range f.Users {
-		if u["name"] == name {
-			u[key] = value
-		}
+	f.setUserFlag(name, key, value)
+}
+
+// SetUserFlagOnRead is SetUserFlag right before the nth user list from now
+// answers.
+func (f *Fake) SetUserFlagOnRead(nth int, name, key string, value any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.onRead("SYNO.Core.User.list", nth, func() { f.setUserFlag(name, key, value) })
+}
+
+// setUserFlag is SetUserFlag. Callers hold f.mu.
+func (f *Fake) setUserFlag(name, key string, value any) {
+	if i := f.userIndex(name); i >= 0 {
+		f.Users[i][key] = value
 	}
 }

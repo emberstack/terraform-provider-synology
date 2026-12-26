@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	"github.com/emberstack/terraform-provider-synology/internal/provider"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
@@ -94,9 +95,10 @@ type settingsCase struct {
 	first, second string
 	afterFirst    []check
 	afterSecond   []check
-	// sentFirst are the keys the first apply's last set of api carries.
-	api       string
-	sentFirst []string
+	// sentFirst and sentSecond are the keys the last set of api carries after
+	// each apply; nil is not checked.
+	api                   string
+	sentFirst, sentSecond []string
 }
 
 var settingsCases = []settingsCase{
@@ -209,14 +211,14 @@ var settingsCases = []settingsCase{
 			{apiFTPSecurity, "anonymous_chroot_share", "tfacc-ftp"}, {apiFTPSecurity, "user_chroot", true}},
 		sentFirst:   []string{"anonymous", "anonymous_chroot", "anonymous_chroot_share", "user_chroot"},
 		second:      "  anonymous = true\n  anonymous_root_share = \"\"\n  chroot_users = true\n",
-		afterSecond: []check{{apiFTPSecurity, "anonymous_chroot", false}, {apiFTPSecurity, "anonymous_chroot_share", ""}},
+		afterSecond: []check{{apiFTPSecurity, "anonymous_chroot", false}},
+		sentSecond:  []string{"anonymous_chroot"},
 	},
 	{
 		typ: "synology_fileservice_time_machine", id: "time_machine", api: apiTimeMachine,
 		setup: func(f *dsmfake.Fake) {
 			f.Shares = append(f.Shares, map[string]any{"name": "tfacc-tm", "vol_path": "/volume1", "uuid": "u-tm"},
 				map[string]any{"name": "tfacc-tm2", "vol_path": "/volume1", "uuid": "u-tm2"})
-			f.SetFileServiceSetting(apiSMB, "enable_durable_handles", true)
 		},
 		first:       "  smb_enabled = true\n  shares = [\"tfacc-tm\"]\n",
 		afterFirst:  []check{{apiTimeMachine, "enable_smb_time_machine", true}, {apiTimeMachine, "time_machine_shares", []any{"tfacc-tm"}}},
@@ -239,9 +241,9 @@ var settingsCases = []settingsCase{
 	},
 }
 
-// TestSettingsLifecycles runs every settings resource through create, a
+// TestFileServiceSettingsLifecycles runs every settings resource through create, a
 // change, imports, an empty plan, and a destroy that leaves DSM as it is.
-func TestSettingsLifecycles(t *testing.T) {
+func TestFileServiceSettingsLifecycles(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range settingsCases {
@@ -265,7 +267,7 @@ func TestSettingsLifecycles(t *testing.T) {
 						Check: resource.ComposeAggregateTestCheckFunc(
 							resource.TestCheckResourceAttr(address, "id", tc.id),
 							holdAll(f, tc.afterFirst),
-							sentIfSet(f, setMethod, tc.sentFirst),
+							sent(f, setMethod, tc.sentFirst...),
 						),
 					},
 					{
@@ -282,7 +284,7 @@ func TestSettingsLifecycles(t *testing.T) {
 					},
 					{
 						Config: config(f, tc.typ, tc.second),
-						Check:  holdAll(f, tc.afterSecond),
+						Check:  resource.ComposeAggregateTestCheckFunc(holdAll(f, tc.afterSecond), sentIfSet(f, setMethod, tc.sentSecond)),
 					},
 					{
 						Config: config(f, tc.typ, tc.second),
@@ -296,12 +298,479 @@ func TestSettingsLifecycles(t *testing.T) {
 	}
 }
 
-// sentIfSet checks the keys of the latest set, unless the method is not set
-// (transfer-log levels).
+// sentIfSet is sent, unless want is nil.
 func sentIfSet(f *dsmfake.Fake, apiMethod string, want []string) resource.TestCheckFunc {
 	if want == nil {
 		return func(*terraform.State) error { return nil }
 	}
 
 	return sent(f, apiMethod, want...)
+}
+
+// A change in DSM to an unmanaged setting plans nothing; to a managed one,
+// plans it back.
+func TestFileServiceSettingsDrift(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	const typ = "synology_fileservice_afp"
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config(f, typ, "  apply_default_umask = true\n")},
+			{
+				PreConfig: func() { f.SetFileServiceSetting(apiAFP, "enable_disconnect_quick", true) },
+				Config:    config(f, typ, "  apply_default_umask = true\n"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr(typ+".test", "quick_disconnect", "true"),
+			},
+			{
+				PreConfig: func() { f.SetFileServiceSetting(apiAFP, "enable_umask", false) },
+				Config:    config(f, typ, "  apply_default_umask = true\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					holds(f, apiAFP, "enable_umask", true),
+					calls(f, apiAFP+".set", 2),
+				),
+			},
+		},
+	})
+}
+
+// A configuration DSM already shows writes nothing.
+func TestFileServiceSettingsNoChange(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: config(f, "synology_fileservice_smb", "  enabled = true\n  workgroup = \"WORKGROUP\"\n"),
+			Check:  calls(f, apiSMB+".set", 0),
+		}},
+	})
+}
+
+func TestFileServiceSettingsWriteFailures(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		inject func(f *dsmfake.Fake)
+		want   string
+		umask  bool
+	}{
+		"refused":  {func(f *dsmfake.Fake) { f.FailOnce(apiAFP+".set", 2101) }, `Writing DSM AFP service`, false},
+		"ignored":  {func(f *dsmfake.Fake) { f.IgnoreOnce(apiAFP + ".set") }, `DSM accepted the change, but did not show it`, false},
+		"lost":     {func(f *dsmfake.Fake) { f.FailAfterOnce(apiAFP+".set", 100) }, ``, true},
+		"get fail": {func(f *dsmfake.Fake) { f.FailOnce(apiAFP+".get", 105) }, `Reading DSM AFP service before the change`, false},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			tc.inject(f)
+
+			step := resource.TestStep{Config: config(f, "synology_fileservice_afp", "  apply_default_umask = true\n")}
+			if tc.want != "" {
+				step.ExpectError = regexp.MustCompile(tc.want)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps:                    []resource.TestStep{step},
+			})
+
+			if got := f.FileServiceSetting(apiAFP, "enable_umask"); got != tc.umask {
+				t.Errorf("DSM enable_umask = %v, want %v", got, tc.umask)
+			}
+
+			if n := f.Calls(apiAFP + ".set"); n > 1 {
+				t.Errorf("%d set calls; a write is never sent twice", n)
+			}
+		})
+	}
+}
+
+// The second part's write failing, after the first succeeded, is reported;
+// state follows DSM, and nothing is sent twice.
+func TestFileServiceSettingsSecondPartFails(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.FailOnce(apiTransferLog+".set_level", 120)
+
+	ops := "  smb_operations = {\n    create = true\n    write = true\n    move = true\n    delete = true\n    read = true\n" +
+		"    rename = true\n    permission_change = true\n  }\n"
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      config(f, "synology_fileservice_transfer_log", "  afp = true\n"+ops),
+			ExpectError: regexp.MustCompile(`Writing DSM file transfer log settings`),
+		}},
+	})
+
+	if f.FileServiceSetting(apiTransferLog, "afp") != true || f.FileServiceSetting("levels", "read") != "0" {
+		t.Errorf("DSM afp %v, read level %v; want the first write applied and the second not",
+			f.FileServiceSetting(apiTransferLog, "afp"), f.FileServiceSetting("levels", "read"))
+	}
+
+	if f.Calls(apiTransferLog+".set") != 1 || f.Calls(apiTransferLog+".set_level") != 1 {
+		t.Errorf("a write was sent twice")
+	}
+}
+
+// Invalid configurations stop the plan. One case for each kind of rule; the
+// rules themselves are tested in settings_internal_test.go.
+func TestFileServiceSettingsValidation(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct{ typ, body, want string }{
+		"smb encryption":              {"synology_fileservice_smb", "  transport_encryption = \"required\"\n  max_protocol = \"smb2\"\n", `needs\s+max_protocol`},
+		"smb veto pattern":            {"synology_fileservice_smb", "  veto_files = \"*.tmp\"\n", `patterns between slashes`},
+		"nfs same ports":              {"synology_fileservice_nfs_advanced", "  statd_port = 40001\n  nlm_port = 40001\n", `must\s+differ`},
+		"ftp reversed range":          {"synology_fileservice_ftp", "  passive_port_min = 56010\n  passive_port_max = 56000\n", `below\s+passive_port_min`},
+		"ftp timeout":                 {"synology_fileservice_ftp", "  idle_timeout = 0\n", `between 1 and 7200`},
+		"tftp permission":             {"synology_fileservice_tftp", "  permission = \"r\"\n", `is not one of`},
+		"time machine share path":     {"synology_fileservice_time_machine", "  shares = [\"a/b\"]\n", `not a shared folder's name`},
+		"chroot root":                 {"synology_fileservice_ftp_chroot_rules", "  rules = [{ user = \"u\", root = \"/s\" }]\n", `is not\s+home`},
+		"dfs name":                    {"synology_fileservice_smb_dfs_links", `  links = [{ folder = "/s", name = "._l", server = "h", share = "x", enabled = true }]`, `link name "._l" is not valid`},
+		"transfer log all operations": {"synology_fileservice_transfer_log", "  smb_operations = { read = true }\n", `are required`},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config:      config(f, tc.typ, tc.body),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(tc.want),
+				}},
+			})
+		})
+	}
+}
+
+// Refusals found at apply, before anything is written.
+func TestFileServiceSettingsApplyRefusals(t *testing.T) {
+	t.Parallel()
+
+	share := func(name string) func(f *dsmfake.Fake) {
+		return func(f *dsmfake.Fake) {
+			f.Shares = append(f.Shares, map[string]any{"name": name, "vol_path": "/volume1", "uuid": "u-" + name})
+		}
+	}
+
+	cases := map[string]struct {
+		typ, body, api string
+		setup          func(f *dsmfake.Fake)
+		want           string
+	}{
+		"nfs 4.1 unsupported": {
+			"synology_fileservice_nfs", "  max_protocol = \"nfs4.1\"\n", apiNFS,
+			func(f *dsmfake.Fake) { f.SetFileServiceSetting(apiNFS, "support_minor_ver", 0) },
+			`supports NFS up to nfs4; max_protocol nfs4.1`,
+		},
+		"time machine unlisted share": {
+			"synology_fileservice_time_machine", "  shares = [\"tfacc-b\"]\n", apiTimeMachine,
+			func(f *dsmfake.Fake) {
+				share("tfacc-a")(f)
+				share("tfacc-b")(f)
+				f.SetFileServiceSetting(apiTimeMachine, "time_machine_shares", []any{"tfacc-a"})
+			},
+			`\(shares\)\s+already\s+hold\s+tfacc-a,`,
+		},
+		"time machine missing share": {
+			"synology_fileservice_time_machine", "  shares = [\"tfacc-missing\"]\n", apiTimeMachine, nil,
+			`no shared folder named "tfacc-missing"`,
+		},
+		"ftp anonymous share": {
+			"synology_fileservice_ftp_security", "  anonymous_root_share = \"tfacc-missing\"\n", apiFTPSecurity, nil,
+			`cannot be confined to "tfacc-missing"`,
+		},
+		"tftp missing folder": {
+			"synology_fileservice_tftp", "  enabled = true\n  root_folder = \"/tfacc-t/missing\"\n", apiTFTP, share("tfacc-t"),
+			`DSM error 6013`,
+		},
+		"tftp without a root folder": {
+			"synology_fileservice_tftp", "  enabled = true\n", apiTFTP, nil,
+			`TFTP\s+cannot\s+run\s+without\s+a\s+root\s+folder,\s+and\s+DSM\s+has\s+none`,
+		},
+		"dfs links on create": {
+			"synology_fileservice_smb_dfs_links", "  links = []\n", apiMSDFS,
+			func(f *dsmfake.Fake) {
+				f.SetFileServiceSetting(apiMSDFS, "rules", []any{map[string]any{"enabled": true, "link_name": "l", "link_to": "/s", "source_folder": `\\h\s`}})
+			},
+			`\(links\)\s+already\s+hold\s+/s/l,`,
+		},
+		"ftp share not offered": {
+			"synology_fileservice_ftp_security", "  anonymous_root_share = \"tfacc-new\"\n", apiFTPSecurity, share("tfacc-new"),
+			`cannot be confined to "tfacc-new"`,
+		},
+		"chroot rules on create": {
+			"synology_fileservice_ftp_chroot_rules", "  rules = [{ user = \"tfacc-u\", root = \"home\" }]\n", apiFTPChroot,
+			func(f *dsmfake.Fake) { f.AddFTPChrootRule("group", "users", "/home") },
+			`\(rules\)\s+already\s+hold\s+group\s+users,`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			if tc.setup != nil {
+				tc.setup(f)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps:                    []resource.TestStep{{Config: config(f, tc.typ, tc.body), ExpectError: regexp.MustCompile(tc.want)}},
+			})
+
+			method := tc.api + ".set"
+			if tc.api == apiFTPChroot {
+				method = tc.api + ".save"
+			}
+
+			wantSets := 0
+			if name == "tftp missing folder" {
+				// DSM refuses this one itself.
+				wantSets = 1
+			}
+
+			if n := f.Calls(method); n != wantSets {
+				t.Errorf("%d %s calls, want %d", n, method, wantSets)
+			}
+		})
+	}
+}
+
+// Values known only at apply, such as a user another resource creates, pass
+// validation at plan time and are written at apply.
+func TestFileServiceSettingsUnknownAtPlan(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.Shares = append(f.Shares, map[string]any{"name": "tfacc-ftp", "vol_path": "/volume1", "uuid": "u-ftp"})
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: acctest.FakeConfig(f, `
+resource "synology_user" "u" {
+  name                = "tfacc-u"
+  password_wo         = "Tf#unknown-at-plan"
+  password_wo_version = 1
+  deletion_protection = false
+}
+
+resource "synology_fileservice_ftp_chroot_rules" "test" {
+  rules = [{ user = synology_user.u.id, root = "tfacc-ftp" }]
+}
+`),
+			Check: chrootHolds(f, "user:tfacc-u:/tfacc-ftp"),
+		}},
+	})
+}
+
+// The same holds for the NFS custom ports and the SMB pairs: an unknown
+// value does not trip a rule that needs it.
+func TestFileServiceSettingsRulesUnknownAtPlan(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: acctest.FakeConfig(f, `
+resource "terraform_data" "late" {
+  input = { port = 40002, on = true }
+}
+
+resource "synology_fileservice_nfs_advanced" "test" {
+  custom_ports_enabled = terraform_data.late.output.on
+  statd_port           = 40001
+  nlm_port             = terraform_data.late.output.port
+}
+
+resource "synology_fileservice_smb" "test" {
+  smb2_leases           = true
+  opportunistic_locking = terraform_data.late.output.on
+}
+`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				holds(f, apiNFSAdvanced, "nlm_port", 40002),
+				holds(f, apiSMB, "enable_smb2_leases", true),
+			),
+		}},
+	})
+}
+
+// DFS links and Time Machine shares share the engine: a link or share added
+// after the plan stops the apply.
+func TestFileServiceSettingsListChangedAfterPlan(t *testing.T) {
+	t.Parallel()
+
+	link := func(name string) map[string]any {
+		return map[string]any{"enabled": true, "link_name": name, "link_to": "/tfacc-dfs", "source_folder": dfsTarget + "tfacc"}
+	}
+
+	cases := []struct {
+		name, typ, first, second string
+		setup                    func(f *dsmfake.Fake)
+		change                   func(f *dsmfake.Fake)
+		kept                     check
+	}{
+		{
+			name: "dfs", typ: "synology_fileservice_smb_dfs_links",
+			first: `  links = [{ folder = "/tfacc-dfs", name = "tfacc-a", server = "nas.example.com", share = "tfacc", enabled = true },
+    { folder = "/tfacc-dfs", name = "tfacc-b", server = "nas.example.com", share = "tfacc", enabled = true }]`,
+			second: `  links = [{ folder = "/tfacc-dfs", name = "tfacc-a", server = "nas.example.com", share = "tfacc", enabled = true }]`,
+			change: func(f *dsmfake.Fake) {
+				f.SetFileServiceSettingOnRead(2, apiMSDFS, "rules", []any{link("tfacc-a"), link("tfacc-b"), link("tfacc-c")})
+			},
+			kept: check{apiMSDFS, "rules", []any{link("tfacc-a"), link("tfacc-b"), link("tfacc-c")}},
+		},
+		{
+			name: "time_machine", typ: "synology_fileservice_time_machine",
+			setup: func(f *dsmfake.Fake) {
+				for _, n := range []string{"tfacc-a", "tfacc-b", "tfacc-c"} {
+					f.Shares = append(f.Shares, map[string]any{"name": n, "vol_path": "/volume1", "uuid": "u-" + n})
+				}
+			},
+			first:  `  shares = ["tfacc-a", "tfacc-b"]`,
+			second: `  shares = ["tfacc-a"]`,
+			change: func(f *dsmfake.Fake) {
+				f.SetFileServiceSettingOnRead(2, apiTimeMachine, "time_machine_shares", []any{"tfacc-a", "tfacc-b", "tfacc-c"})
+			},
+			kept: check{apiTimeMachine, "time_machine_shares", []any{"tfacc-a", "tfacc-b", "tfacc-c"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			if tc.setup != nil {
+				tc.setup(f)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: config(f, tc.typ, tc.first)},
+					{
+						PreConfig:   func() { tc.change(f) },
+						Config:      config(f, tc.typ, tc.second),
+						ExpectError: regexp.MustCompile(`changed after the plan`),
+					},
+					{
+						// The refused apply wrote nothing: DSM still holds
+						// the entry added after the plan, until this plan
+						// shows its removal.
+						PreConfig: func() {
+							if err := holds(f, tc.kept.api, tc.kept.key, tc.kept.want)(nil); err != nil {
+								t.Error(err)
+							}
+						},
+						Config: config(f, tc.typ, tc.second),
+					},
+				},
+			})
+		})
+	}
+}
+
+// A list DSM changed after the plan into exactly the configured one is not
+// written, so nothing is dropped and the apply goes on with the other
+// settings of the part.
+func TestFileServiceSettingsListNotWritten(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.Shares = append(f.Shares, map[string]any{"name": "tfacc-a", "vol_path": "/volume1", "uuid": "u-a"},
+		map[string]any{"name": "tfacc-b", "vol_path": "/volume1", "uuid": "u-b"})
+
+	const typ = "synology_fileservice_time_machine"
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config(f, typ, "  shares = [\"tfacc-a\"]\n  afp_enabled = false\n")},
+			{
+				// Someone adds tfacc-b in DSM after the plan that adds it.
+				PreConfig: func() {
+					f.SetFileServiceSettingOnRead(2, apiTimeMachine, "time_machine_shares", []any{"tfacc-a", "tfacc-b"})
+				},
+				Config: config(f, typ, "  shares = [\"tfacc-a\", \"tfacc-b\"]\n  afp_enabled = true\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					holds(f, apiTimeMachine, "enable_afp_time_machine", true),
+					holds(f, apiTimeMachine, "time_machine_shares", []any{"tfacc-a", "tfacc-b"}),
+					sent(f, apiTimeMachine+".set", "enable_afp_time_machine"),
+				),
+			},
+		},
+	})
+}
+
+// With the write guard on, settings writes need SYNOLOGY_ACC_WRITE_SETTINGS,
+// and names and paths they carry still need the prefix.
+func TestFileServiceSettingsWriteGuard(t *testing.T) {
+	t.Parallel()
+
+	settings := []string{provider.EnvAccWritePrefix, acctest.Prefix, provider.EnvAccWriteSettings, "1"}
+
+	cases := map[string]struct {
+		typ, body, method string
+		env               []string
+		want              string
+	}{
+		"settings not allowed": {"synology_fileservice_afp", "  apply_default_umask = true\n", apiAFP + ".set",
+			[]string{provider.EnvAccWritePrefix, acctest.Prefix}, `settings\s+writes\s+are\s+not\s+allowed`},
+		"time machine share": {"synology_fileservice_time_machine", "  shares = [\"media\"]\n", apiTimeMachine + ".set",
+			settings, `target\s+"media"\s+does\s+not\s+start\s+with`},
+		"chroot path": {"synology_fileservice_ftp_chroot_rules", "  rules = [{ user = \"tfacc-u\", root = \"media\" }]\n", apiFTPChroot + ".save",
+			settings, `path\s+"/media"\s+does\s+not\s+start\s+with`},
+		"chroot user": {"synology_fileservice_ftp_chroot_rules", "  rules = [{ user = \"admin\", root = \"home\" }]\n", apiFTPChroot + ".save",
+			settings, `target\s+"admin"\s+does\s+not\s+start\s+with`},
+		"tftp root": {"synology_fileservice_tftp", "  root_folder = \"/media/boot\"\n", apiTFTP + ".set",
+			settings, `target\s+"media/boot"\s+does\s+not\s+start\s+with`},
+		"ftp anonymous share": {"synology_fileservice_ftp_security", "  anonymous_root_share = \"media\"\n", apiFTPSecurity + ".set",
+			settings, `target\s+"media"\s+does\s+not\s+start\s+with`},
+		"dfs folder": {"synology_fileservice_smb_dfs_links", `  links = [{ folder = "/media", name = "l", server = "h", share = "x", enabled = true }]`,
+			apiMSDFS + ".set", settings, `path\s+"/media"\s+does\s+not\s+start\s+with`},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			f.Shares = append(f.Shares, map[string]any{"name": "media", "vol_path": "/volume1", "uuid": "u-media"})
+			f.OfferFTPShare("media")
+			f.AddFolder("/media/boot")
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, tc.env...)),
+				Steps:                    []resource.TestStep{{Config: config(f, tc.typ, tc.body), ExpectError: regexp.MustCompile(tc.want)}},
+			})
+
+			if n := f.Calls(tc.method); n != 0 {
+				t.Errorf("%d %s calls reached DSM", n, tc.method)
+			}
+		})
+	}
 }

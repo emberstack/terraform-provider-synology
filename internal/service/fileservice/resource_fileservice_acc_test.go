@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmfileservice "github.com/emberstack/terraform-provider-synology/internal/dsm/fileservice"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/filestation"
 	dsmgroup "github.com/emberstack/terraform-provider-synology/internal/dsm/group"
@@ -24,8 +24,8 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
-// snapshotGroup is one setting group an acceptance test changes: the keys it
-// restores, and the keys every restore carries.
+// snapshotGroup is one setting group an acceptance test changes, and the keys
+// it restores.
 type snapshotGroup struct {
 	group    dsmfileservice.Group
 	writable []string
@@ -63,22 +63,11 @@ var (
 	tftpGroup = snapshotGroup{dsmfileservice.TFTP, []string{"enable", "endip", "permission", "startip", "timeout"}}
 )
 
-// restoreAlways are the keys a restore of these APIs always carries.
-var restoreAlways = map[string][]string{
-	dsmfileservice.APISMB:         {"enable_samba"},
-	dsmfileservice.APINFS:         {"enable_nfs"},
-	dsmfileservice.APIAFP:         {"enable_afp"},
-	dsmfileservice.APIFTP:         {"enable_ftp", "enable_ftps"},
-	dsmfileservice.APISFTP:        {"enable"},
-	dsmfileservice.APIRsync:       {"enable", "enable_rsync_account"},
-	dsmfileservice.APINFSAdvanced: {"custom_port_enable", "nlm_port", "nfs_v4_domain", "read_size", "statd_port", "unix_pri_enable", "write_size"},
-}
-
-// readGroup reads the writable keys of g as JSON text.
-func readGroup(ctx context.Context, c *client.Client, g snapshotGroup) (map[string]string, error) {
+// readGroup reads g: DSM's reply, and its writable keys as JSON text.
+func readGroup(ctx context.Context, c *client.Client, g snapshotGroup) (dsm.Object, map[string]string, error) {
 	o, err := dsmfileservice.Get(ctx, c, g.group)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	out := map[string]string{}
@@ -91,7 +80,7 @@ func readGroup(ctx context.Context, c *client.Client, g snapshotGroup) (map[stri
 
 		var b bytes.Buffer
 		if err := json.Compact(&b, raw); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		out[k] = b.String()
@@ -101,7 +90,7 @@ func readGroup(ctx context.Context, c *client.Client, g snapshotGroup) (map[stri
 		// Chroot rules come back with path_exist; restore sends them without.
 		var rules []map[string]any
 		if err := json.Unmarshal([]byte(out["rules"]), &rules); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		for _, r := range rules {
@@ -112,7 +101,7 @@ func readGroup(ctx context.Context, c *client.Client, g snapshotGroup) (map[stri
 		out["rules"] = string(raw)
 	}
 
-	return out, nil
+	return o, out, nil
 }
 
 // snapshot reads groups before the test and restores them after it, before
@@ -122,48 +111,36 @@ func snapshot(t *testing.T, c *client.Client, groups ...snapshotGroup) {
 
 	for _, g := range groups {
 		acctest.SettingsSnapshot(t,
-			func(ctx context.Context) (map[string]string, error) { return readGroup(ctx, c, g) },
+			func(ctx context.Context) (map[string]string, error) {
+				_, texts, err := readGroup(ctx, c, g)
+				return texts, err
+			},
 			func(ctx context.Context, before map[string]string) error {
-				// Like the provider, send what differs and the keys DSM
-				// wants with every write: DSM refuses some whole-group
+				// Like the provider, send what differs, with the keys DSM
+				// wants in every write: DSM refuses some whole-group
 				// writes it would take key by key.
-				now, err := readGroup(ctx, c, g)
+				current, now, err := readGroup(ctx, c, g)
 				if err != nil {
 					return err
 				}
 
-				p := map[string]any{}
+				changed := map[string]any{}
 				for k, v := range before {
 					// Levels are kept as sent: all of them go back.
-					if now[k] != v || slices.Contains(restoreAlways[g.group.Get.API], k) || g.group.Get.Name == "get_level" {
-						p[k] = json.RawMessage(v)
+					if now[k] != v || g.group.Get.Name == "get_level" {
+						changed[k] = json.RawMessage(v)
 					}
 				}
 
-				if len(p) == 0 {
+				if len(changed) == 0 {
 					return nil
 				}
 
-				switch {
-				case g.group.Get.Name == "get_level":
-					p = map[string]any{"loglevel": p}
-				case g.group.Get.API == dsmfileservice.APINFSAdvanced:
-					// DSM reads the flag as 0 or 1 and takes a boolean.
-					p["custom_port_enable"] = before["custom_port_enable"] == "1" || before["custom_port_enable"] == "true"
-				case g.group.Get.API == dsmfileservice.APISFTP:
-					// As the provider does: the port DSM has goes with
-					// every write, so a restore never moves it.
-					o, err := dsmfileservice.Get(ctx, c, g.group)
-					if err != nil {
-						return err
-					}
-
-					if raw, ok := o["portnum"]; ok {
-						p["portnum"] = raw
-					}
+				if g.group.Get.Name == "get_level" {
+					changed = map[string]any{"loglevel": changed}
 				}
 
-				return dsmfileservice.Set(ctx, c, g.group, p)
+				return dsmfileservice.Write(ctx, c, g.group, current, changed)
 			})
 	}
 }
@@ -299,7 +276,7 @@ func TestAccFileServiceSMB(t *testing.T) {
 // TestAccFileServiceSMBCascade shows DSM's own changes in state: op locks off
 // turns the leases off; turning them back on, with the scope, keeps the
 // scope. (An update with the leases unmanaged is covered offline, by
-// TestSMBCascade.)
+// TestFileServiceSMBCascade.)
 func TestAccFileServiceSMBCascade(t *testing.T) {
 	acctest.PreCheckSettings(t)
 	c, _ := acctest.Setup(t)
@@ -467,7 +444,7 @@ func shareFixture(t *testing.T, c *client.Client, name string, folders ...string
 func userFixture(t *testing.T, c *client.Client, name string) {
 	t.Helper()
 
-	if err := dsmuser.Create(context.Background(), c, name, client.NewSecret("Tf#"+acctest.Token(t)+acctest.Token(t)), "", ""); err != nil {
+	if err := dsmuser.Create(context.Background(), c, name, dsmuser.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
 }

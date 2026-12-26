@@ -14,7 +14,14 @@ const (
 // Its errors entry is an object, {msg}, which the provider never shows.
 const CodeNoSuchPrincipal = 5301
 
-var codes = map[int]string{CodeNoSuchPrincipal: "no such user or group"}
+// CodeBadService answers a Protocol set with a policy or a schedule plan DSM
+// does not take.
+const CodeBadService = 5300
+
+var (
+	codes         = map[int]string{CodeNoSuchPrincipal: "no such user or group"}
+	protocolCodes = map[int]string{CodeBadService: "DSM does not take this policy or schedule"}
+)
 
 // The methods. get v2 takes name and owner_type ("local_user" or
 // "local_group") and answers bandwidths, one row per service: name,
@@ -41,7 +48,7 @@ var (
 	}
 
 	MethodProtocolGet = client.Method{API: protocolAPI, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
-	MethodProtocolSet = client.Method{API: protocolAPI, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true}
+	MethodProtocolSet = client.Method{API: protocolAPI, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true, Codes: protocolCodes}
 )
 
 // Methods lists every method the family calls.

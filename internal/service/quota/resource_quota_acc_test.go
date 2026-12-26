@@ -67,7 +67,7 @@ func TestAccQuota(t *testing.T) {
 
 	share, usr, grp := acctest.Prefix+token, acctest.Prefix+token+"-u", acctest.Prefix+token+"-g"
 
-	if err := dsmuser.Create(ctx, c, usr, client.NewSecret("Tf#"+token+token), "", ""); err != nil {
+	if err := dsmuser.Create(ctx, c, usr, dsmuser.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

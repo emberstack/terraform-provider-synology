@@ -28,8 +28,9 @@ const (
 	// support.
 	CodeUnsupported      = 6201
 	CodeUnsupportedMount = 6212
-	// CodeAdministrators answers an entry for the administrators group or
-	// one of its members.
+	// CodeAdministrators answers an entry for administrators DSM will not
+	// take. What triggers it was not recorded: a set that allows the
+	// administrators group everything is stored.
 	CodeAdministrators = 6210
 	// CodeBadPrincipal answers an entry naming a user or group DSM does not
 	// have.
@@ -45,7 +46,7 @@ var codes = map[int]string{
 	CodeTooMany:          "too many ACL entries",
 	CodeUnsupported:      "the volume does not support ACLs",
 	CodeUnsupportedMount: "the mount point does not support ACLs",
-	CodeAdministrators:   "administrators should not get ACL entries",
+	CodeAdministrators:   "DSM refused an entry for administrators",
 	CodeBadPrincipal:     "no such user or group",
 	CodeQuota:            "quota exceeded",
 	CodeXattr:            "too many extended attributes",
@@ -61,22 +62,19 @@ const setTimeout = 5 * time.Minute
 // is_inherited}; each entry {owner_type (user, group, owner, everyone),
 // owner_name, owner_id, permission_type (allow, deny), permission (13
 // flags), inherit {child_files, child_folders, this_folder,
-// all_descendants}, level (0 explicit, 1 and up inherited)}.
-// check_self_denied takes the same parameters as set and answers
-// {is_denied}: whether the signed-in account would lose access. set takes
+// all_descendants}, level (0 explicit, 1 and up inherited)}. set takes
 // file_path and files (the path on the volume), dirPaths (the NAS path),
 // change_acl, rules (the explicit entries), inherited and acl_recur, and
 // answers {task_id}: DSM applies the ACL as a background task, also without
-// acl_recur. status takes the task id and answers {finished}; stop ends the
-// task, as DSM's dialog does once it finished. The provider never sets
-// acl_recur, which rewrites every descendant's ACL. check_self_denied
-// answers a principal DSM does not have with CodeBadPrincipal, while set
-// starts a task for it anyway.
+// acl_recur. It starts one for a principal DSM does not have too, which then
+// fails. status takes the task id and answers {finished}, or a failed task's
+// code, such as CodeBadPrincipal; stop ends the task, as DSM's dialog does
+// once it finished. The provider never sets acl_recur, which rewrites every
+// descendant's ACL.
 var (
-	MethodGet         = client.Method{API: api, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
-	MethodCheckDenied = client.Method{API: api, Name: "check_self_denied", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
-	MethodStatus      = client.Method{API: api, Name: "status", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
-	MethodStop        = client.Method{API: api, Name: "stop", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
+	MethodGet    = client.Method{API: api, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
+	MethodStatus = client.Method{API: api, Name: "status", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
+	MethodStop   = client.Method{API: api, Name: "stop", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
 		Checks: []client.Check{{Param: "task_id", Is: client.IsSeenID, Scope: TaskScope}}}
 	MethodSet = client.Method{
 		API: api, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes, Timeout: setTimeout,
@@ -89,4 +87,4 @@ var (
 )
 
 // Methods lists every method the family calls.
-var Methods = []client.Method{MethodGet, MethodCheckDenied, MethodSet, MethodStatus, MethodStop}
+var Methods = []client.Method{MethodGet, MethodSet, MethodStatus, MethodStop}

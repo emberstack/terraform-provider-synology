@@ -66,7 +66,7 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 	// Reverse proxy rules: create answers no data; the source finds the
 	// rule. DSM compares sources case-sensitively.
 	a := rule(token, "-a")
-	a.Profile = &p.UUID
+	a.ProfileID = &p.UUID
 	a.HSTS = true
 
 	if err := appportal.CreateRule(ctx, c, a); err != nil {
@@ -74,7 +74,7 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 	}
 
 	got := findRule(t, c, a)
-	if got.Description != a.Description || !got.HSTS || dsmtest.Str(got.Profile) != p.UUID || len(got.Headers) != 2 ||
+	if got.Description != a.Description || !got.HSTS || dsmtest.Str(got.ProfileID) != p.UUID || len(got.Headers) != 2 ||
 		got.Headers[0] != a.Headers[0] || got.Destination.Port != 5000 || dsmtest.Str(got.Destination.Host) != "localhost" ||
 		got.HTTPVersion != appportal.HTTPVersion11 || got.InterceptErrors || got.ConnectTimeout != 60 {
 		t.Errorf("listed rule = %+v", got)
@@ -90,6 +90,7 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 		{"two headers of one name", func(r *appportal.Rule) {
 			r.Headers = []appportal.Header{{Name: "X-A", Value: "1"}, {Name: "x-a", Value: "2"}}
 		}, appportal.CodeDuplicateHeader},
+		{"an underscore in the source host", func(r *appportal.Rule) { r.Source.Host = ptr(dsmtest.Prefix + token + "-x_y.example.com") }, appportal.CodeBadSource},
 		{"a connect timeout of 0", func(r *appportal.Rule) { r.ConnectTimeout = 0 }, appportal.CodeConnectTimeout},
 	} {
 		r := rule(token, "-a")
@@ -111,7 +112,7 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 	edited.HTTPVersion = appportal.HTTPVersion10
 	edited.InterceptErrors = true
 	edited.HSTS = false
-	edited.Profile = nil
+	edited.ProfileID = nil
 	edited.Headers = []appportal.Header{{Name: "X-A", Value: "1"}}
 
 	if err := appportal.UpdateRule(ctx, c, got, edited); err != nil {
@@ -121,7 +122,7 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 	after, found, err := appportal.FindRule(ctx, c, got.UUID)
 	if err != nil || !found || after.Description != edited.Description || after.ConnectTimeout != 61 || after.ReadTimeout != 62 ||
 		after.SendTimeout != 63 || after.HTTPVersion != appportal.HTTPVersion10 || !after.InterceptErrors || after.HSTS ||
-		after.Profile != nil || len(after.Headers) != 1 || after.Headers[0] != edited.Headers[0] {
+		after.ProfileID != nil || len(after.Headers) != 1 || after.Headers[0] != edited.Headers[0] {
 		t.Errorf("after update, rule = %+v, %v, %v", after, found, err)
 	}
 
@@ -139,6 +140,21 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 		t.Errorf("update to a taken source answered %v, want code %d", err, appportal.CodeSourceTaken)
 	}
 
+	// Descriptions need not be unique, and a source that differs only in case
+	// is another source.
+	twin := rule(token, "-b")
+	twin.Source.Host = ptr(dsmtest.Prefix + token + "-b.EXAMPLE.com")
+	twin.ProfileID = &p.UUID
+
+	if err := appportal.CreateRule(ctx, c, twin); err != nil {
+		t.Fatalf("create of a rule with another rule's description and its source in another case: %v", err)
+	}
+
+	gotTwin := findRule(t, c, twin)
+	if gotTwin.UUID == gotB.UUID || gotTwin.Description != gotB.Description {
+		t.Errorf("the second rule = %+v, the first = %+v", gotTwin, gotB)
+	}
+
 	for _, id := range []string{got.UUID, gotB.UUID} {
 		if err := appportal.DeleteRule(ctx, c, id); err != nil {
 			t.Errorf("delete rule: %v", err)
@@ -154,12 +170,21 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 		t.Errorf("after delete, find = %v, %v", found, err)
 	}
 
+	// DSM deletes a profile a rule still uses, and the rule keeps its UUID.
 	if err := appportal.DeleteProfile(ctx, c, p.UUID); err != nil {
 		t.Errorf("delete profile: %v", err)
 	}
 
 	if _, found, err := appportal.FindProfile(ctx, c, p.UUID); err != nil || found {
 		t.Errorf("after delete, profile found = %v, %v", found, err)
+	}
+
+	if r, found, err := appportal.FindRule(ctx, c, gotTwin.UUID); err != nil || !found || dsmtest.Str(r.ProfileID) != p.UUID {
+		t.Errorf("after its profile was deleted, rule = %+v, %v, %v; want profile %s", r, found, err, p.UUID)
+	}
+
+	if err := appportal.DeleteRule(ctx, c, gotTwin.UUID); err != nil {
+		t.Errorf("delete rule: %v", err)
 	}
 
 	apps, err := appportal.Applications(ctx, c)
@@ -207,7 +232,7 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 			t.Errorf("restoring File Station's alias: %v", err)
 		}
 
-		if err := appportal.SetOptions(ctx, c, *options.ShowTitleBar); err != nil {
+		if err := appportal.SetOptions(ctx, c, options.ShowTitleBar); err != nil {
 			t.Errorf("restoring the portal options: %v", err)
 		}
 	})
@@ -230,15 +255,15 @@ func contract(t *testing.T, c *client.Client, token string, settings bool) {
 		t.Errorf("after clearing, alias = %s, %v", dsmtest.Str(cleared.Alias), err)
 	}
 
-	if err := appportal.SetOptions(ctx, c, !*options.ShowTitleBar); err != nil {
+	if err := appportal.SetOptions(ctx, c, !options.ShowTitleBar); err != nil {
 		t.Fatalf("set options: %v", err)
 	}
 
-	if o, err := appportal.GetOptions(ctx, c); err != nil || dsmtest.True(o.ShowTitleBar) == *options.ShowTitleBar {
+	if o, err := appportal.GetOptions(ctx, c); err != nil || o.ShowTitleBar == options.ShowTitleBar {
 		t.Errorf("after set, options = %+v, %v", o, err)
 	}
 
-	if err := appportal.SetOptions(ctx, c, *options.ShowTitleBar); err != nil {
+	if err := appportal.SetOptions(ctx, c, options.ShowTitleBar); err != nil {
 		t.Errorf("restore options: %v", err)
 	}
 }
@@ -357,7 +382,7 @@ func TestAccAppPortalSettingsContract(t *testing.T) {
 				return [2]string{}, err
 			}
 
-			return [2]string{dsmtest.Str(a.Alias), fmt.Sprint(*o.ShowTitleBar)}, nil
+			return [2]string{dsmtest.Str(a.Alias), fmt.Sprint(o.ShowTitleBar)}, nil
 		},
 		func(ctx context.Context, v [2]string) error {
 			a, err := appportal.GetApplication(ctx, c, appportal.FileStationID)

@@ -23,6 +23,8 @@ type fakeVolume struct {
 	size, free   int64
 	space        string
 	scheduled    bool
+	// pool is the id of the storage pool the volume is on; "" for none.
+	pool string
 	// attrs overrides fields Volume list reports (SetVolume).
 	attrs map[string]any
 }
@@ -174,7 +176,7 @@ func (f *Fake) storage(w http.ResponseWriter, key string, form url.Values) {
 		for _, v := range s.volumes {
 			vols = append(vols, map[string]any{
 				"data_scrubbing": map[string]any{"can_do_manual": true, "can_do_schedule": true, "reason": ""},
-				"fs_type":        v.fsType, "id": "volume_" + strconv.Itoa(v.id), "is_scheduled": v.scheduled, "pool_path": "",
+				"fs_type":        v.fsType, "id": "volume_" + strconv.Itoa(v.id), "is_scheduled": v.scheduled, "pool_path": v.pool,
 				"space_path": v.space, "status": "normal", "vol_path": v.path,
 			})
 		}
@@ -331,6 +333,13 @@ func (f *Fake) setScrubbingSpaces(w http.ResponseWriter, s *storageState, form u
 	s.scrubbing.Order = scheduled
 	if s.scrubbing.Order == nil {
 		s.scrubbing.Order = []string{}
+
+		// DSM applies an empty order, and answers 117 all the same while its
+		// plan has no interval.
+		if s.scrubbing.Interval == 0 {
+			replyFail(w, 117)
+			return
+		}
 	}
 
 	replyOK(w, nil)
@@ -380,15 +389,24 @@ func (f *Fake) AddVolume(path, fsType, space string) {
 	s.volumes = append(s.volumes, &fakeVolume{path: path, fsType: fsType, id: len(s.volumes) + 1, size: 1 << 40, free: 1 << 39, space: space})
 }
 
-// AddScrubbingPool lists a storage pool in load_info, with its space path,
-// as a DSM with pools does; schedulable is whether DSM can scrub it on a
-// schedule. Once there is a pool, Storage Manager offers pools only.
-func (f *Fake) AddScrubbingPool(space string, schedulable bool) {
+// AddScrubbingPool lists a storage pool in load_info, with its space path and
+// the volumes on it, as a DSM with pools does; schedulable is whether DSM can
+// scrub it on a schedule. Once there is a pool, Storage Manager offers pools
+// only. The shape is assumed from DSM's UI code: a virtual DSM has no pools,
+// so none was recorded.
+func (f *Fake) AddScrubbingPool(space string, schedulable bool, volumes ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	s := f.storageInfo()
-	s.scrubPools = append(s.scrubPools, &fakeScrubPool{id: "reuse_" + strconv.Itoa(len(s.scrubPools)+1), space: space, schedulable: schedulable})
+	p := &fakeScrubPool{id: "reuse_" + strconv.Itoa(len(s.scrubPools)+1), space: space, schedulable: schedulable}
+	s.scrubPools = append(s.scrubPools, p)
+
+	for _, v := range s.volumes {
+		if slices.Contains(volumes, v.path) {
+			v.pool = p.id
+		}
+	}
 }
 
 // LastNewSchedule returns the set_new_schedule the last set_schedule_plan

@@ -106,10 +106,12 @@ func TestContainerPowerActions(t *testing.T) {
 				),
 			},
 			{
-				// Container Manager's UI offers Restart only for running
-				// containers.
-				Config:      acctest.FakeConfig(f, powerConfig("restart", "tfacc-app", "7", "")),
-				ExpectError: regexp.MustCompile(`Use synology_container_start`),
+				// Restarting a stopped container starts it.
+				Config: acctest.FakeConfig(f, powerConfig("restart", "tfacc-app", "7", "")),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					containerState(f, "tfacc-app", true, &started, true),
+					dockerCalls(f, "SYNO.Docker.Container.restart", 2),
+				),
 			},
 		},
 	})
@@ -119,7 +121,6 @@ func TestContainerPowerRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
-	f.AddDockerContainer("tfacc-pkg", "alpine:3.20", true, true)
 	f.AddDockerContainer("tfacc-app", "alpine:3.20", true, false)
 
 	resource.UnitTest(t, resource.TestCase{
@@ -131,8 +132,8 @@ func TestContainerPowerRefusals(t *testing.T) {
 				ExpectError: regexp.MustCompile(`DSM lists no container named "tfacc-none"`),
 			},
 			{
-				Config:      acctest.FakeConfig(f, powerConfig("stop", "tfacc-pkg", "2", "")),
-				ExpectError: regexp.MustCompile(`A DSM package runs container "tfacc-pkg"`),
+				Config:      acctest.FakeConfig(f, powerConfig("stop", "", "2", "")),
+				ExpectError: regexp.MustCompile(`Missing container name`),
 			},
 			{
 				// DSM acknowledges the stop but never applies it.
@@ -156,6 +157,34 @@ func TestContainerPowerRefusals(t *testing.T) {
 				ExpectError: regexp.MustCompile(`DSM error 1003`),
 			},
 		},
+	})
+}
+
+// A container whose process exits at once is stopped again by the time DSM is
+// read; its new start time shows the restart.
+func TestContainerPowerRestartExits(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.AddDockerContainer("tfacc-app", "alpine:3.20", true, false)
+
+	before, _ := f.DockerContainer("tfacc-app")
+	started := before.Started
+
+	f.BeforeDockerCall("SYNO.Docker.Container.restart", func() {
+		f.BeforeDockerCall("SYNO.Docker.Container.list", func() { f.SetDockerContainerRunning("tfacc-app", false) })
+	})
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_14_0)},
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: acctest.FakeConfig(f, powerConfig("restart", "tfacc-app", "1", "")),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				containerState(f, "tfacc-app", false, &started, true),
+				dockerCalls(f, "SYNO.Docker.Container.restart", 1),
+			),
+		}},
 	})
 }
 

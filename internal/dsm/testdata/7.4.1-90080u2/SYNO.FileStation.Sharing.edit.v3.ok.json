@@ -10,6 +10,7 @@
     "expire_times",
     "id",
     "method",
+    "password",
     "protect_groups",
     "protect_type",
     "protect_users",

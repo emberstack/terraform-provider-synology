@@ -24,7 +24,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 	ctx := context.Background()
 	u, g, missing := dsmtest.Prefix+token+"-u", dsmtest.Prefix+token+"-g", dsmtest.Prefix+token+"-missing"
 
-	if err := user.Create(ctx, c, u, client.NewSecret("Tf#9Aa"+token+token), "", ""); err != nil {
+	if err := user.Create(ctx, c, u, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
@@ -111,6 +111,12 @@ func serviceContract(t *testing.T, c *client.Client) {
 
 	if got, err := speedlimit.ProtocolGet(ctx, c, "FTP"); err != nil || got != want {
 		t.Errorf("after protocol set, FTP = %+v, %v", got, err)
+	}
+
+	for _, bad := range []speedlimit.Service{{Policy: "tfacc", Schedule: want.Schedule}, {Policy: want.Policy, Schedule: "0"}} {
+		if err := speedlimit.ProtocolSet(ctx, c, "FTP", bad); client.ErrorCode(err) != speedlimit.CodeBadService {
+			t.Errorf("protocol set of %+v answered %v, want code %d", bad, err, speedlimit.CodeBadService)
+		}
 	}
 
 	if err := speedlimit.ProtocolSet(ctx, c, "FTP", before); err != nil {

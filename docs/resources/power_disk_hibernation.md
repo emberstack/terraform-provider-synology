@@ -3,12 +3,12 @@
 page_title: "synology_power_disk_hibernation Resource - Synology DSM"
 subcategory: ""
 description: |-
-  Disk hibernation (Control Panel > Hardware & Power > HDD Hibernation). Automatic power-off after hibernation is not managed: it can switch the NAS off. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID disk_hibernation. Destroying the resource leaves DSM's settings as they are.
+  Disk hibernation (Control Panel > Hardware & Power > HDD Hibernation). Automatic power-off after hibernation is not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID disk_hibernation. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_power_disk_hibernation (Resource)
 
-Disk hibernation (Control Panel > Hardware & Power > HDD Hibernation). Automatic power-off after hibernation is not managed: it can switch the NAS off. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `disk_hibernation`. Destroying the resource leaves DSM's settings as they are.
+Disk hibernation (Control Panel > Hardware & Power > HDD Hibernation). Automatic power-off after hibernation is not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `disk_hibernation`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
@@ -25,9 +25,9 @@ resource "synology_power_disk_hibernation" "this" {
 
 ### Optional
 
-- `internal_idle_minutes` (Number) Minutes of inactivity before internal disks hibernate: one of 0, 10, 15, 20, 30, 60, 120, 180, 240, 300; 0 never.
+- `internal_idle_minutes` (Number) Minutes of inactivity before internal disks hibernate; 0 never. DSM's UI offers 0, 10, 15, 20, 30, 60, 120, 180, 240, 300.
 - `log_enabled` (Boolean) Whether DSM logs when disks hibernate and wake up. DSM keeps it off while both idle times are 0.
-- `usb_idle_minutes` (Number) Minutes of inactivity before USB disks hibernate: one of 0, 10, 15, 20, 30, 60, 120, 180, 240, 300; 0 never.
+- `usb_idle_minutes` (Number) Minutes of inactivity before USB disks hibernate; 0 never. DSM's UI offers 0, 10, 15, 20, 30, 60, 120, 180, 240, 300.
 
 ### Read-Only
 

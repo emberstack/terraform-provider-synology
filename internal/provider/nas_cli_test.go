@@ -1,68 +1,18 @@
 package provider_test
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/emberstack/terraform-provider-synology/internal/provider"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
-// cliRun runs the real Terraform CLI in a fresh folder, with the provider
-// binary from REVIEW_PROVIDER_DIR as a dev override, against f.
+// cliRun runs the real Terraform CLI on body, with a provider block for f.
 func cliRun(t *testing.T, f *dsmfake.Fake, body string) func(args ...string) (string, error) {
 	t.Helper()
 
-	dir := os.Getenv("REVIEW_PROVIDER_DIR")
-	if dir == "" {
-		t.Skip("set REVIEW_PROVIDER_DIR to the folder holding terraform-provider-synology.exe built from this copy")
-	}
-
-	work := t.TempDir()
-	rc := filepath.Join(work, "dev.tfrc")
-	rcText := "provider_installation {\n  dev_overrides {\n    \"" + provider.Address + "\" = \"" +
-		filepath.ToSlash(dir) + "\"\n  }\n  direct {}\n}\n"
-
-	if err := os.WriteFile(rc, []byte(rcText), 0o600); err != nil { //nolint:gosec // The test's own temporary folder.
-		t.Fatal(err)
-	}
-
-	cfg := `terraform {
-  required_providers {
-    synology = { source = "` + provider.Address + `" }
-  }
-}
-` + nasConfig(f, false, body)
-
-	if err := os.WriteFile(filepath.Join(work, "main.tf"), []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	env := append(os.Environ(), "TF_CLI_CONFIG_FILE="+rc, "TF_IN_AUTOMATION=1", "NO_COLOR=1")
-	for k, v := range acctest.FakeEnv(f) {
-		env = append(env, k+"="+v)
-	}
-
-	return func(args ...string) (string, error) {
-		cmdEnv := env
-
-		// A leading "K=V" argument adds an environment variable.
-		for len(args) > 0 && strings.Contains(args[0], "=") && !strings.HasPrefix(args[0], "-") {
-			cmdEnv = append(append([]string(nil), cmdEnv...), args[0])
-			args = args[1:]
-		}
-
-		cmd := exec.CommandContext(t.Context(), "terraform", args...) //nolint:gosec // The Terraform CLI under test, with the test's own arguments.
-		cmd.Dir, cmd.Env = work, cmdEnv
-
-		out, err := cmd.CombinedOutput()
-
-		return string(out), err
-	}
+	return acctest.TerraformCLI(t, f, nasConfig(f, false, body))
 }
 
 // A group whose create reply was lost is saved tainted on NAS A; the

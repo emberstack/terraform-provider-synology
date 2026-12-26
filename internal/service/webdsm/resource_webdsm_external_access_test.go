@@ -85,7 +85,7 @@ func TestExternalAccessValidation(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]struct{ body, want string }{
-		"equal ports":   {"  http_port = 15000\n  https_port = 15000\n", "DSM refuses the same port for HTTP and HTTPS."},
+		"equal ports":   {"  http_port = 15000\n  https_port = 15000\n", "DSM refuses the same port for HTTP and HTTPS (3511)."},
 		"port range":    {"  https_port = 70000\n", "https_port must be 1-65535, or 0 to clear it."},
 		"invalid host":  {"  hostname = \"not a host\"\n", "Set hostname to a host name or IP address"},
 		"too long host": {"  hostname = \"" + strings.Repeat("a", 256) + "\"\n", "Set hostname to a host name or IP address"},

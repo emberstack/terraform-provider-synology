@@ -3,6 +3,7 @@ package task_test
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -58,7 +59,7 @@ resource "synology_task_triggered_script" "test" {
 	}
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
 			triggeredGone(f, "tfacc-ea"),
 			triggeredGone(f, "tfacc-eb"),
@@ -133,7 +134,7 @@ func TestTaskTriggeredScriptWriteOnlyAndEvent(t *testing.T) {
 	}
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             triggeredGone(f, "tfacc-wo"),
 		Steps: []resource.TestStep{
 			{
@@ -152,15 +153,15 @@ func TestTaskTriggeredScriptWriteOnlyAndEvent(t *testing.T) {
 				Check:  triggeredIs(f, "tfacc-wo", map[string]any{"operation": "echo two"}),
 			},
 			{
-				// The event is fixed: a change replaces the task.
+				// The event changes in place.
 				Config: wo("bootup", "echo two", 2),
 				Check:  triggeredIs(f, "tfacc-wo", map[string]any{"operation": "echo two", "event": "bootup"}),
 			},
 		},
 	})
 
-	if n := f.Calls("SYNO.Core.EventScheduler.delete"); n != 2 {
-		t.Fatalf("delete sent %d times, want 2 (replacement and destroy)", n)
+	if n := f.Calls("SYNO.Core.EventScheduler.delete"); n != 1 {
+		t.Fatalf("delete sent %d times, want 1 (the destroy)", n)
 	}
 }
 
@@ -171,7 +172,7 @@ func TestTaskTriggeredScriptCreateNeverAdopts(t *testing.T) {
 	f.AddTriggeredTask("tfacc-taken", f.Username, "1026", "echo theirs")
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config:      triggeredConfig(f, triggeredBody("tfacc-taken", f.Username, "bootup", "true", "")),
 			ExpectError: regexp.MustCompile(`(?s)already\s+has\s+a\s+triggered\s+task.*import`),
@@ -192,7 +193,7 @@ func TestTaskTriggeredScriptLostReply(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             triggeredGone(f, "tfacc-lost"),
 		Steps: []resource.TestStep{
 			{
@@ -215,7 +216,7 @@ func TestTaskTriggeredScriptLostReply(t *testing.T) {
 	}()
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(g, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(g),
 		Steps: []resource.TestStep{
 			{
 				// DSM did nothing: nothing is saved, and the create is not
@@ -235,7 +236,7 @@ func TestTaskTriggeredScriptOwners(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts", "root"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             triggeredGone(f, "tfacc-er"),
 		Steps: []resource.TestStep{
 			{
@@ -268,18 +269,20 @@ func TestTaskTriggeredScriptOwners(t *testing.T) {
 	}
 }
 
-func TestTaskTriggeredScriptDeleteWarnsDependents(t *testing.T) {
+// DSM drops a deleted task from the dependencies of other tasks, those outside
+// Terraform included.
+func TestTaskTriggeredScriptDeleteWithDependents(t *testing.T) {
 	t.Parallel()
 
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: triggeredConfig(f, triggeredBody("tfacc-dep", f.Username, "bootup", "true", ""))},
 			{
 				// A task outside Terraform depends on it: the delete goes
-				// ahead, with a warning, and DSM drops the dependency.
+				// ahead all the same.
 				PreConfig: func() {
 					f.AddTriggeredTask("tfacc-other", f.Username, "1026", "true")
 					f.SetTriggeredDepends("tfacc-other", "tfacc-dep")
@@ -294,23 +297,41 @@ func TestTaskTriggeredScriptDeleteWarnsDependents(t *testing.T) {
 	})
 }
 
+// DSM stores any event and any dependency, so the provider writes them as they
+// are configured.
+func TestTaskTriggeredScriptAnyEventAndDependency(t *testing.T) {
+	t.Parallel()
+
+	f := taskFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             triggeredGone(f, "tfacc-any"),
+		Steps: []resource.TestStep{{
+			Config: triggeredConfig(f, triggeredBody("tfacc-any", f.Username, "startup", "true", `  depends_on_tasks = ["tfacc-any", "tfacc-none"]`)),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(triggeredAddr, "event", "startup"),
+				triggeredIs(f, "tfacc-any", map[string]any{"event": "startup", "depend_on_task": "[tfacc-any][tfacc-none]"}),
+			),
+		}},
+	})
+}
+
 func TestTaskTriggeredScriptValidation(t *testing.T) {
 	t.Parallel()
 
 	f := taskFake(t)
 
 	for _, tc := range []struct{ body, want string }{
-		{triggeredBody("tfacc-v", "u", "startup", "true", ""), `event must be one of bootup, shutdown`},
-		{triggeredBody("tfacc-v", "u", "bootup", "true", `  depends_on_tasks = ["a]"]`), `without \[ or \]`},
-		{triggeredBody("tfacc-v", "u", "bootup", "true", `  depends_on_tasks = ["tfacc-v"]`), `cannot run after itself`},
-		{triggeredBody("tfacc-[v]", "u", "bootup", "true", ""), `must not contain`},
+		{triggeredBody("tfacc-v", "u", "bootup", "true", `  depends_on_tasks = ["a][b"]`), `without \]\[`},
+		{triggeredBody("tfacc-[v][w]", "u", "bootup", "true", ""), `must not contain`},
 		{triggeredBody("tfacc-v", "u", "bootup", "printf '%s' x", ""), `Script not storable`},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			t.Parallel()
 
 			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
 				Steps: []resource.TestStep{{
 					Config:      triggeredConfig(f, tc.body),
 					PlanOnly:    true,
@@ -321,56 +342,24 @@ func TestTaskTriggeredScriptValidation(t *testing.T) {
 	}
 }
 
-func TestTaskTriggeredScriptOptIns(t *testing.T) {
+// DSM limits only a scheduled task's script, stores a name with brackets, and
+// keeps a notification without addresses.
+func TestTaskTriggeredScriptStoresWhatDSMDoes(t *testing.T) {
 	t.Parallel()
 
 	f := taskFake(t)
+	script := strings.Repeat("true;", 4000)
+	name := "tfacc-[" + strings.Repeat("l", 130) + "]"
 
 	resource.UnitTest(t, resource.TestCase{
-		Steps: []resource.TestStep{
-			{
-				ProtoV6ProviderFactories: factories(f),
-				Config:                   triggeredConfig(f, triggeredBody("tfacc-g", f.Username, "bootup", "true", "")),
-				ExpectError:              regexp.MustCompile(`Task scripts are not allowed`),
-			},
-			{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
-				Config:                   triggeredConfig(f, triggeredBody("tfacc-g", "root", "bootup", "true", "")),
-				ExpectError:              regexp.MustCompile(`Root tasks are not allowed`),
-			},
-		},
-	})
-
-	if f.TriggeredTask("tfacc-g") != nil {
-		t.Fatal("a refused task was created")
-	}
-}
-
-func TestTaskTriggeredScriptTooLongAtApply(t *testing.T) {
-	t.Parallel()
-
-	f := taskFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             triggeredGone(f, name),
 		Steps: []resource.TestStep{{
-			Config: acctest.FakeConfig(f, `
-resource "terraform_data" "long" {
-  input = "`+fmt.Sprintf("%08193d", 0)+`"
-}
-
-resource "synology_task_triggered_script" "test" {
-  name   = "tfacc-long"
-  owner  = "`+f.Username+`"
-  event  = "bootup"
-  script = terraform_data.long.output
-}
-`),
-			ExpectError: regexp.MustCompile(`at most 8192`),
+			Config: triggeredConfig(f, triggeredBody(name, f.Username, "bootup", script, `  notification = { emails = [] }`)),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(triggeredAddr, "notification.emails.#", "0"),
+				triggeredIs(f, name, map[string]any{"operation": script, "notify_enable": true, "notify_mail": ""}),
+			),
 		}},
 	})
-
-	if n := f.Calls("SYNO.Core.EventScheduler.create"); n != 0 {
-		t.Fatalf("create sent %d times, want 0", n)
-	}
 }

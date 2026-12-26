@@ -77,6 +77,7 @@ func TestStoragePoolsAndDisksDataSources(t *testing.T) {
 				),
 			},
 			{
+				// Items as DSM's UI code reads them: none was recorded.
 				PreConfig: func() {
 					f.AddPool(map[string]any{"id": "reuse_1", "desc": "main", "status": "normal", "device_type": "shr_without_disk_protect",
 						"size": map[string]any{"total": "3998614552576", "used": "3998614552576"}})

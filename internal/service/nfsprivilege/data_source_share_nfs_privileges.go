@@ -7,19 +7,19 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	dsmnfs "github.com/emberstack/terraform-provider-synology/internal/dsm/nfsprivilege"
+	dsmnfsprivilege "github.com/emberstack/terraform-provider-synology/internal/dsm/nfsprivilege"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*nfsPrivilegesDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*shareNFSPrivilegesDataSource)(nil)
 
 // NewShareNFSPrivilegesDataSource returns the synology_share_nfs_privileges
 // data source.
 func NewShareNFSPrivilegesDataSource() datasource.DataSource {
-	return &nfsPrivilegesDataSource{}
+	return &shareNFSPrivilegesDataSource{}
 }
 
-type nfsPrivilegesDataSource struct {
+type shareNFSPrivilegesDataSource struct {
 	data *kit.ProviderData
 }
 
@@ -28,11 +28,11 @@ type nfsPrivilegesDataSourceModel struct {
 	Rules []ruleModel  `tfsdk:"rules"`
 }
 
-func (d *nfsPrivilegesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *shareNFSPrivilegesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_share_nfs_privileges"
 }
 
-func (d *nfsPrivilegesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *shareNFSPrivilegesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Reads the NFS rules of one shared folder, in the order DSM applies them. A shared folder DSM does not have is an error.",
 		Attributes: map[string]schema.Attribute{
@@ -54,20 +54,20 @@ func (d *nfsPrivilegesDataSource) Schema(_ context.Context, _ datasource.SchemaR
 	}
 }
 
-func (d *nfsPrivilegesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *shareNFSPrivilegesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *nfsPrivilegesDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *shareNFSPrivilegesDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var state nfsPrivilegesDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	rules, err := dsmnfs.Load(ctx, d.data.Client, state.Share.ValueString())
+	rules, err := dsmnfsprivilege.Load(ctx, d.data.Client, state.Share.ValueString())
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM NFS rules", err)
 		return

@@ -61,8 +61,6 @@ type Entry struct {
 	// CreatedAt and ExpiresAt are epoch seconds; ExpiresAt 0 means never.
 	CreatedAt *int64
 	ExpiresAt *int64
-	Public    *bool
-	Country   *string
 }
 
 // entriesPage is how many entries one list call asks for.
@@ -135,10 +133,7 @@ func entries(ctx context.Context, c *client.Client, list string) ([]Entry, error
 
 			seen[*address] = true
 
-			out = append(out, Entry{
-				List: list, Address: *address, CreatedAt: o.Int("record_date"), ExpiresAt: o.Int("expire_date"),
-				Public: o.Bool("is_public_ip"), Country: o.String("country"),
-			})
+			out = append(out, Entry{List: list, Address: *address, CreatedAt: o.Int("record_date"), ExpiresAt: o.Int("expire_date")})
 		}
 
 		switch n := int64(len(out)); {
@@ -167,9 +162,9 @@ func FindEntry(ctx context.Context, c *client.Client, list, address string) (Ent
 	return Entry{}, false, nil
 }
 
-// ListOf returns the list that holds address, ListAllow or ListDeny, or ""
-// when neither does: DSM's own lookup.
-func ListOf(ctx context.Context, c *client.Client, address string) (string, error) {
+// HoldingList returns the list that holds address, ListAllow or ListDeny, or
+// "" when neither does: DSM's own lookup.
+func HoldingList(ctx context.Context, c *client.Client, address string) (string, error) {
 	var data struct {
 		Type *string `json:"type"`
 	}
@@ -190,8 +185,8 @@ func ListOf(ctx context.Context, c *client.Client, address string) (string, erro
 	}
 }
 
-// AddEntry puts address on list. On the block list, blockDays above 0 makes
-// the block expire after that many days. overwrite is false: an address the
+// AddEntry puts address on list. blockDays above 0 makes the entry expire
+// after that many days, on either list. overwrite is false: an address the
 // other list holds stays there.
 func AddEntry(ctx context.Context, c *client.Client, list, address string, blockDays int64) error {
 	return c.Call(ctx, MethodRulesCreate, client.Params{

@@ -3,12 +3,12 @@
 page_title: "synology_container_stop Action - Synology DSM"
 subcategory: ""
 description: |-
-  Stops a Docker container (Container Manager > Container > Stop, or Force stop) and waits until DSM shows it stopped. A stopped container is left as it is. Stopping or starting a container of a synology_container_project whose running disagrees shows as a change of that project on its next plan. Containers a DSM package runs are refused. Needs Terraform 1.14 or later.
+  Stops a Docker container (Container Manager > Container > Stop, or Force stop) and waits until DSM shows it stopped. A stopped container is left as it is. Stopping or starting a container of a synology_container_project whose running disagrees shows as a change of that project on its next plan. Needs Terraform 1.14 or later.
 ---
 
 # synology_container_stop (Action)
 
-Stops a Docker container (Container Manager > Container > Stop, or Force stop) and waits until DSM shows it stopped. A stopped container is left as it is. Stopping or starting a container of a `synology_container_project` whose `running` disagrees shows as a change of that project on its next plan. Containers a DSM package runs are refused. Needs Terraform 1.14 or later.
+Stops a Docker container (Container Manager > Container > Stop, or Force stop) and waits until DSM shows it stopped. A stopped container is left as it is. Stopping or starting a container of a `synology_container_project` whose `running` disagrees shows as a change of that project on its next plan. Needs Terraform 1.14 or later.
 
 ## Example Usage
 

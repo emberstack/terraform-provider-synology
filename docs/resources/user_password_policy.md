@@ -31,14 +31,14 @@ resource "synology_user_password_policy" "this" {
 
 ### Optional
 
-- `exclude_common_passwords` (Boolean) Whether common passwords are refused. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `exclude_username` (Boolean) Whether a password must not contain the user name. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `min_length` (Number) The minimum password length, from 8 to 127, applied while `min_length_enabled` is true. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `min_length_enabled` (Boolean) Whether `min_length` applies. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `require_digit` (Boolean) Whether a password needs a digit. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `require_mixed_case` (Boolean) Whether a password needs upper and lower case letters. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `require_special_character` (Boolean) Whether a password needs a special character. Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.
-- `strength_rules_enabled` (Boolean) Whether passwords must meet the strength rules. Turning it on needs at least one rule. Turning it off clears every rule in DSM.
+- `exclude_common_passwords` (Boolean) Whether common passwords are refused. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `exclude_username` (Boolean) Whether a password must not contain the user name. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `min_length` (Number) The minimum password length, applied while `min_length_enabled` is true; DSM's UI offers 8 to 127. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `min_length_enabled` (Boolean) Whether `min_length` applies. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `require_digit` (Boolean) Whether a password needs a digit. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `require_mixed_case` (Boolean) Whether a password needs upper and lower case letters. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `require_special_character` (Boolean) Whether a password needs a special character. Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.
+- `strength_rules_enabled` (Boolean) Whether passwords must meet the strength rules. Turning it off clears every rule in DSM.
 
 ### Read-Only
 

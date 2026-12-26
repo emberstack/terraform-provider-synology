@@ -43,17 +43,11 @@ func Images(ctx context.Context, c *client.Client) ([]Image, error) {
 	out := make([]Image, 0, len(items))
 
 	for _, o := range items {
-		id, repo := o.String("id"), o.String("repository")
-		if id == nil || *id == "" || repo == nil {
-			return nil, unexpected(MethodImageList, "an image lacks its id or repository")
+		img, err := decodeImage(o)
+		if err != nil {
+			return nil, err
 		}
 
-		img := Image{ID: *id, Repository: *repo, Size: o.Int("size"), Created: o.Int("created")}
-		if raw, ok := o["tags"]; ok {
-			_ = json.Unmarshal(raw, &img.Tags)
-		}
-
-		slices.Sort(img.Tags)
 		out = append(out, img)
 	}
 
@@ -66,6 +60,27 @@ func Images(ctx context.Context, c *client.Client) ([]Image, error) {
 	})
 
 	return out, nil
+}
+
+// decodeImage reads one item of the image list. The tags identify an image, so
+// tags that do not decode are an error; null, as on an untagged image, is none.
+func decodeImage(o dsm.Object) (Image, error) {
+	id, repo := o.String("id"), o.String("repository")
+	if id == nil || *id == "" || repo == nil {
+		return Image{}, unexpected(MethodImageList, "an image lacks its id or repository")
+	}
+
+	img := Image{ID: *id, Repository: *repo, Size: o.Int("size"), Created: o.Int("created")}
+
+	if raw, ok := o["tags"]; ok {
+		if err := json.Unmarshal(raw, &img.Tags); err != nil {
+			return Image{}, unexpected(MethodImageList, "an image's tags are not a list of strings")
+		}
+	}
+
+	slices.Sort(img.Tags)
+
+	return img, nil
 }
 
 // FindImage returns the image that carries repository:tag, or found=false.
@@ -83,10 +98,6 @@ func FindImage(ctx context.Context, c *client.Client, repository, tag string) (I
 
 	return Image{}, false, nil
 }
-
-// codeTaskGone is what pull_status answers for a task DSM forgot, and, as
-// every API does, when DSM is busy.
-const codeTaskGone = 117
 
 // ImageDetail is what get adds to the list: the digest of a pulled image.
 type ImageDetail struct {
@@ -143,13 +154,11 @@ type Pull struct {
 	// Failed is set once, in the first reply after a pull that failed, such
 	// as of a tag the registry does not have: CodeImageUnknown.
 	Failed bool
-	// Gone is 117. DSM answers it for a task it forgot, after the one reply
-	// that reported the end, which anyone may have read, such as Container
-	// Manager's UI; but 117 is also the code every API uses for "busy", so it
-	// does not end a pull by itself: PullListed decides.
+	// Gone is CodeGone. DSM answers it for a task it forgot, after the one
+	// reply that reported the end, which anyone may have read, such as
+	// Container Manager's UI; but it also means "busy", so it does not end a
+	// pull by itself: PullListed decides.
 	Gone bool
-	// Downloaded is in MB.
-	Downloaded int64
 }
 
 // Ended reports whether the reply reported the pull's end.
@@ -164,19 +173,14 @@ func PullStatus(ctx context.Context, c *client.Client, taskID string) (Pull, err
 		switch client.ErrorCode(err) {
 		case CodeImageUnknown:
 			return Pull{Failed: true}, nil
-		case codeTaskGone:
+		case CodeGone:
 			return Pull{Gone: true}, nil
 		}
 
 		return Pull{}, err
 	}
 
-	var downloaded int64
-	if n := data.Int("downloaded"); n != nil {
-		downloaded = *n
-	}
-
-	return Pull{Finished: truth(data.Bool("finished")), Downloaded: downloaded}, nil
+	return Pull{Finished: dsm.IsTrue(data.Bool("finished"))}, nil
 }
 
 // PullListed reports whether DSM still holds the pull task taskID: from

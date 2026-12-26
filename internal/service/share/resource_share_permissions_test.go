@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -63,7 +64,7 @@ func TestSharePermissionsLifecycle(t *testing.T) {
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		// Destroy forgets the policy: DSM keeps it.
+		// Destroy forgets the permissions: DSM keeps them.
 		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
 			sharePermissionIs(f, "local_user", "tfacc-u1", "deny"),
 			sharePermissionIs(f, "local_user", "tfacc-u2", "read_write"),
@@ -154,14 +155,9 @@ func TestSharePermissionsAdministrators(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
-			{
-				Config:      sharePermissionsConfig(f, ``, `"tfacc-g" = "read_only"`),
-				ExpectError: regexp.MustCompile(`administrators is missing`),
-			},
 			{Config: sharePermissionsConfig(f, ``, `administrators = "read_write"`)},
 			{
-				// An explicit lower level is honoured, with a warning, as an
-				// update the plan shows.
+				// A lower level is an update the plan shows.
 				Config: sharePermissionsConfig(f, ``, `administrators = "read_only"`),
 				Check:  sharePermissionIs(f, "local_group", "administrators", "read_only"),
 			},
@@ -202,8 +198,8 @@ resource "synology_share_permissions" "test" {
 	}
 }
 
-// While its shared folder is unavailable, the policy stays in state and plans
-// change nothing; once the folder is back, it reads as before.
+// While its shared folder is unavailable, the permissions stay in state and
+// plans change nothing; once the folder is back, it reads as before.
 func TestSharePermissionsHeldWhileShareIsUnavailable(t *testing.T) {
 	t.Parallel()
 
@@ -231,8 +227,8 @@ func TestSharePermissionsHeldWhileShareIsUnavailable(t *testing.T) {
 	})
 }
 
-// A shared folder recreated under the same name takes the policy with it: the
-// policy leaves state with a warning, and the next apply creates it on the new
+// A shared folder recreated under the same name takes the permissions with
+// it: they leave state with a warning, and the next apply creates them on the new
 // folder.
 func TestSharePermissionsFollowARecreatedShare(t *testing.T) {
 	t.Parallel()
@@ -261,8 +257,8 @@ func TestSharePermissionsFollowARecreatedShare(t *testing.T) {
 	})
 }
 
-// When Terraform itself recreates the shared folder, the policy follows it on
-// the next apply.
+// When Terraform itself recreates the shared folder, the permissions follow it
+// on the next apply.
 func TestSharePermissionsFollowAShareTerraformRecreates(t *testing.T) {
 	t.Parallel()
 
@@ -289,7 +285,7 @@ resource "synology_share_permissions" "test" {
 			{Config: config},
 			{
 				// The shared folder disappears; Terraform creates it again,
-				// and the policy on the old one leaves state.
+				// and the permissions on the old one leave state.
 				PreConfig:          func() { f.RemoveShare("tfacc-s") },
 				Config:             config,
 				ExpectNonEmptyPlan: true,
@@ -389,4 +385,43 @@ func TestSharePermissionsWriteThatTookEffectWarns(t *testing.T) {
 			),
 		}},
 	})
+}
+
+// DSM changing between the plan and the apply stops an update before it writes:
+// other permissions on the folder, or another folder of the same name, or none.
+func TestSharePermissionsChangedAfterThePlan(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		change func(*dsmfake.Fake)
+		want   string
+	}{
+		"permissions": {func(f *dsmfake.Fake) { f.SetPermission("tfacc-s", "local_user", "tfacc-u2", "deny") }, `Permissions changed after the plan`},
+		"replaced":    {func(f *dsmfake.Fake) { f.ReplaceShare("tfacc-s") }, `Shared folder is gone or was replaced`},
+		"gone":        {func(f *dsmfake.Fake) { f.RemoveShare("tfacc-s") }, `Shared folder is gone or was replaced`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := sharePermissionsFake(t)
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: sharePermissionsConfig(f, `"tfacc-u1" = "read_only"`, `administrators = "read_write"`)},
+					{
+						Config: sharePermissionsConfig(f, `"tfacc-u1" = "read_write"`, `administrators = "read_write"`),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { c.change(f) })},
+						},
+						ExpectError: regexp.MustCompile(c.want),
+					},
+				},
+			})
+
+			if got := f.Permission("tfacc-s", "local_user", "tfacc-u1"); got != "read_only" {
+				t.Errorf("DSM has tfacc-u1 = %q; the refused update wrote it", got)
+			}
+		})
+	}
 }

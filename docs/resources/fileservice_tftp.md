@@ -34,7 +34,7 @@ resource "synology_fileservice_tftp" "this" {
 - `log_enabled` (Boolean) Whether the TFTP service logs transfers. DSM's own page sets it together with `synology_fileservice_transfer_log`'s `tftp`; they are separate settings in DSM.
 - `permission` (String) What TFTP clients may do. One of `read_only`, `read_write`.
 - `root_folder` (String) The folder TFTP clients see, as a NAS path such as `/share/tftp`; it must exist. Empty while DSM has none.
-- `timeout` (Number) Seconds DSM waits for a client before resending, 1 to 255.
+- `timeout` (Number) Seconds DSM waits for a client before resending; DSM's UI offers 1 to 255.
 
 ### Read-Only
 

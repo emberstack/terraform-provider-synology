@@ -12,8 +12,10 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest"
 	dsmgroup "github.com/emberstack/terraform-provider-synology/internal/dsm/group"
 	dsmshare "github.com/emberstack/terraform-provider-synology/internal/dsm/share"
 	dsmuser "github.com/emberstack/terraform-provider-synology/internal/dsm/user"
@@ -33,7 +35,7 @@ import (
 // too (go test -p 1): they share one DSM and sweep each other's leftovers.
 const (
 	// Prefix starts the name of every object a write test creates.
-	Prefix = "tfacc-"
+	Prefix = dsmtest.Prefix
 	// EnvWrite must be 1 for write tests to run.
 	EnvWrite = "SYNOLOGY_ACC_WRITE"
 	// EnvShareVolume is the volume write tests create shared folders on.
@@ -84,7 +86,7 @@ func PreCheckWrite(t *testing.T) {
 func Client(t *testing.T) *client.Client {
 	t.Helper()
 
-	cfg, err := provider.ClientConfigFromEnv(os.LookupEnv)
+	cfg, err := provider.ClientConfigFromEnv(os.LookupEnv, "acctest")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +181,33 @@ func Setup(t *testing.T, kinds ...Kind) (*client.Client, string) {
 	})
 
 	return c, token
+}
+
+// CheckGone returns a CheckDestroy function that reads DSM and fails when an
+// object of kind k with one of names is still there. The sweep after the test
+// deletes leftovers without failing, so it cannot tell that a destroy missed
+// one.
+func CheckGone(c *client.Client, k Kind, names ...string) func(*terraform.State) error {
+	return func(*terraform.State) error {
+		var left []string
+
+		for _, name := range names {
+			found, err := k.Find(context.Background(), c, name)
+			if err != nil {
+				return fmt.Errorf("looking for %s %s after destroy: %w", k.Name, name, err)
+			}
+
+			if found {
+				left = append(left, name)
+			}
+		}
+
+		if len(left) > 0 {
+			return fmt.Errorf("destroy left %s %s in DSM", k.Name, strings.Join(left, ", "))
+		}
+
+		return nil
+	}
 }
 
 // withBefore puts every kind's Before kinds ahead of it, once each.

@@ -1,5 +1,6 @@
-// Package container holds synology_container_project and
-// synology_container_projects: Container Manager projects.
+// Package container holds Container Manager's resources, data sources and
+// actions: projects, networks, registry entries, images, and the start, stop
+// and restart of containers.
 package container
 
 import (
@@ -7,13 +8,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"math/big"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"go.yaml.in/yaml/v3"
 
@@ -43,8 +45,8 @@ const (
 	tailWidth = 300
 )
 
-// sum is the hex SHA-256 of content.
-func sum(content string) string {
+// sha256Hex is the hex SHA-256 of content.
+func sha256Hex(content string) string {
 	digest := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(digest[:])
 }
@@ -52,9 +54,10 @@ func sum(content string) string {
 // up reports a status in which the project's containers are, or are being,
 // started: the ones running = false stops.
 func up(p dsmcontainer.Project) bool {
-	return p.StatusIs(dsmcontainer.StatusRunning, dsmcontainer.StatusWarning, dsmcontainer.StatusBuilding)
+	return p.Status != nil && upStatus(*p.Status)
 }
 
+// upStatus is up for a status read from state.
 func upStatus(status string) bool {
 	return slices.Contains([]string{dsmcontainer.StatusRunning, dsmcontainer.StatusWarning, dsmcontainer.StatusBuilding}, status)
 }
@@ -73,7 +76,7 @@ func renderSpec(spec basetypes.DynamicValue) (string, bool, error) {
 	}
 
 	if _, ok := v.(map[string]any); !ok {
-		return "", true, fmt.Errorf("spec must be an object, such as { services = { ... } }")
+		return "", true, kit.Problemf("spec must be an object, such as { services = { ... } }.")
 	}
 
 	var buf bytes.Buffer
@@ -81,18 +84,17 @@ func renderSpec(spec basetypes.DynamicValue) (string, bool, error) {
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 
-	if err := enc.Encode(v); err != nil {
-		return "", true, fmt.Errorf("spec cannot be rendered as YAML: %w", err)
-	}
-
-	if err := enc.Close(); err != nil {
-		return "", true, fmt.Errorf("spec cannot be rendered as YAML: %w", err)
+	// The encoder's error is not passed on: spec may hold credentials, and its
+	// text is not the provider's.
+	if enc.Encode(v) != nil || enc.Close() != nil {
+		return "", true, kit.Problemf("spec cannot be rendered as YAML.")
 	}
 
 	return buf.String(), true, nil
 }
 
-// plain converts a Terraform value into maps, slices and scalars.
+// plain converts a Terraform value into maps, slices and scalars. Terraform
+// gives a dynamic attribute every number as a NumberValue.
 func plain(v attr.Value) (any, bool, error) {
 	if v == nil || v.IsNull() {
 		return nil, true, nil
@@ -153,18 +155,10 @@ func plain(v attr.Value) (any, bool, error) {
 		return x.ValueString(), true, nil
 	case basetypes.BoolValue:
 		return x.ValueBool(), true, nil
-	case basetypes.Int64Value:
-		return x.ValueInt64(), true, nil
-	case basetypes.Int32Value:
-		return x.ValueInt32(), true, nil
-	case basetypes.Float64Value:
-		return x.ValueFloat64(), true, nil
-	case basetypes.Float32Value:
-		return x.ValueFloat32(), true, nil
 	case basetypes.NumberValue:
 		return number(x.ValueBigFloat()), true, nil
 	default:
-		return nil, true, fmt.Errorf("spec holds a value of type %s, which compose has no form for", v.Type(context.Background()))
+		return nil, true, kit.Problemf("spec holds a value of type %s, which compose has no form for.", v.Type(context.Background()))
 	}
 }
 
@@ -192,108 +186,124 @@ func composeName(name string) bool {
 }
 
 // waitIdle waits while DSM builds the project, which refuses every write
-// with CodeBusy, and returns the project once it is not building.
-func waitIdle(ctx context.Context, c *client.Client, budget time.Duration, p dsmcontainer.Project) (dsmcontainer.Project, error) {
+// with CodeBusy, and returns the project once it is not building. It returns
+// found=false when DSM no longer lists the project, and an error when another
+// project has its name by then.
+func waitIdle(ctx context.Context, c *client.Client, budget time.Duration, p dsmcontainer.Project) (dsmcontainer.Project, bool, error) {
 	if !p.StatusIs(dsmcontainer.StatusBuilding) {
-		return p, nil
+		return p, true, nil
 	}
 
-	current := p
+	var (
+		last  dsmcontainer.Project
+		found bool
+	)
 
 	done, err := kit.Converge(ctx, budget, func(ctx context.Context) (bool, error) {
-		q, found, err := dsmcontainer.Find(ctx, c, p.Name)
-		if err != nil || !found {
-			return !found && err == nil, err
+		q, listed, err := dsmcontainer.Find(ctx, c, p.Name)
+		if err != nil {
+			return false, err
 		}
 
-		current = q
+		if listed && q.ID != p.ID {
+			return false, kit.Problemf("%s", kit.ReplacedDetail(kind, p.Name, "id", q.ID, p.ID))
+		}
 
-		return !q.StatusIs(dsmcontainer.StatusBuilding), nil
+		last, found = q, listed
+
+		return !listed || !q.StatusIs(dsmcontainer.StatusBuilding), nil
 	})
-
-	switch {
-	case err != nil:
-		return current, err
-	case !done:
-		return current, kit.Problemf("DSM is still building %s %q; retry once the build in Container Manager has finished", kind, p.Name)
+	if err == nil && !done {
+		err = kit.Problemf("DSM is still building %s %q; retry once the build in Container Manager has finished", kind, p.Name)
 	}
 
-	return current, nil
+	return last, found, err
 }
 
-// actionResult is how a build, start or stop ended, read from DSM when its
-// reply was lost.
-type actionResult struct {
-	// Err is the action's error, nil when it worked.
+// projectOp is a build, start or stop of a project.
+type projectOp struct {
+	// name is what the operation is called in a diagnostic, such as Build,
+	// and doing heads the error when it failed, such as Building.
+	name, doing string
+	send        func(context.Context, *client.Client, string) (string, error)
+	// done reports a project that shows the operation's effect.
+	done func(dsmcontainer.Project) bool
+	// isBuild marks the build: the only operation that writes log, and whose
+	// outcome updated_at and BUILD_FAILED tell when its reply was lost.
+	isBuild bool
+	// mustShow makes an operation DSM answered, but does not show, an error.
+	// A build or start is not: a container may exit by itself.
+	mustShow bool
+}
+
+var (
+	buildOp = &projectOp{name: "Build", doing: "Building", send: dsmcontainer.Build, done: up, isBuild: true}
+	startOp = &projectOp{name: "Start", doing: "Starting", send: dsmcontainer.Start, done: up}
+	stopOp  = &projectOp{name: "Stop", doing: "Stopping", send: dsmcontainer.Stop, done: func(p dsmcontainer.Project) bool { return !live(p) }, mustShow: true}
+)
+
+// opOptions are how a project operation is run.
+type opOptions struct {
+	// lostReply bounds the wait for the outcome of an operation whose reply
+	// was lost, and shown the wait for the status after one DSM answered.
+	lostReply, shown time.Duration
+	// withholdOutput keeps compose's output out of diagnostics, and unread.
+	withholdOutput bool
+}
+
+// opResult is how a project operation ended, read from DSM when its reply was
+// lost.
+type opResult struct {
+	// Err is the operation's error, nil when it worked.
 	Err error
-	// Warning is set when DSM reported an error but the action took effect.
+	// Warning is set when DSM reported an error but the operation took
+	// effect.
 	Warning error
 	// Unshown is the status DSM still reports when a build or start worked
 	// but the project does not show as running, such as when a container
 	// exits right away.
 	Unshown string
-	// Last is the project as DSM showed it last when the action worked; its
-	// ID is empty when it was not read.
+	// Last is the project as DSM showed it last when the operation worked;
+	// its ID is empty when it was not read.
 	Last dsmcontainer.Project
 }
 
-// action is a build, start or stop.
-type projectOp struct {
-	name string
-	send func(context.Context, *client.Client, string) (string, error)
-	// done reports a project that shows the action's effect.
-	done func(dsmcontainer.Project) bool
-}
-
-var (
-	buildAction = projectOp{name: "Build", send: dsmcontainer.Build, done: up}
-	startAction = projectOp{name: "Start", send: dsmcontainer.Start, done: up}
-	stopAction  = projectOp{name: "Stop", send: dsmcontainer.Stop, done: idle}
-)
-
-// idle reports a project whose containers are all stopped. A project whose
-// build failed keeps BUILD_FAILED through a stop, so its containers say.
-func idle(p dsmcontainer.Project) bool {
-	return !up(p) && (p.Running == nil || *p.Running == 0)
-}
-
-// live reports a project with containers running, whatever its status.
+// live reports a project with containers running, whatever its status: one
+// whose build failed keeps BUILD_FAILED through a stop, so its containers say.
 func live(p dsmcontainer.Project) bool {
-	return up(p) || (p.Running != nil && *p.Running > 0)
+	return up(p) || running(p) > 0
 }
 
-// runAction runs a build, start or stop of p, read with get just before, and
-// decides its outcome. A build DSM refused is reported with the end of its
-// log when showLog is set, and without any of it otherwise. An action whose
-// reply was lost is decided by reading the project until DSM leaves BUILDING;
-// it is never sent again. A build counts only when updated_at moved since p
-// was read, which DSM does when a build starts, also one that changes
-// nothing: a running project reads as running whether or not the build ran.
-func runAction(ctx context.Context, c *client.Client, budgets [2]time.Duration, p dsmcontainer.Project, a projectOp, showLog bool) actionResult {
-	budget, show := budgets[0], budgets[1]
-
-	actionErr := func(err error, log string) actionResult {
-		e := &dsmcontainer.ActionError{Project: p.Name, Action: a.name, Err: err, Withheld: !showLog}
-		if showLog {
+// runProjectOp runs op on p, read with get just before, and decides its
+// outcome. A build DSM refused is reported with the end of its log, unless
+// opts withholds it. An operation whose reply was lost is decided by reading
+// the project until DSM leaves BUILDING; it is never sent again. A build
+// counts only when updated_at moved since p was read, which DSM does when a
+// build starts, also one that changes nothing: a running project reads as
+// running whether or not the build ran.
+func runProjectOp(ctx context.Context, c *client.Client, opts opOptions, p dsmcontainer.Project, op *projectOp) opResult {
+	opErr := func(err error, log string) opResult {
+		e := &dsmcontainer.ActionError{Project: p.Name, Action: op.name, Err: err, Withheld: opts.withholdOutput}
+		if !opts.withholdOutput {
 			e.Tail = dsmcontainer.Tail(log, tailLines, tailWidth)
 		}
 
-		return actionResult{Err: e}
+		return opResult{Err: e}
 	}
 
-	out, err := a.send(ctx, c, p.ID)
+	out, err := op.send(ctx, c, p.ID)
 	if err == nil {
 		if code, ok := dsmcontainer.ExitCode(out); ok && code != 0 {
-			return actionErr(nil, out)
+			return opErr(nil, out)
 		}
 
-		return confirm(ctx, c, show, p, a)
+		return confirmOp(ctx, c, opts.shown, p, op)
 	}
 
 	// Only a build writes log, so only a failed build's log is its own.
-	failed := func(err error) actionResult {
-		if !showLog {
-			return actionErr(err, "")
+	failedBuild := func(err error) opResult {
+		if opts.withholdOutput {
+			return opErr(err, "")
 		}
 
 		log, logErr := dsmcontainer.Log(ctx, c, p.ID)
@@ -301,20 +311,20 @@ func runAction(ctx context.Context, c *client.Client, budgets [2]time.Duration, 
 			log = ""
 		}
 
-		return actionErr(err, log)
+		return opErr(err, log)
 	}
 
 	if !client.OutcomeUnknown(err) {
 		if client.ErrorCode(err) == dsmcontainer.CodeBuildFailed {
-			return failed(err)
+			return failedBuild(err)
 		}
 
-		return actionResult{Err: err}
+		return opResult{Err: err}
 	}
 
 	var last dsmcontainer.Project
 
-	settled, readErr := kit.Converge(ctx, budget, func(ctx context.Context) (bool, error) {
+	settled, readErr := kit.Converge(ctx, opts.lostReply, func(ctx context.Context) (bool, error) {
 		q, err := dsmcontainer.Get(ctx, c, p.ID)
 		if err != nil {
 			return false, err
@@ -325,24 +335,23 @@ func runAction(ctx context.Context, c *client.Client, budgets [2]time.Duration, 
 		return !q.StatusIs(dsmcontainer.StatusBuilding), nil
 	})
 
-	built := a.name != buildAction.name || (p.UpdatedAt != nil && last.UpdatedAt != nil && *p.UpdatedAt != *last.UpdatedAt)
+	ran := !op.isBuild || (p.UpdatedAt != nil && last.UpdatedAt != nil && *p.UpdatedAt != *last.UpdatedAt)
 
 	switch {
-	case readErr != nil || !settled || !built:
-		return actionResult{Err: err}
-	case a.done(last):
-		return actionResult{Warning: err, Last: last}
-	case a.name == buildAction.name && last.StatusIs(dsmcontainer.StatusBuildFailed):
-		return failed(err)
+	case readErr != nil || !settled || !ran:
+		return opResult{Err: err}
+	case op.done(last):
+		return opResult{Warning: err, Last: last}
+	case op.isBuild && last.StatusIs(dsmcontainer.StatusBuildFailed):
+		return failedBuild(err)
 	default:
-		return actionResult{Err: err}
+		return opResult{Err: err}
 	}
 }
 
-// confirm reads the project after an action DSM answered until it shows the
-// action. A stop that does not show is an error; a build or start is not,
-// because a container may exit by itself.
-func confirm(ctx context.Context, c *client.Client, budget time.Duration, p dsmcontainer.Project, a projectOp) actionResult {
+// confirmOp reads the project after an operation DSM answered until it shows
+// the operation.
+func confirmOp(ctx context.Context, c *client.Client, budget time.Duration, p dsmcontainer.Project, op *projectOp) opResult {
 	var last dsmcontainer.Project
 
 	shown, err := kit.Converge(ctx, budget, func(ctx context.Context) (bool, error) {
@@ -353,22 +362,23 @@ func confirm(ctx context.Context, c *client.Client, budget time.Duration, p dsmc
 
 		last = q
 
-		return a.done(q), nil
+		return op.done(q), nil
 	})
 
 	switch {
 	case err != nil:
-		return actionResult{Err: err}
+		return opResult{Err: err}
 	case shown:
-		return actionResult{Last: last}
-	case a.name == stopAction.name:
-		return actionResult{Err: kit.Problemf("DSM answered the stop of %s %q, but still reports it %s, with %d containers running",
-			kind, p.Name, last.StatusName(), running(last))}
+		return opResult{Last: last}
+	case op.mustShow:
+		return opResult{Err: kit.Problemf("DSM answered the %s of %s %q, but still reports it %s, with %d containers running",
+			strings.ToLower(op.name), kind, p.Name, last.StatusName(), running(last))}
 	default:
-		return actionResult{Unshown: last.StatusName(), Last: last}
+		return opResult{Unshown: last.StatusName(), Last: last}
 	}
 }
 
+// running is how many of the project's containers get shows running.
 func running(p dsmcontainer.Project) int {
 	if p.Running == nil {
 		return 0
@@ -380,4 +390,51 @@ func running(p dsmcontainer.Project) int {
 // folderOf returns the project folder a compose file lies in.
 func folderOf(composeFile string) string {
 	return path.Dir(composeFile)
+}
+
+// stringList is a list of strings as Terraform holds it.
+func stringList(values []string) types.List {
+	elements := make([]attr.Value, 0, len(values))
+	for _, v := range values {
+		elements = append(elements, types.StringValue(v))
+	}
+
+	return types.ListValueMust(types.StringType, elements)
+}
+
+// orNull is v, or null when v is empty: DSM reports an unset value as "".
+func orNull(v string) types.String {
+	if v == "" {
+		return types.StringNull()
+	}
+
+	return types.StringValue(v)
+}
+
+// union returns the strings in a or b, sorted, each once.
+func union(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+
+	return slices.Compact(out)
+}
+
+// without returns the strings of a that b lacks.
+func without(a, b []string) []string {
+	var out []string
+
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			out = append(out, v)
+		}
+	}
+
+	return out
+}
+
+// timeLeft is how long ctx, which has a deadline, still has.
+func timeLeft(ctx context.Context) time.Duration {
+	deadline, _ := ctx.Deadline()
+
+	return time.Until(deadline)
 }

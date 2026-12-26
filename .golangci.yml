@@ -4,15 +4,43 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - copyloopvar
     - depguard
+    - durationcheck
     - errorlint
+    - exhaustive
+    - gocheckcompilerdirectives
+    - gocognit
+    - gocritic
+    - godox
     - gosec
+    - makezero
     - misspell
+    - nakedret
     - noctx
+    - nolintlint
+    - predeclared
+    - reassign
+    - thelper
     - unconvert
+    - unparam
+    - usetesting
+    - wastedassign
+    # Not usestdlibvars: it takes the webhook method DSM is sent, "post", for
+    # HTTP's and wants http.MethodPost, which DSM is not known to accept.
+    # Not tparallel: a parallel test whose subtests run in order is deliberate.
   settings:
-    # The layers import downwards only: client <- dsm <- kit <- service <-
-    # provider. Tests may cross them.
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocognit:
+      min-complexity: 45
+    thelper:
+      # Helpers take a testing.TB as t, like tests.
+      tb:
+        name: false
+    # The layers import downwards only: dsm and kit both sit on client and do
+    # not know each other, service uses both, and provider sits on top. Tests
+    # may cross them.
     depguard:
       rules:
         client:
@@ -47,8 +75,34 @@ linters:
           deny:
             - pkg: github.com/emberstack/terraform-provider-synology/internal/provider
               desc: services sit below the provider
+        # Services share code through these two packages, not with each other.
+        service-siblings:
+          list-mode: lax
+          files: ["**/internal/service/**", "!$test"]
+          allow:
+            - github.com/emberstack/terraform-provider-synology/internal/service/settingsgroup
+            - github.com/emberstack/terraform-provider-synology/internal/service/principal
+          deny:
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/service/
+              desc: a service imports no other service
+        # Test support, and the Terraform test framework it links, stays out of
+        # the provider's binary.
+        test-support:
+          files: ["!**/internal/testing/**", "!**/internal/dsm/dsmtest/**", "!**/tools/**", "!$test"]
+          deny:
             - pkg: github.com/emberstack/terraform-provider-synology/internal/testing
               desc: test support is for tests only
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest
+              desc: test support is for tests only
+            - pkg: github.com/hashicorp/terraform-plugin-testing
+              desc: the test framework is for tests only
+        iso:
+          files: ["**/internal/iso/**", "!$test"]
+          deny:
+            - pkg: github.com/emberstack/terraform-provider-synology/internal/
+              desc: the image writer knows neither DSM nor the provider
+            - pkg: github.com/hashicorp/terraform-plugin-framework
+              desc: the image writer knows nothing of Terraform
   exclusions:
     rules:
       # Acceptance checks report DSM's state together with the read's error,
@@ -59,6 +113,14 @@ linters:
         linters:
           - errorlint
         text: non-wrapping format verb
+      # A contract scenario or a fake API is one long list of cases.
+      - path: (_test\.go$|internal/testing/)
+        linters:
+          - gocognit
+      # A test helper may take a value every caller happens to share.
+      - path: _test\.go$
+        linters:
+          - unparam
 
 formatters:
   enable:

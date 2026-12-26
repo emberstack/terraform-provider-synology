@@ -3,19 +3,18 @@
 page_title: "synology_task_run Action - Synology DSM"
 subcategory: ""
 description: |-
-  Runs a Task Scheduler task now, as its Run button does, and by default waits for the run to end. A scheduled task runs also when it is disabled; a triggered task runs its script only, without a boot or shutdown. Needs allow_script_tasks in the provider configuration, and for a task owned by root also allow_root_tasks. A run is sent once: when DSM's answer is lost, the task's history decides whether it started.
+  Runs a Task Scheduler task now, as its Run button does, and by default waits for the run to end. A scheduled task runs also when it is disabled; a triggered task runs its script only, without a boot or shutdown. A run is sent once: when DSM's answer is lost, the task's history decides whether it started.
 ---
 
 # synology_task_run (Action)
 
-Runs a Task Scheduler task now, as its Run button does, and by default waits for the run to end. A scheduled task runs also when it is disabled; a triggered task runs its script only, without a boot or shutdown. Needs `allow_script_tasks` in the provider configuration, and for a task owned by `root` also `allow_root_tasks`. A run is sent once: when DSM's answer is lost, the task's history decides whether it started.
+Runs a Task Scheduler task now, as its Run button does, and by default waits for the run to end. A scheduled task runs also when it is disabled; a triggered task runs its script only, without a boot or shutdown. A run is sent once: when DSM's answer is lost, the task's history decides whether it started.
 
 ## Example Usage
 
 ```terraform
 # Run a task once after it is created or its script changes, and wait for the
-# run to end. Needs allow_script_tasks in the provider block, and Terraform
-# 1.14 or later.
+# run to end. Needs Terraform 1.14 or later.
 resource "synology_task_scheduled_script" "reindex" {
   name   = "reindex"
   owner  = "backup"

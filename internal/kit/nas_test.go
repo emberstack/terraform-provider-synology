@@ -35,6 +35,12 @@ func TestNASDigest(t *testing.T) {
 		t.Error("the digest of one NAS changes")
 	}
 
+	// State everywhere holds this digest: another formula would refuse every
+	// resource as one that belongs to another NAS.
+	if want := "44b1dcb3760b44f600d5b9564280a65265900a11179c032c3f1e11546ce541fc"; a != want {
+		t.Errorf("digest = %s, want %s, as released", a, want)
+	}
+
 	if !isDigest(a) {
 		t.Errorf("digest %q is not 64 hex digits", a)
 	}
@@ -103,7 +109,7 @@ func TestUnreadableBinding(t *testing.T) {
 func TestProviderDataNAS(t *testing.T) {
 	ctx := context.Background()
 
-	if digest, err := (&ProviderData{}).nas(ctx); digest != "" || err != nil {
+	if digest, err := (&ProviderData{}).nasDigest(ctx); digest != "" || err != nil {
 		t.Errorf("no Identify: %q, %v; want the binding off", digest, err)
 	}
 
@@ -117,23 +123,23 @@ func TestProviderDataNAS(t *testing.T) {
 		return "DS923+", serial, nil
 	}}
 
-	if _, err := p.nas(ctx); err == nil {
+	if _, err := p.nasDigest(ctx); err == nil {
 		t.Fatal("a failed lookup is not an error")
 	}
 
 	fail = false
-	if _, err := p.nas(ctx); !errors.Is(err, errNoSerial) {
+	if _, err := p.nasDigest(ctx); !errors.Is(err, errNoSerial) {
 		t.Fatalf("no serial: %v", err)
 	}
 
 	serial = "2150ABC"
-	digest, err := p.nas(ctx)
+	digest, err := p.nasDigest(ctx)
 
 	if err != nil || digest != NASDigest("DS923+", "2150ABC") {
 		t.Fatalf("got %q, %v", digest, err)
 	}
 
-	if _, err := p.nas(ctx); err != nil || calls != 3 {
+	if _, err := p.nasDigest(ctx); err != nil || calls != 3 {
 		t.Errorf("%d lookups, want 3: failures are tried again, a digest is kept", calls)
 	}
 }
@@ -142,7 +148,7 @@ func TestProviderDataNAS(t *testing.T) {
 type (
 	bare     struct{}
 	complete struct{ bare }
-	moving   struct{ complete }
+	full     struct{ complete }
 )
 
 func (bare) Metadata(context.Context, resource.MetadataRequest, *resource.MetadataResponse) {}
@@ -162,7 +168,19 @@ func (complete) IdentitySchema(_ context.Context, _ resource.IdentitySchemaReque
 	resp.IdentitySchema = identityschema.Schema{}
 }
 
-func (moving) MoveState(context.Context) []resource.StateMover { return nil }
+func (full) MoveState(context.Context) []resource.StateMover { return make([]resource.StateMover, 1) }
+
+func (full) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {}}
+}
+
+func (full) UpgradeIdentity(context.Context) map[int64]resource.IdentityUpgrader {
+	return map[int64]resource.IdentityUpgrader{0: {}}
+}
+
+func (full) ConfigValidators(context.Context) []resource.ConfigValidator {
+	return make([]resource.ConfigValidator, 1)
+}
 
 func TestBindable(t *testing.T) {
 	if err := Bindable(complete{}); err != nil {
@@ -174,10 +192,6 @@ func TestBindable(t *testing.T) {
 		t.Errorf("bare: %v", err)
 	}
 
-	if err := Bindable(moving{}); err == nil || !strings.Contains(err.Error(), "MoveState") {
-		t.Errorf("moving: %v", err)
-	}
-
 	defer func() {
 		if recover() == nil {
 			t.Error("BindToNAS wrapped a resource it cannot bind")
@@ -185,4 +199,33 @@ func TestBindable(t *testing.T) {
 	}()
 
 	BindToNAS(func() resource.Resource { return bare{} })()
+}
+
+// The wrapper hands the framework what the resource has of the methods it need
+// not have, and nothing for a resource without them.
+func TestBindToNASForwardsOptionalMethods(t *testing.T) {
+	ctx := context.Background()
+
+	for name, tc := range map[string]struct {
+		inner resource.Resource
+		want  int
+	}{"with them": {full{}, 1}, "without them": {complete{}, 0}} {
+		b := BindToNAS(func() resource.Resource { return tc.inner })().(*nasBound)
+
+		if n := len(b.MoveState(ctx)); n != tc.want {
+			t.Errorf("%s: %d state movers, want %d", name, n, tc.want)
+		}
+
+		if n := len(b.UpgradeState(ctx)); n != tc.want {
+			t.Errorf("%s: %d state upgraders, want %d", name, n, tc.want)
+		}
+
+		if n := len(b.UpgradeIdentity(ctx)); n != tc.want {
+			t.Errorf("%s: %d identity upgraders, want %d", name, n, tc.want)
+		}
+
+		if n := len(b.ConfigValidators(ctx)); n != tc.want {
+			t.Errorf("%s: %d configuration validators, want %d", name, n, tc.want)
+		}
+	}
 }

@@ -15,9 +15,9 @@ const (
 	ProtectUser     = "user"
 )
 
-// FileStationLinks is the project_name of links File Station makes, as
+// ProjectFileStation is the project_name of links File Station makes, as
 // opposed to file requests and links of other applications.
-const FileStationLinks = "SYNO.SDS.App.FileStation3.Instance"
+const ProjectFileStation = "SYNO.SDS.App.FileStation3.Instance"
 
 // Link is one sharing link. ID and Path are always set; other fields DSM did
 // not return are nil. The ID is the last segment of URL: anyone who has it can
@@ -27,7 +27,7 @@ type Link struct {
 	Path string
 	URL  *string
 	// Project names the application the link belongs to, such as
-	// FileStationLinks; file requests have another.
+	// ProjectFileStation; file requests have another.
 	Project     *string
 	Protect     *string
 	HasPassword *bool
@@ -42,7 +42,6 @@ type Link struct {
 	// Status is valid, expired, broken or inactive.
 	Status   *string
 	IsFolder *bool
-	Owner    *string
 }
 
 // LinkSettings are the fields of a link the provider writes. Every create and
@@ -86,7 +85,7 @@ func decodeLink(c *client.Client, m client.Method, o dsm.Object) (Link, error) {
 	l := Link{
 		ID: *id, Path: *p, URL: o.String("url"), Project: o.String("project_name"), Protect: o.String("protect_type"),
 		HasPassword: o.Bool("has_password"), DateAvailable: o.String("date_available"), DateExpired: o.String("date_expired"),
-		ExpireTimes: o.Int("expire_times"), Status: o.String("status"), IsFolder: o.Bool("isFolder"), Owner: o.String("link_owner"),
+		ExpireTimes: o.Int("expire_times"), Status: o.String("status"), IsFolder: o.Bool("isFolder"),
 	}
 
 	for key, into := range map[string]*[]string{"protect_users": &l.Users, "protect_groups": &l.Groups} {

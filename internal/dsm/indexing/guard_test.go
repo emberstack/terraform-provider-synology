@@ -12,8 +12,8 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
-// The write guard sees only the paths a whole-list write sends: SetFolders
-// reads the list first and refuses to drop a folder outside the prefixed
+// The write guard sees only the paths a whole-list write sends: with a write
+// prefix, SetFolders reads the list first and refuses to drop a folder outside the prefixed
 // shared folders, while a prefixed one may go.
 func TestSetFoldersGuardsDroppedFolders(t *testing.T) {
 	t.Parallel()
@@ -88,5 +88,34 @@ func TestSetFoldersGuardKeepsReason(t *testing.T) {
 
 	if n := f.Calls("SYNO.Core.MediaIndexing.IndexFolder.get") + f.Calls("SYNO.Core.MediaIndexing.IndexFolder.set"); n != 0 {
 		t.Errorf("%d IndexFolder calls; a write the guard refuses reads and sends nothing", n)
+	}
+}
+
+// Without a write prefix there is nothing to guard, and the list is not read.
+func TestSetFoldersUnguardedReadsNothing(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.AddMediaFolder("/media/old", "old", false, "music")
+
+	c, err := client.New(client.Config{
+		Endpoint: f.URL(), Username: f.Username, Password: client.NewSecret(f.Password), InsecureSkipVerify: true,
+		ShapeDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	folders := []indexing.Folder{{Path: "/media/new", Name: "new", Types: []string{indexing.TypePhoto}}}
+	if err := indexing.SetFolders(context.Background(), c, folders); err != nil {
+		t.Fatalf("SetFolders: %v", err)
+	}
+
+	if n := f.Calls("SYNO.Core.MediaIndexing.IndexFolder.get"); n != 0 {
+		t.Errorf("%d IndexFolder.get calls, want none", n)
+	}
+
+	if n := f.Calls("SYNO.Core.MediaIndexing.IndexFolder.set"); n != 1 {
+		t.Errorf("%d IndexFolder.set calls, want 1", n)
 	}
 }

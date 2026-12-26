@@ -33,15 +33,16 @@ const InstallTypeSystem = "system"
 // listAdditional are the fields Package list is asked for.
 var listAdditional = []string{"status", "startable", "install_type", "installed_info", "ctl_uninstall", "is_uninstall_pages", "beta", "autoupdate", "dsm_apps"}
 
-// Package is one installed package. ID, Name and Version are always set;
-// other fields DSM did not return are nil.
+// Package is one installed package. ID, DisplayName and Version are always
+// set. A pointer is nil when DSM did not return the field; Broken is then
+// false and DSMApps empty.
 type Package struct {
 	// ID is the package's id in Package Center, such as PDFViewer.
 	ID string
-	// Name is its display name, such as PDF Viewer.
-	Name    string
-	Version string
-	Status  *string
+	// DisplayName is its name as Package Center shows it, such as PDF Viewer.
+	DisplayName string
+	Version     string
+	Status      *string
 	// Startable reports whether the package can be started and stopped.
 	Startable *bool
 	// InstallType is "system" for packages DSM itself depends on.
@@ -101,7 +102,7 @@ func (p Package) Volume() string {
 	return "/" + first
 }
 
-// Apps returns the package's desktop applications.
+// Apps returns the package's desktop applications, never nil.
 func (p Package) Apps() []string {
 	return strings.Fields(p.DSMApps)
 }
@@ -119,7 +120,7 @@ func decodePackage(m client.Method, o dsm.Object) (Package, error) {
 
 	p := Package{
 		ID:                  *id,
-		Name:                *name,
+		DisplayName:         *name,
 		Version:             *version,
 		Status:              add.String("status"),
 		Startable:           add.Bool("startable"),
@@ -138,7 +139,7 @@ func decodePackage(m client.Method, o dsm.Object) (Package, error) {
 	var info dsm.Object
 	if raw, ok := add["installed_info"]; ok && json.Unmarshal(raw, &info) == nil {
 		p.Path = info.String("path")
-		p.Broken = isTrue(info.Bool("is_broken")) || isTrue(info.Bool("is_brick"))
+		p.Broken = dsm.IsTrue(info.Bool("is_broken")) || dsm.IsTrue(info.Bool("is_brick"))
 	}
 
 	return p, nil
@@ -199,26 +200,41 @@ type CatalogEntry struct {
 	// QuickInstall is false for a package DSM installs only through its
 	// installation wizard.
 	QuickInstall bool
-	// Paid reports a package that is not free.
+	// Paid reports a package whose type is not 0. That this marks a package
+	// that must be bought is an assumption. In the catalogue read on DSM 7.4.1
+	// only AntiVirus-McAfee has another type, 2; price is null on every package,
+	// that one included, and no other key is named after a price or a purchase.
+	// What DSM answers to an install of it was never seen.
 	Paid bool
 	// Source is "syno" for Synology's own catalogue.
 	Source      *string
 	InstallType *string
-	// DependsOn and ConflictsWith are package ids, sorted.
+	// DependsOn and ConflictsWith are package ids, sorted, never nil.
 	DependsOn     []string
 	ConflictsWith []string
 
 	raw dsm.Object
 }
 
-// keysOf returns the sorted keys of the object in o's field key, or nil.
+// FromSynology reports a package of Synology's own catalogue. Catalog asks for
+// no other source, so an entry without one is Synology's too.
+func (e CatalogEntry) FromSynology() bool {
+	return e.Source == nil || *e.Source == "syno"
+}
+
+// keysOf returns the sorted keys of the object in o's field key; none when the
+// field is missing or no object.
 func keysOf(o dsm.Object, key string) []string {
+	keys := []string{}
+
 	var m map[string]json.RawMessage
-	if raw, ok := o[key]; !ok || json.Unmarshal(raw, &m) != nil {
-		return nil
+	if raw, ok := o[key]; ok && json.Unmarshal(raw, &m) == nil {
+		keys = slices.AppendSeq(keys, maps.Keys(m))
 	}
 
-	return slices.Sorted(maps.Keys(m))
+	slices.Sort(keys)
+
+	return keys
 }
 
 // Catalog returns Synology's catalogue of packages for this DSM, or of beta
@@ -252,7 +268,7 @@ func Catalog(ctx context.Context, c *client.Client, beta bool) ([]CatalogEntry, 
 		e := CatalogEntry{
 			ID:            *id,
 			Version:       *version,
-			Beta:          isTrue(o.Bool("beta")),
+			Beta:          dsm.IsTrue(o.Bool("beta")),
 			Size:          o.Int("size"),
 			QuickInstall:  o.Bool("qinst") == nil || *o.Bool("qinst"),
 			Paid:          o.Int("type") != nil && *o.Int("type") != 0,
@@ -370,12 +386,12 @@ func CheckEnvironment(ctx context.Context, c *client.Client, e CatalogEntry) (En
 		"replacepkgs":             field("replacepkgs"),
 	}
 
-	if err := c.Call(ctx, MethodInstallCheck, params, &data); err != nil {
+	if err := c.Call(ctx, MethodInstallEnvironment, params, &data); err != nil {
 		return Environment{}, err
 	}
 
 	if data.Occupied == nil {
-		return Environment{}, &client.UnexpectedReplyError{API: MethodInstallCheck.API, Method: MethodInstallCheck.Name, What: "the reply has no is_occupied"}
+		return Environment{}, &client.UnexpectedReplyError{API: MethodInstallEnvironment.API, Method: MethodInstallEnvironment.Name, What: "the reply has no is_occupied"}
 	}
 
 	env := Environment{Occupied: *data.Occupied}
@@ -445,13 +461,13 @@ func Steps(ctx context.Context, c *client.Client, p Package, operation string) (
 		} `json:"steps"`
 	}
 
-	ops := []map[string]any{{"pkg": p.ID, "version": p.Version, "beta": isTrue(p.Beta), "operation": operation}}
-	if err := c.Call(ctx, MethodSteps, client.Params{"operations": ops}, &data); err != nil {
+	ops := []map[string]any{{"pkg": p.ID, "version": p.Version, "beta": dsm.IsTrue(p.Beta), "operation": operation}}
+	if err := c.Call(ctx, MethodOperationQueue, client.Params{"operations": ops}, &data); err != nil {
 		return nil, err
 	}
 
 	if data.Steps == nil {
-		return nil, &client.UnexpectedReplyError{API: MethodSteps.API, Method: MethodSteps.Name, What: "the reply has no steps"}
+		return nil, &client.UnexpectedReplyError{API: MethodOperationQueue.API, Method: MethodOperationQueue.Name, What: "the reply has no steps"}
 	}
 
 	out := make([]Step, 0, len(data.Steps))
@@ -508,8 +524,9 @@ const (
 	AutoUpdateImportant AutoUpdate = "important"
 	// AutoUpdateAll updates every package to its latest version.
 	AutoUpdateAll AutoUpdate = "all"
-	// AutoUpdateCustom is a policy chosen per package. It is read, never
-	// written: writing it needs DSM's per-package lists.
+	// AutoUpdateCustom updates the packages chosen one by one. Writing it
+	// turns automatic updates on and leaves the choices, which the provider
+	// never sends, as DSM holds them.
 	AutoUpdateCustom AutoUpdate = "custom"
 )
 
@@ -546,17 +563,13 @@ func GetSettings(ctx context.Context, c *client.Client) (Settings, error) {
 	case data.EnableAutoUpdate == nil:
 	case !*data.EnableAutoUpdate:
 		s.AutoUpdate = AutoUpdateOff
-	case isTrue(data.All):
+	case dsm.IsTrue(data.All):
 		s.AutoUpdate = AutoUpdateAll
-	case isTrue(data.Important):
+	case dsm.IsTrue(data.Important):
 		s.AutoUpdate = AutoUpdateImportant
 	default:
 		s.AutoUpdate = AutoUpdateCustom
 	}
 
 	return s, nil
-}
-
-func isTrue(p *bool) bool {
-	return p != nil && *p
 }

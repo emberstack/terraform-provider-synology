@@ -3,12 +3,12 @@
 page_title: "synology_appportal_reverse_proxy Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A reverse proxy rule of DSM's Login Portal (Control Panel > Login Portal > Advanced > Reverse Proxy): DSM's web server answers requests for the source and forwards them to the destination. DSM keeps each source host and port to one rule; the provider also keeps descriptions unique, and refuses to create a rule whose source or description another rule has (import it instead). The provider refuses, at plan time, a source on a port DSM serves its own web interface and Web API on, on DSM's custom domain on port 80 or 443, or on the provider's own endpoint (its host and port, or every host on its port), so a rule can never take the requests meant for DSM. An HTTPS rule is served with the certificate bound to it, by default DSM's default certificate; bind another with synology_certificate_service_binding, whose service is ReverseProxy/<id>.
+  A reverse proxy rule of DSM's Login Portal (Control Panel > Login Portal > Advanced > Reverse Proxy): DSM's web server answers requests for the source and forwards them to the destination. DSM keeps each source host and port to one rule: a source another rule has is refused (import that rule instead), so handing a source from one managed rule to another takes two applies. A rule on a port DSM serves its own web interface and Web API on may take requests meant for DSM, the provider's own among them. An HTTPS rule is served with the certificate bound to it, by default DSM's default certificate; bind another with synology_certificate_service_binding, whose service is ReverseProxy/<id>.
 ---
 
 # synology_appportal_reverse_proxy (Resource)
 
-A reverse proxy rule of DSM's Login Portal (Control Panel > Login Portal > Advanced > Reverse Proxy): DSM's web server answers requests for the source and forwards them to the destination. DSM keeps each source host and port to one rule; the provider also keeps descriptions unique, and refuses to create a rule whose source or description another rule has (import it instead). The provider refuses, at plan time, a source on a port DSM serves its own web interface and Web API on, on DSM's custom domain on port 80 or 443, or on the provider's own endpoint (its host and port, or every host on its port), so a rule can never take the requests meant for DSM. An HTTPS rule is served with the certificate bound to it, by default DSM's default certificate; bind another with `synology_certificate_service_binding`, whose service is `ReverseProxy/<id>`.
+A reverse proxy rule of DSM's Login Portal (Control Panel > Login Portal > Advanced > Reverse Proxy): DSM's web server answers requests for the source and forwards them to the destination. DSM keeps each source host and port to one rule: a source another rule has is refused (import that rule instead), so handing a source from one managed rule to another takes two applies. A rule on a port DSM serves its own web interface and Web API on may take requests meant for DSM, the provider's own among them. An HTTPS rule is served with the certificate bound to it, by default DSM's default certificate; bind another with `synology_certificate_service_binding`, whose service is `ReverseProxy/<id>`.
 
 ## Example Usage
 
@@ -54,16 +54,16 @@ resource "synology_appportal_reverse_proxy" "app" {
 
 ### Required
 
-- `description` (String) The rule's description, unique among reverse proxy rules.
+- `description` (String) The rule's description. DSM does not keep it unique.
 - `destination` (Attributes) Where DSM forwards requests: protocol, host name or address, and port. (see [below for nested schema](#nestedatt--destination))
 - `source` (Attributes) Where DSM answers: protocol, host name and port. (see [below for nested schema](#nestedatt--source))
 
 ### Optional
 
-- `access_control_profile_id` (String) The access control profile that decides which clients may use the rule, such as a `synology_appportal_access_control_profile`'s `id`; null allows every client.
+- `access_control_profile_id` (String) The access control profile that decides which clients may use the rule, such as a `synology_appportal_access_control_profile`'s `id`; null allows every client. DSM also takes an id it has no profile for, and then applies none.
 - `connect_timeout` (Number) Connect timeout towards the destination, in seconds, 1-86400. Defaults to 60.
-- `custom_headers` (Attributes List) Headers DSM sets on requests it forwards, in order. Names must differ, compared without case. For WebSocket, set `Upgrade` to `$http_upgrade` and `Connection` to `$connection_upgrade`. Defaults to none. (see [below for nested schema](#nestedatt--custom_headers))
-- `hsts` (Boolean) Whether DSM sends HTTP Strict Transport Security for an `https` source. Defaults to false.
+- `custom_headers` (Attributes List) Headers DSM sets on requests it forwards, in order. Names must differ, compared without case. For WebSocket, set `Upgrade` to `$http_upgrade` and `Connection` to `$connection_upgrade`. Values are stored in state as they are and shown in plans; take one that is a secret, such as an `Authorization` header, from a sensitive variable, which hides it in plans but not in state. Defaults to none. (see [below for nested schema](#nestedatt--custom_headers))
+- `hsts` (Boolean) Whether DSM sends HTTP Strict Transport Security. DSM also stores it for an `http` source. Defaults to false.
 - `http_version` (String) HTTP version DSM speaks to the destination: `1.0` or `1.1`. Defaults to `1.1`.
 - `read_timeout` (Number) Read timeout towards the destination, in seconds, 1-86400. Defaults to 60.
 - `send_timeout` (Number) Send timeout towards the destination, in seconds, 1-86400. Defaults to 60.
@@ -78,7 +78,7 @@ resource "synology_appportal_reverse_proxy" "app" {
 
 Required:
 
-- `hostname` (String) Host name or IP address, in lower case.
+- `hostname` (String) Host name or IP address.
 - `port` (Number) Port, 1-65535.
 - `protocol` (String) `http` or `https`.
 
@@ -93,7 +93,7 @@ Required:
 
 Optional:
 
-- `hostname` (String) Host name the rule answers for, in lower case, such as `app.example.com`, or `*.example.com` for every name below a domain. Null answers every host, which DSM allows only on a port other than 80 and 443.
+- `hostname` (String) Host name the rule answers for, such as `app.example.com`, or `*.example.com` for every name below a domain. DSM compares sources with case, so it takes `App.example.com` and `app.example.com` as two, though requests do not tell them apart. Null answers every host, which DSM allows only on a port other than 80 and 443.
 
 
 <a id="nestedatt--custom_headers"></a>

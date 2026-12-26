@@ -8,19 +8,25 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 )
 
 // Login Portal (SYNO.Core.AppPortal*): reverse proxy rules, access control
 // profiles, applications and the portal options, answered as DSM 7.4.1
 // does. Rules keep their source host and port unique, compared
-// case-sensitively; profiles keep their names unique and DSM answers 403 for
-// every profile refusal; deletes of unknown UUIDs succeed, and DSM deletes a
-// profile rules still refer to.
+// case-sensitively, and their descriptions need not be; a null source host is
+// every host, and a rule may name a profile that does not exist. Profiles keep
+// their names unique and DSM answers 403 for every profile refusal; deletes of
+// unknown UUIDs succeed, and DSM deletes a profile rules still refer to.
+//
+// Assumed, not recorded: 101 for an application DSM does not list, 4103 for an
+// alias that is not a string, and an application without a default port. Of
+// the source hosts DSM refuses (4152), only one with an underscore is modelled;
+// 4155, 4156 and 4165 are not.
 
 // Codes DSM answers SYNO.Core.AppPortal.ReverseProxy with.
 const (
+	codeRuleBadSource      = 4152
 	codeRuleSourceTaken    = 4154
 	codeRuleNotFound       = 4160
 	codeRuleBadHeaderName  = 4164
@@ -45,6 +51,8 @@ type appPortalState struct {
 	defaults map[string]map[string]any
 	options  map[string]any
 	next     int
+	// beforeRuleCreate runs before the next rule create is served.
+	beforeRuleCreate func()
 }
 
 func init() {
@@ -57,6 +65,10 @@ func init() {
 		api := strings.TrimSuffix(key, "."+method)
 		if !strings.HasPrefix(api, "SYNO.Core.AppPortal") {
 			return false
+		}
+
+		if key == "SYNO.Core.AppPortal.ReverseProxy.create" {
+			f.runBeforeRuleCreate()
 		}
 
 		f.mu.Lock()
@@ -131,7 +143,7 @@ func (f *Fake) reverseProxy(w http.ResponseWriter, s *appPortalState, method str
 			return
 		}
 
-		if code := s.checkRule(e, id); code != 0 {
+		if code := f.checkRule(s, e, id); code != 0 {
 			replyFail(w, code)
 			return
 		}
@@ -171,17 +183,30 @@ func (f *Fake) reverseProxy(w http.ResponseWriter, s *appPortalState, method str
 
 // checkRule returns the code DSM refuses e with, or 0. self is the rule an
 // update changes.
-func (s *appPortalState) checkRule(e map[string]any, self string) int {
+func (f *Fake) checkRule(s *appPortalState, e map[string]any, self string) int {
 	frontend, _ := e["frontend"].(map[string]any)
 	if frontend == nil {
 		return 101
 	}
 
+	if host, _ := frontend["fqdn"].(string); strings.Contains(host, "_") {
+		return codeRuleBadSource
+	}
+
 	for id, r := range s.rules {
 		other, _ := r["frontend"].(map[string]any)
-		if id != self && fmt.Sprint(other["fqdn"]) == fmt.Sprint(frontend["fqdn"]) && fmt.Sprint(other["port"]) == fmt.Sprint(frontend["port"]) {
-			return codeRuleSourceTaken
+		if id == self || fmt.Sprint(other["port"]) != fmt.Sprint(frontend["port"]) || other["fqdn"] != frontend["fqdn"] {
+			continue
 		}
+
+		if frontend["fqdn"] == nil {
+			// DSM refuses it (4155), but no test can record that: the write
+			// guard refuses a rule for every host.
+			f.t.Errorf("dsmfake: a second rule for every host on port %v", frontend["port"])
+			return 101
+		}
+
+		return codeRuleSourceTaken
 	}
 
 	for code, key := range map[int]string{codeRuleConnectTimeout: "proxy_connect_timeout", codeRuleReadTimeout: "proxy_read_timeout", codeRuleSendTimeout: "proxy_send_timeout"} {
@@ -321,11 +346,8 @@ func wantsDefaults(form url.Values) bool {
 func (f *Fake) portal(w http.ResponseWriter, s *appPortalState, method string, form url.Values) {
 	switch method {
 	case "list":
-		ids := sortedKeys(s.apps)
-		sort.Strings(ids)
-
-		items := make([]map[string]any, 0, len(ids))
-		for _, id := range ids {
+		items := make([]map[string]any, 0, len(s.apps))
+		for _, id := range sortedKeys(s.apps) {
 			items = append(items, f.portalReply(s, id, wantsDefaults(form)))
 		}
 
@@ -427,6 +449,30 @@ func (f *Fake) SetReverseProxyRule(rule map[string]any) string {
 	return id
 }
 
+// BeforeReverseProxyCreate runs fn before the next create of a reverse proxy
+// rule is served. fn may use the Fake's methods; what it queues for a create,
+// such as a failure, meets the one after.
+func (f *Fake) BeforeReverseProxyCreate(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.appPortal().beforeRuleCreate = fn
+}
+
+// runBeforeRuleCreate runs what BeforeReverseProxyCreate queued. Callers do not
+// hold f.mu.
+func (f *Fake) runBeforeRuleCreate() {
+	f.mu.Lock()
+	s := f.appPortal()
+	fn := s.beforeRuleCreate
+	s.beforeRuleCreate = nil
+	f.mu.Unlock()
+
+	if fn != nil {
+		fn()
+	}
+}
+
 // RemoveReverseProxyRule deletes the rule uuid, as in DSM.
 func (f *Fake) RemoveReverseProxyRule(uuid string) {
 	f.mu.Lock()
@@ -473,6 +519,44 @@ func (f *Fake) RemoveAccessControlProfile(uuid string) {
 	delete(f.appPortal().profiles, uuid)
 }
 
+// SetApplication adds an application with a login portal and no alias, or
+// replaces it, as when its package is installed; defaultAlias is the alias DSM
+// suggests for it.
+func (f *Fake) SetApplication(id, displayName, defaultAlias string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	s := f.appPortal()
+	s.apps[id] = map[string]any{"id": id, "display_name": displayName, "enable_redirect": false}
+	s.defaults[id] = map[string]any{"alias": defaultAlias, "fqdn": defaultAlias + ".example.com", "hsts": false, "http_port": 7002, "https_port": 7003}
+}
+
+// RemoveApplication removes application id, as when its package is removed.
+func (f *Fake) RemoveApplication(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	s := f.appPortal()
+	delete(s.apps, id)
+	delete(s.defaults, id)
+}
+
+// SetAppDefaultPorts sets the ports DSM suggests for application id; 0 leaves
+// one out of DSM's replies.
+func (f *Fake) SetAppDefaultPorts(id string, httpPort, httpsPort int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	defaults := f.appPortal().defaults[id]
+	for key, port := range map[string]int{"http_port": httpPort, "https_port": httpsPort} {
+		if port == 0 {
+			delete(defaults, key)
+		} else {
+			defaults[key] = port
+		}
+	}
+}
+
 // AppAlias returns the alias of application id, or "".
 func (f *Fake) AppAlias(id string) string {
 	f.mu.Lock()
@@ -493,6 +577,20 @@ func (f *Fake) SetAppAlias(id, alias string) {
 		delete(app, "alias")
 	} else {
 		app["alias"] = alias
+	}
+}
+
+// SetAppProfile makes application id use the access control profile uuid, "" for
+// none, as in DSM.
+func (f *Fake) SetAppProfile(id, uuid string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	app := f.appPortal().apps[id]
+	if uuid == "" {
+		delete(app, "acl")
+	} else {
+		app["acl"] = uuid
 	}
 }
 

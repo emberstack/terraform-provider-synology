@@ -3,23 +3,16 @@
 page_title: "synology_task_scheduled_script Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A scheduled task that runs a user-defined script (Control Panel > Task Scheduler > Create > Scheduled Task > User-defined script). Creating, changing and running such a task needs allow_script_tasks in the provider configuration, and a task owned by root also allow_root_tasks. The task is bound to DSM's id: a task deleted in DSM is created again. DSM gives a new task the id of a deleted one, so a task under the id with another name or of another kind, a task renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted: a task renamed in DSM must be renamed back. After a rename by Terraform that DSM did not confirm, the next refresh takes the name DSM shows. Destroying deletes the task; it holds no data.
+  A scheduled task that runs a user-defined script (Control Panel > Task Scheduler > Create > Scheduled Task > User-defined script). The task is bound to DSM's id: a task deleted in DSM is created again. DSM gives a new task the id of a deleted one, so a task under the id with another name or of another kind, a task renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted: a task renamed in DSM must be renamed back. After a rename by Terraform that DSM did not confirm, the next refresh takes the name DSM shows. Destroying deletes the task; it holds no data.
 ---
 
 # synology_task_scheduled_script (Resource)
 
-A scheduled task that runs a user-defined script (Control Panel > Task Scheduler > Create > Scheduled Task > User-defined script). Creating, changing and running such a task needs `allow_script_tasks` in the provider configuration, and a task owned by `root` also `allow_root_tasks`. The task is bound to DSM's id: a task deleted in DSM is created again. DSM gives a new task the id of a deleted one, so a task under the id with another name or of another kind, a task renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted: a task renamed in DSM must be renamed back. After a rename by Terraform that DSM did not confirm, the next refresh takes the name DSM shows. Destroying deletes the task; it holds no data.
+A scheduled task that runs a user-defined script (Control Panel > Task Scheduler > Create > Scheduled Task > User-defined script). The task is bound to DSM's id: a task deleted in DSM is created again. DSM gives a new task the id of a deleted one, so a task under the id with another name or of another kind, a task renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted: a task renamed in DSM must be renamed back. After a rename by Terraform that DSM did not confirm, the next refresh takes the name DSM shows. Destroying deletes the task; it holds no data.
 
 ## Example Usage
 
 ```terraform
-# Script tasks need the provider's opt-in, and root-owned ones a second one:
-#
-# provider "synology" {
-#   allow_script_tasks = true
-#   allow_root_tasks   = true
-# }
-
 # Every night at 02:30, as the backup account, with mail on failure.
 resource "synology_task_scheduled_script" "rotate_logs" {
   name   = "rotate-logs"
@@ -78,7 +71,7 @@ resource "synology_task_scheduled_script" "yearly_report" {
 ### Required
 
 - `name` (String) Task name. Renamed in place. Creating refuses a name a scheduled task already has (import that task instead), although DSM itself allows duplicates.
-- `owner` (String) The account the script runs as: a local user name, or `root`, in lower case, which needs `allow_root_tasks` and makes every write confirm the provider's password with DSM again. Changed in place.
+- `owner` (String) The account the script runs as: a local user name, or `root`, in lower case, which makes every write confirm the provider's password with DSM again. Changed in place.
 - `schedule` (Attributes) When the task runs, as Task Scheduler's Schedule tab sets it. DSM's own clock and time zone apply. (see [below for nested schema](#nestedatt--schedule))
 
 ### Optional
@@ -87,8 +80,8 @@ resource "synology_task_scheduled_script" "yearly_report" {
 
 - `enabled` (Boolean) Whether the task runs on its schedule. Defaults to `true`.
 - `notification` (Attributes) Mail DSM sends after the task runs, through the mail server set in Control Panel > Notification > Email. Without the block DSM sends none. (see [below for nested schema](#nestedatt--notification))
-- `script` (String) The script DSM runs with its shell, as the task's owner; at most 8192 bytes. Exactly one of `script` and `script_wo` is required. It is kept in state and refreshed from DSM, so an edit made in DSM shows as a diff. DSM stores a `%` in it unchanged. The 8192-byte limit is there because DSM acknowledged a 20000-character script and then lost the task.
-- `script_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The script, write-only: never stored in state or plans, for a script that embeds a secret. It is sent on create and whenever `script_wo_version` changes, so an edit made in DSM is not detected.
+- `script` (String) The script DSM runs with its shell, as the task's owner. Exactly one of `script` and `script_wo` is required. It is kept in state and refreshed from DSM, so an edit made in DSM shows as a diff. DSM stores a `%` in it unchanged. At most 8192 bytes: DSM acknowledges a longer script and then loses it, or the whole task.
+- `script_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The script, write-only: the configured value is never stored in state or plans, for a script that embeds a secret. It is sent on create and whenever `script_wo_version` changes, so an edit made in DSM is not detected. Importing a task is the exception: it reads the script DSM holds into `script`, so that script is in the plan of the import, and in state until the next apply. Change a secret the script embeds after importing it.
 - `script_wo_version` (Number) Version of `script_wo`. Change it to send the script again. Required with `script_wo`.
 
 ### Read-Only
@@ -101,17 +94,17 @@ resource "synology_task_scheduled_script" "yearly_report" {
 Required:
 
 - `frequency` (String) `daily`; `weekly` or `monthly` on `days_of_week`; or `date`: on `date`, repeated by `date_repeat`.
-- `hour` (Number) Hour of the first run on each day, 0 to 23.
+- `hour` (Number) Hour of the first run on each day, 0 to 23 in DSM's UI. DSM stores larger numbers of a schedule unchecked; none may be negative.
 
 Optional:
 
 - `date` (String) Date of the first run, such as `2027-01-31`. Required with `date`, not allowed otherwise.
 - `date_repeat` (String) How a `date` schedule repeats: `none`, `monthly`, `every_3_months`, `every_6_months` or `yearly`. Defaults to `none`, the only value for the other frequencies.
 - `days_of_week` (Set of String) Days the task runs: `sunday` to `saturday`. Required with `weekly` and `monthly`, not allowed otherwise; never empty.
-- `minute` (Number) Minute of the first run, 0 to 59; must be 0 with `repeat_every_minutes`. Defaults to 0.
-- `repeat_every_hours` (Number) Run again every this many hours from `hour` until `repeat_until_hour`, at most `23 - hour`. Conflicts with `repeat_every_minutes`. Defaults to 0, no repeat.
-- `repeat_every_minutes` (Number) Run again every 1, 5, 10, 15, 20 or 30 minutes from `hour` until `repeat_until_hour`. Conflicts with `repeat_every_hours`. Defaults to 0, no repeat.
-- `repeat_until_hour` (Number) Last hour a repeat runs in, from `hour` to 23; with `repeat_every_hours`, one of the repeat hours (`hour` plus a multiple of it). Required with a repeat, not allowed without.
+- `minute` (Number) Minute of the first run. DSM's UI starts the repeats of `repeat_every_minutes` on the hour, minute 0. Defaults to 0.
+- `repeat_every_hours` (Number) Run again every this many hours from `hour` until `repeat_until_hour`. DSM's UI offers either this or `repeat_every_minutes`. Defaults to 0, no repeat.
+- `repeat_every_minutes` (Number) Run again every this many minutes from `hour` until `repeat_until_hour`. DSM's UI offers 1, 5, 10, 15, 20 and 30, and either this or `repeat_every_hours`. Defaults to 0, no repeat.
+- `repeat_until_hour` (Number) Last hour a repeat runs in. With `repeat_every_hours`, DSM's UI offers the repeat hours only: `hour` plus a multiple of it. Not before `hour`: DSM would store `hour` instead. Required with a repeat, not allowed without.
 - `weeks_of_month` (Set of String) Weeks of the month the task runs on `days_of_week`: `first`, `second`, `third`, `fourth`, `fifth` or `last`. Required with `monthly`, not allowed otherwise; never empty.
 
 
@@ -120,7 +113,7 @@ Optional:
 
 Required:
 
-- `emails` (List of String) Addresses to notify; at least one, each without a comma or surrounding spaces.
+- `emails` (List of String) Addresses to notify, each without a comma or surrounding spaces. DSM also stores an empty list.
 
 Optional:
 

@@ -1,0 +1,22 @@
+{
+  "api": "SYNO.Core.FileServ.FTP",
+  "error_code": 1902,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_ftp",
+    "enable_ftps",
+    "method",
+    "timeout",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

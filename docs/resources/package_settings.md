@@ -24,7 +24,7 @@ resource "synology_package_settings" "this" {
 
 ### Optional
 
-- `auto_update` (String) Package Center's automatic-update policy (Package Center > Settings > Auto-update): `off` disables automatic updates, `important` updates every package to its important versions, which fix critical bugs or security vulnerabilities, and `all` updates every package to its latest version. DSM's `custom` policy, chosen per package, is shown as `custom` and cannot be configured; configuring another policy replaces it.
+- `auto_update` (String) Package Center's automatic-update policy (Package Center > Settings > Auto-update): `off` disables automatic updates, `important` updates every package to its important versions, which fix critical bugs or security vulnerabilities, `all` updates every package to its latest version, and `custom` updates the packages chosen one by one in Package Center: the provider turns the policy on and leaves the choices as DSM holds them.
 - `notify_on_desktop` (Boolean) Whether DSM shows Package Center's notifications, such as available updates, on the desktop.
 
 ### Read-Only

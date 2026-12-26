@@ -241,10 +241,6 @@ func TestPackageSettingsCustomAutoUpdate(t *testing.T) {
 				),
 			},
 			{
-				Config:      policyConfig(f, "custom"),
-				ExpectError: regexp.MustCompile(`Invalid auto_update`),
-			},
-			{
 				Config:      policyConfig(f, "latest"),
 				ExpectError: regexp.MustCompile(`Invalid auto_update`),
 			},

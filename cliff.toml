@@ -1,6 +1,6 @@
 # git-cliff configuration — https://git-cliff.org/docs/configuration
 #
-# Generates the notes of every GitHub release. The pipeline's `release` job runs
+# Generates the notes of every GitHub release. The pipeline's `notes` job runs
 # this over the commits since the last tag; there is no committed CHANGELOG.md,
 # because the releases page already is one. Taken from emberstack/terraform.
 #
@@ -23,7 +23,7 @@
 # `c.username` is nullable — GitHub returns a null author for any commit whose
 # e-mail is not linked to an account — so the contributor loops pipe it through
 # `default(value="")`. Without that, one such commit aborts the whole render and
-# the release job fails with no tag and no release.
+# the run ends with no tag and no release.
 #
 #   Type              -> Group                        Sort
 #   ----------------- + ---------------------------- ----

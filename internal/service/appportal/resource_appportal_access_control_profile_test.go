@@ -125,12 +125,14 @@ func TestAccessControlProfileChangedAfterPlan(t *testing.T) {
 	}
 }
 
-// A profile a rule uses is not deleted: DSM would leave the rule pointing at
-// nothing.
+// A profile a rule or an application uses is not deleted: DSM would leave them
+// without access control.
 func TestAccessControlProfileInUse(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
+	f.SetApplication("SYNO.SDS.Tfacc", "Tfacc App", "tfacc")
+
 	profile := profileConfig(f, "tfacc-acl", `[{ allow = true }]`)
 
 	resource.UnitTest(t, resource.TestCase{
@@ -142,17 +144,20 @@ func TestAccessControlProfileInUse(t *testing.T) {
 					rule := otherRule("tfacc-user", "tfacc-user.example.com", 443)
 					rule["frontend"].(map[string]any)["acl"] = s.RootModule().Resources[profileAddr].Primary.ID
 					f.SetReverseProxyRule(rule)
+					f.SetAppProfile("SYNO.SDS.Tfacc", s.RootModule().Resources[profileAddr].Primary.ID)
 
 					return nil
 				},
 			},
 			{
 				Config:      acctest.FakeConfig(f, ""),
-				ExpectError: regexp.MustCompile(spaced(`is used by reverse proxy rule "tfacc-user"`)),
+				ExpectError: regexp.MustCompile(spaced(`is used by reverse proxy rule "tfacc-user", application "Tfacc App"`)),
 			},
 			{
-				// Once the rule is gone, the profile goes too.
+				// Once nothing uses it, the profile goes too.
 				PreConfig: func() {
+					f.SetAppProfile("SYNO.SDS.Tfacc", "")
+
 					for _, rule := range f.ReverseProxyRules() {
 						f.RemoveReverseProxyRule(rule["UUID"].(string))
 					}
@@ -162,6 +167,35 @@ func TestAccessControlProfileInUse(t *testing.T) {
 			},
 		},
 	})
+}
+
+// A profile deleted in DSM after the plan was made (here a plan made with
+// -refresh=false) is reported, not created again.
+func TestAccessControlProfileMissingOnUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		Steps: []resource.TestStep{
+			{Config: profileConfig(f, "tfacc-acl", `[{ allow = true }]`)},
+			{
+				PreConfig: func() {
+					for _, p := range f.AccessControlProfiles() {
+						f.RemoveAccessControlProfile(p["UUID"].(string))
+					}
+				},
+				Config:      profileConfig(f, "tfacc-acl", `[{ allow = false }]`),
+				ExpectError: regexp.MustCompile(spaced(`Access control profile is missing on DSM`)),
+			},
+		},
+	})
+
+	if n := f.Calls("SYNO.Core.AppPortal.AccessControl.update"); n != 0 {
+		t.Errorf("%d updates of a profile DSM no longer lists", n)
+	}
 }
 
 func TestAccessControlProfileRefusals(t *testing.T) {

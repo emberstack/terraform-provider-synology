@@ -3,12 +3,12 @@
 page_title: "synology_certificate Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A certificate imported into DSM (Control Panel > Security > Certificate), with its private key and any intermediate certificates. The key is write-only: it is sent to DSM with every import and never stored in state or plans. The provider never makes a certificate the default; it keeps the default certificate the default when it imports into it or renames it. Importing into the certificate that serves DSM's own web interface and Web API changes the certificate DSM serves on its HTTPS port, the one the provider connects to, and DSM restarts its web server: the provider waits for it, and its tls_spki_sha256 pins or ca_file must accept the new certificate. DSM does not keep descriptions unique; the provider refuses a description another certificate has. DSM lists no PEM or fingerprint, so a certificate is compared by its subject, subject alternative names, issuer and validity: when those read differently from certificate_pem, the next plan imports it again. Bind services to it with synology_certificate_service_binding; deleting a certificate that still serves a service is refused.
+  A certificate imported into DSM (Control Panel > Security > Certificate), with its private key and any intermediate certificates. The key is write-only: it is sent to DSM with every import and never stored in state or plans. is_default makes it DSM's default certificate; make another one the default before destroying it. Importing into the certificate that serves DSM's own web interface and Web API changes the certificate DSM serves on its HTTPS port, the one the provider connects to, and DSM restarts its web server: the provider waits for it, and its tls_spki_sha256 pins or ca_file must accept the new certificate. DSM lists no PEM or fingerprint, so a certificate is compared by its subject, subject alternative names, issuer and validity: when those read differently from certificate_pem, the next plan imports it again, over whatever DSM holds by then. Bind services to it with synology_certificate_service_binding; deleting a certificate that still serves a service is refused.
 ---
 
 # synology_certificate (Resource)
 
-A certificate imported into DSM (Control Panel > Security > Certificate), with its private key and any intermediate certificates. The key is write-only: it is sent to DSM with every import and never stored in state or plans. The provider never makes a certificate the default; it keeps the default certificate the default when it imports into it or renames it. Importing into the certificate that serves DSM's own web interface and Web API changes the certificate DSM serves on its HTTPS port, the one the provider connects to, and DSM restarts its web server: the provider waits for it, and its `tls_spki_sha256` pins or `ca_file` must accept the new certificate. DSM does not keep descriptions unique; the provider refuses a description another certificate has. DSM lists no PEM or fingerprint, so a certificate is compared by its subject, subject alternative names, issuer and validity: when those read differently from `certificate_pem`, the next plan imports it again. Bind services to it with `synology_certificate_service_binding`; deleting a certificate that still serves a service is refused.
+A certificate imported into DSM (Control Panel > Security > Certificate), with its private key and any intermediate certificates. The key is write-only: it is sent to DSM with every import and never stored in state or plans. `is_default` makes it DSM's default certificate; make another one the default before destroying it. Importing into the certificate that serves DSM's own web interface and Web API changes the certificate DSM serves on its HTTPS port, the one the provider connects to, and DSM restarts its web server: the provider waits for it, and its `tls_spki_sha256` pins or `ca_file` must accept the new certificate. DSM lists no PEM or fingerprint, so a certificate is compared by its subject, subject alternative names, issuer and validity: when those read differently from `certificate_pem`, the next plan imports it again, over whatever DSM holds by then. Bind services to it with `synology_certificate_service_binding`; deleting a certificate that still serves a service is refused.
 
 ## Example Usage
 
@@ -20,8 +20,8 @@ variable "app_private_key" {
 }
 
 # The key never reaches plan or state. To rotate, change the files and the
-# key, and bump private_key_wo_version: the same certificate gets the new
-# material, and the services it serves keep it.
+# key: the same certificate gets the new material, and the services it serves
+# keep it. Change private_key_wo_version only to import the same files again.
 resource "synology_certificate" "app" {
   description            = "app.example.com"
   certificate_pem        = file("${path.module}/app.example.com.crt")
@@ -36,23 +36,23 @@ resource "synology_certificate" "app" {
 
 ### Required
 
-- `certificate_pem` (String) The certificate, exactly one PEM block. Changing it imports the new material into the same certificate (the id and the services it serves stay), and needs a new `private_key_wo_version`.
-- `description` (String) The certificate's description, 1-64 characters, unique among DSM's certificates.
+- `certificate_pem` (String) The certificate, as PEM; a chain may follow it, as in a fullchain file. Changing it imports the new material into the same certificate (the id and the services it serves stay), with `private_key_wo`. Other line endings alone import nothing.
+- `description` (String) The certificate's description, not blank. DSM lets several certificates have the same one.
 
 ### Optional
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
 - `deletion_protection` (Boolean) While true, the provider refuses to delete the certificate. Defaults to true.
-- `intermediate_pem` (String) Intermediate certificates, one or more PEM blocks, sent with the certificate. Changing it needs a new `private_key_wo_version`. After `terraform import` the chain is not compared, so a configured one reaches DSM only with the next new `private_key_wo_version`.
-- `private_key_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The certificate's private key in PEM, RSA of more than 1024 bits or ECDSA, without a passphrase. Write-only: sent with an import, never stored. Required to create, and whenever the material changes. The key still passes through Terraform's configuration: keep it in an ephemeral variable or a secret store.
-- `private_key_wo_version` (Number) Version of `private_key_wo`. Change it to import the material again, with the key; a change of `certificate_pem` or `intermediate_pem` needs one. After `terraform import`, the first apply imports nothing when DSM's certificate reads the same as `certificate_pem`, whatever the version: it records the version, `certificate_pem` and `intermediate_pem`, and renames the certificate when `description` differs.
+- `intermediate_pem` (String) Intermediate certificates, one or more PEM blocks, sent with the certificate. Changing it imports the material again, with `private_key_wo`. After `terraform import` the chain is not compared, so a configured one reaches DSM only with the next import, such as for a new `private_key_wo_version`.
+- `is_default` (Boolean) Whether this is DSM's default certificate, the one a new service, such as a reverse proxy rule, starts on. True makes it the default, and again when another certificate has become the default outside Terraform; the services DSM already has stay on their certificates. Left unset, it is only read. DSM always has one default certificate, so false on the one that is the default is refused unless another certificate becomes the default, which may happen in the same apply. Set it to true on one certificate only.
+- `private_key_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The certificate's private key in PEM, RSA of more than 1024 bits, ECDSA or Ed25519, without a passphrase. Write-only: sent with an import, never stored. Required to create, and whenever the material or `private_key_wo_version` changes. The key still passes through Terraform's configuration: keep it in an ephemeral variable or a secret store.
+- `private_key_wo_version` (Number) Version of `private_key_wo`, required with it. Change it to import the same `certificate_pem` and `intermediate_pem` again; a change of either is imported without a new version. After `terraform import`, the first apply imports nothing when DSM's certificate reads the same as `certificate_pem`, whatever the version: it records the version, `certificate_pem` and `intermediate_pem`, and renames the certificate when `description` differs.
 
 ### Read-Only
 
 - `common_name` (String) The subject's common name, as DSM lists it.
 - `id` (String) DSM's id for the certificate, six characters. Replacing the material keeps it.
-- `is_default` (Boolean) Whether this is DSM's default certificate, the one services use unless bound to another.
 - `issuer_common_name` (String) The issuer's common name.
 - `not_after` (String) End of validity (RFC 3339).
 - `not_before` (String) Start of validity (RFC 3339).

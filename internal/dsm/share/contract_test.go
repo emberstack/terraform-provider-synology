@@ -11,6 +11,7 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/group"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/share"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/storage"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/user"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -94,7 +95,7 @@ func permissionContract(t *testing.T, c *client.Client, name, missing string) {
 	ctx := context.Background()
 	usr, grp := name+"-u", name+"-g"
 
-	if err := user.Create(ctx, c, usr, client.NewSecret("Tf#"+name+name), "", ""); err != nil {
+	if err := user.Create(ctx, c, usr, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
@@ -128,8 +129,7 @@ func permissionContract(t *testing.T, c *client.Client, name, missing string) {
 
 	// set merges: only changed rows were sent, and administrators kept its
 	// access.
-	if got, err := share.ReadPermissions(ctx, c, name); err != nil ||
-		!maps.Equal(got.Explicit(share.LocalUser), desired[share.LocalUser]) || !maps.Equal(got.Explicit(share.LocalGroup), desired[share.LocalGroup]) {
+	if got, err := share.ReadPermissions(ctx, c, name); err != nil || !got.Equal(desired) {
 		t.Errorf("after set, permissions = %+v, %v", got, err)
 	}
 
@@ -138,8 +138,8 @@ func permissionContract(t *testing.T, c *client.Client, name, missing string) {
 		return c.Call(ctx, share.MethodPermissionSet, client.Params{"name": folder, "user_group_type": string(share.LocalUser), "permissions": []any{row}}, nil)
 	}
 
-	if err := setRow(name); client.ErrorCode(err) != share.CodePrincipalNotFound {
-		t.Errorf("a set naming a missing user answered %v, want code %d", err, share.CodePrincipalNotFound)
+	if err := setRow(name); client.ErrorCode(err) != share.CodeRefused {
+		t.Errorf("a set naming a missing user answered %v, want code %d", err, share.CodeRefused)
 	}
 
 	if _, err := share.ReadPermissions(ctx, c, missing); client.ErrorCode(err) != share.CodeNotFound {
@@ -165,12 +165,12 @@ func settingsContract(t *testing.T, c *client.Client, name, volume string) {
 
 	ctx := context.Background()
 
-	v, found, err := share.FindVolume(ctx, c, volume)
-	if err != nil || !found || !v.Btrfs() || v.Problem() != "" || v.TotalMB() <= 0 {
+	v, found, err := storage.FindVolume(ctx, c, volume)
+	if err != nil || !found || !v.Btrfs() || dsmtest.Str(v.Status) != "normal" || dsmtest.True(v.ReadOnly) || dsmtest.True(v.Crashed) || v.SizeMB() <= 0 {
 		t.Fatalf("volume %s: %+v, %v, %v; the contract needs a healthy btrfs volume", volume, v, found, err)
 	}
 
-	if _, found, err := share.FindVolume(ctx, c, "/volume99"); err != nil || found {
+	if _, found, err := storage.FindVolume(ctx, c, "/volume99"); err != nil || found {
 		t.Errorf("a missing volume: found %v, %v", found, err)
 	}
 
@@ -208,12 +208,26 @@ func settingsContract(t *testing.T, c *client.Client, name, volume string) {
 
 	settled(settings)
 
-	// Compression off and on again in place (a background task), and the
-	// quota removed with 0.
+	// Compression and copy-on-write change in place, each as a background task;
+	// a quota of 0 removes it.
 	quota = 0
 	settings.Compression, settings.HideUnreadable = &no, &no
-	if err := share.Set(ctx, c, created, settings); err != nil {
+	if err := share.Set(ctx, c, created, share.Settings{Volume: volume, RecycleBin: true, HideUnreadable: &no, Compression: &no, QuotaMB: &quota}); err != nil {
 		t.Errorf("set compression off: %v", err)
+	}
+
+	settled(settings)
+
+	settings.CopyOnWrite = &no
+	if err := share.Set(ctx, c, created, share.Settings{Volume: volume, RecycleBin: true, CopyOnWrite: &no}); err != nil {
+		t.Errorf("set copy-on-write off: %v", err)
+	}
+
+	settled(settings)
+
+	settings.CopyOnWrite = &yes
+	if err := share.Set(ctx, c, created, share.Settings{Volume: volume, RecycleBin: true, CopyOnWrite: &yes}); err != nil {
+		t.Errorf("set copy-on-write on: %v", err)
 	}
 
 	settled(settings)
@@ -246,10 +260,10 @@ func extrasContract(t *testing.T, c *client.Client, name, missing, volume string
 
 	ctx := context.Background()
 
-	if grants, err := share.ReadGrants(ctx, c, name, share.LocalGroup); err != nil || len(grants) == 0 {
-		t.Errorf("permissions with effective access: %v, %v", grants, err)
+	if groups, err := share.ReadPrincipalAccess(ctx, c, name, share.LocalGroup); err != nil || len(groups) == 0 {
+		t.Errorf("permissions with effective access: %v, %v", groups, err)
 	} else {
-		for _, g := range grants {
+		for _, g := range groups {
 			// DSM answers inherit - for every group.
 			if g.Name == "administrators" && (g.Access != share.AccessReadWrite || g.Effective == nil || *g.Effective != "-") {
 				t.Errorf("administrators: %+v, want read_write and inherit -", g)
@@ -257,7 +271,7 @@ func extrasContract(t *testing.T, c *client.Client, name, missing, volume string
 		}
 	}
 
-	if _, err := share.ReadGrants(ctx, c, missing, share.LocalUser); client.ErrorCode(err) != share.CodeNotFound {
+	if _, err := share.ReadPrincipalAccess(ctx, c, missing, share.LocalUser); client.ErrorCode(err) != share.CodeNotFound {
 		t.Errorf("permissions of a missing shared folder answered %v, want code %d", err, share.CodeNotFound)
 	}
 
@@ -265,15 +279,15 @@ func extrasContract(t *testing.T, c *client.Client, name, missing, volume string
 		t.Errorf("snapshots of a new shared folder: %v, %v", snaps, err)
 	}
 
-	if conf, err := share.SnapshotSettings(ctx, c, name); err != nil || conf.Browsing == nil || conf.LocalTime == nil {
-		t.Errorf("snapshot settings: %+v, %v", conf, err)
+	if got, err := share.ReadSnapshotSettings(ctx, c, name); err != nil || got.Browsing == nil || got.LocalTime == nil {
+		t.Errorf("snapshot settings: %+v, %v", got, err)
 	}
 
 	if _, err := share.Snapshots(ctx, c, missing); client.ErrorCode(err) != share.CodeNotFound {
 		t.Errorf("snapshots of a missing shared folder answered %v, want code %d", err, share.CodeNotFound)
 	}
 
-	if _, err := share.SnapshotSettings(ctx, c, missing); client.ErrorCode(err) != share.CodeNotFound {
+	if _, err := share.ReadSnapshotSettings(ctx, c, missing); client.ErrorCode(err) != share.CodeNotFound {
 		t.Errorf("snapshot settings of a missing shared folder answered %v, want code %d", err, share.CodeNotFound)
 	}
 

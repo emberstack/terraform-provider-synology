@@ -70,6 +70,19 @@ func TestFileStationPathDataSource(t *testing.T) {
 				),
 			},
 			{
+				// A file counts as itself.
+				Config: pathConfig(f, `
+  path                = "/tfacc-s/app/sub/a.txt"
+  compute_folder_size = true
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(ds, "is_dir", "false"),
+					resource.TestCheckResourceAttr(ds, "folder_size", "6"),
+					resource.TestCheckResourceAttr(ds, "file_count", "1"),
+					resource.TestCheckResourceAttr(ds, "folder_count", "0"),
+				),
+			},
+			{
 				// A shared folder itself is allowed; an ISO mount is read-only.
 				Config: pathConfig(f, `
   path           = "/tfacc-s/mnt"
@@ -112,7 +125,6 @@ func TestFileStationPathDataSourceRefusals(t *testing.T) {
 		`Invalid path`:           `  path = "tfacc-s/a.txt"`,
 		`Invalid wait_timeout`:   "  path = \"/tfacc-s/a.txt\"\n  wait_timeout = \"soon\"",
 		`compute_md5 applies to`: "  path = \"/tfacc-s\"\n  compute_md5 = true",
-		`compute_folder_size ap`: "  path = \"/tfacc-s/a.txt\"\n  compute_folder_size = true",
 	} {
 		t.Run(want, func(t *testing.T) {
 			t.Parallel()

@@ -12,8 +12,8 @@ import (
 )
 
 // File Station ISO mounts. A mounted folder reads as a mount point and lists
-// what the image holds at its top, as DSM does; the image cannot be deleted
-// while it is mounted.
+// what the image holds at its top, as DSM does; the image can be deleted while
+// it is mounted, and the mount stays.
 
 type fsMount struct {
 	source string
@@ -93,7 +93,11 @@ func (f *Fake) mount(w http.ResponseWriter, key string, form url.Values) {
 		}
 
 		if !userSet {
-			f.t.Errorf("dsmfake: mount_iso without user_set=true; the provider manages the mount point itself")
+			f.neverSent("mount_iso without user_set=true; the provider manages the mount point itself")
+		}
+
+		if x.isoOff {
+			f.t.Errorf("dsmfake: mount_iso while ISO mounts are turned off; DSM's answer to that was never recorded")
 		}
 
 		n, found := f.node(point)
@@ -116,7 +120,7 @@ func (f *Fake) mount(w http.ResponseWriter, key string, form url.Values) {
 		case !found:
 			replyFail(w, codeMountNoPath)
 			return
-		case img.dir || !strings.HasSuffix(strings.ToLower(source), ".iso"):
+		case !isISOImage(img.data):
 			replyFail(w, codeMountFailed)
 			return
 		}
@@ -136,7 +140,7 @@ func (f *Fake) mount(w http.ResponseWriter, key string, form url.Values) {
 		}
 
 		if t, _ := jsonValue[string](form, "mount_type"); t != "iso" {
-			f.t.Errorf("dsmfake: Mount.unmount with mount_type %q; the provider unmounts ISO images only", t)
+			f.neverSent("Mount.unmount with mount_type %q; the provider unmounts ISO images only", t)
 		}
 
 		if _, listed := x.mounts[point]; !listed {
@@ -147,6 +151,16 @@ func (f *Fake) mount(w http.ResponseWriter, key string, form url.Values) {
 		delete(x.mounts, point)
 		replyOK(w, map[string]any{"UseDefPath": "no"})
 	}
+}
+
+// AllowISOMounts sets whether Mount.List reports ISO mounts as allowed, as the
+// setting in File Station does. What mount_iso answers while they are not was
+// never recorded, so sending it then fails the test.
+func (f *Fake) AllowISOMounts(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.fsx().isoOff = !on
 }
 
 // MountedImage returns the image mounted at the folder p, if any.
@@ -288,16 +302,22 @@ func (f *Fake) entryTimes(p string, n *fsNode) map[string]any {
 	return map[string]any{"atime": t, "mtime": t, "ctime": t, "crtime": t}
 }
 
+const isoSector = 2048
+
+// isISOImage reports whether img starts an ISO 9660 image: its first volume
+// descriptor, after 16 sectors, carries the standard's identifier.
+func isISOImage(img []byte) bool {
+	return len(img) >= 17*isoSector && string(img[16*isoSector+1:16*isoSector+6]) == "CD001"
+}
+
 // isoRootTime reads the recording time of an ISO 9660 image's root folder,
 // in Unix seconds.
 func isoRootTime(img []byte) (int64, bool) {
-	const sector = 2048
-
-	if len(img) < 17*sector || string(img[16*sector+1:16*sector+6]) != "CD001" {
+	if !isISOImage(img) {
 		return 0, false
 	}
 
-	d := img[16*sector+156+18 : 16*sector+156+25]
+	d := img[16*isoSector+156+18 : 16*isoSector+156+25]
 
 	// The offset from GMT, in 15-minute steps, is a signed byte.
 	quarters := int(d[6])
@@ -320,7 +340,7 @@ type isoEntry struct {
 // volume descriptor when it has one, else from the primary one. It returns
 // nil for anything it cannot read.
 func isoRootNames(img []byte) []isoEntry {
-	const sector = 2048
+	const sector = isoSector
 
 	var root []byte
 

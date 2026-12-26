@@ -73,7 +73,7 @@ func TestAccNotificationMail(t *testing.T) {
 		return dsmnotification.SetMail(ctx, c, m, now, nil)
 	})
 
-	config := func(prefix string, version int) string {
+	config := func(user, prefix string, version int) string {
 		return acctest.LiveConfig(fmt.Sprintf(`
 resource "synology_notification_mail" "test" {
   enabled                  = true
@@ -82,7 +82,7 @@ resource "synology_notification_mail" "test" {
   smtp_tls                 = false
   verify_certificate       = false
   smtp_auth_enabled        = true
-  smtp_username            = "tfacc-user"
+  smtp_username            = %q
   smtp_password_wo         = "tfacc-Acc-Pw-1"
   smtp_password_wo_version = %d
   sender_email             = "tfacc-sender@example.com"
@@ -90,14 +90,14 @@ resource "synology_notification_mail" "test" {
   subject_prefix           = %q
   send_welcome_mail        = false
 }
-`, version, prefix))
+`, user, version, prefix))
 	}
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: config("[tfacc]", 1),
+				Config: config("tfacc-user", "[tfacc]", 1),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_notification_mail.test", "smtp_server", "192.0.2.25"),
 					resource.TestCheckResourceAttr("synology_notification_mail.test", "smtp_port", "2525"),
@@ -110,8 +110,13 @@ resource "synology_notification_mail" "test" {
 				ImportStateVerify: true, ImportStateVerifyIgnore: []string{"smtp_password_wo_version"},
 			},
 			{
-				Config: config("[tfacc-2]", 2),
+				Config: config("tfacc-user", "[tfacc-2]", 2),
 				Check:  resource.TestCheckResourceAttr("synology_notification_mail.test", "subject_prefix", "[tfacc-2]"),
+			},
+			{
+				// Another account with the same version goes out without the password.
+				Config: config("tfacc-user-2", "[tfacc-2]", 2),
+				Check:  resource.TestCheckResourceAttr("synology_notification_mail.test", "smtp_username", "tfacc-user-2"),
 			},
 		},
 	})
@@ -185,7 +190,7 @@ func TestClearLeftoverSMTPAccount(t *testing.T) {
 // TestAccNotificationWebhook creates, changes, imports and deletes a webhook
 // to a host that cannot exist. It never sends a test message.
 func TestAccNotificationWebhook(t *testing.T) {
-	_, token := acctest.Setup(t, acctest.NotificationWebhooks)
+	c, token := acctest.Setup(t, acctest.NotificationWebhooks)
 	name := acctest.Prefix + token + "-hook"
 
 	// The write guard cannot see the URL, a secret: the test checks it.
@@ -207,6 +212,7 @@ resource "synology_notification_webhook" "test" {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy:             acctest.CheckGone(c, acctest.NotificationWebhooks, name),
 		Steps: []resource.TestStep{
 			{
 				Config: config("[tfacc]"),
@@ -225,7 +231,7 @@ resource "synology_notification_webhook" "test" {
 			},
 			{
 				ResourceName: "synology_notification_webhook.test", ImportState: true, ImportStateVerify: true,
-				ImportStateVerifyIgnore: []string{"url_wo_version", "body"},
+				ImportStateVerifyIgnore: []string{"url_wo_version"},
 			},
 		},
 	})
@@ -234,7 +240,7 @@ resource "synology_notification_webhook" "test" {
 // TestAccNotificationRuleTemplate creates, renames, imports and deletes a
 // rule template.
 func TestAccNotificationRuleTemplate(t *testing.T) {
-	_, token := acctest.Setup(t, acctest.NotificationTemplates)
+	c, token := acctest.Setup(t, acctest.NotificationTemplates)
 	name := acctest.Prefix + token + "-rules"
 
 	config := func(name, events string) string {
@@ -243,6 +249,7 @@ func TestAccNotificationRuleTemplate(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy:             acctest.CheckGone(c, acctest.NotificationTemplates, name, name+"-2"),
 		Steps: []resource.TestStep{
 			{
 				Config: config(name, `"AutoBlockAdd", "AutoBlockDatabaseRulesWarning"`),

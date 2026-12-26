@@ -11,6 +11,10 @@ import (
 
 const apiSetting = "SYNO.Core.Upgrade.Setting"
 
+// Lock serialises the writes that send a schedule: a change to part of one
+// sends the rest back as DSM has it.
+const Lock = apiSetting
+
 // CodeRefused answers a set with a policy DSM does not know, or a schedule
 // that is incomplete or out of range (an hour of 24, a day of 7, no days).
 // DSM changes nothing.

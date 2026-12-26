@@ -57,3 +57,13 @@ func TestMarkersRoundTrip(t *testing.T) {
 		t.Errorf("empty private state reads %+v (%v)", got, diags)
 	}
 }
+
+// Markers nobody can read count as none, with a warning.
+func TestUnreadableMarkers(t *testing.T) {
+	t.Parallel()
+
+	got, diags := kit.ReadMarkers(context.Background(), private{"synology": []byte("{")})
+	if got != (kit.Markers{}) || diags.HasError() || diags.WarningsCount() != 1 {
+		t.Errorf("read %+v with %v; want none with one warning", got, diags)
+	}
+}

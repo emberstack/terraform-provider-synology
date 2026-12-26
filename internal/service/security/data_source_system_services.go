@@ -49,10 +49,6 @@ func (d *systemServicesDataSource) Metadata(_ context.Context, req datasource.Me
 	resp.TypeName = req.ProviderTypeName + "_system_services"
 }
 
-func computedText(desc string) schema.StringAttribute {
-	return schema.StringAttribute{Description: desc, Computed: true}
-}
-
 func (d *systemServicesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Lists DSM's system services with their state, and DSM's port table: the ports each built-in service and " +

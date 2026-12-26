@@ -3,12 +3,12 @@
 page_title: "synology_iscsi_lun Resource - Synology DSM"
 subcategory: ""
 description: |-
-  An iSCSI LUN (SAN Manager > LUN). The provider creates thin-provisioned LUNs on Btrfs volumes, the kind DSM's wizard makes there by default; an imported LUN of another kind can be managed too. A LUN holds an initiator's data, so deletion_protection defaults to true, and a LUN a target still presents is never deleted, although DSM itself would delete it: unmap it first. Creating refuses a LUN name that exists (import it instead); renaming, moving to another volume and shrinking are refused. Present it to initiators with synology_iscsi_target's lun_uuids.
+  An iSCSI LUN (SAN Manager > LUN). The provider creates thin-provisioned LUNs on Btrfs volumes, the kind DSM's wizard makes there by default; an imported LUN of another kind can be managed too. A LUN holds an initiator's data, so deletion_protection defaults to true; with it off, the LUN is deleted even while a target presents it. Creating refuses a LUN name that exists (import it instead); renaming, moving to another volume and shrinking are refused. Present it to initiators with synology_iscsi_target's lun_uuids.
 ---
 
 # synology_iscsi_lun (Resource)
 
-An iSCSI LUN (SAN Manager > LUN). The provider creates thin-provisioned LUNs on Btrfs volumes, the kind DSM's wizard makes there by default; an imported LUN of another kind can be managed too. A LUN holds an initiator's data, so `deletion_protection` defaults to true, and a LUN a target still presents is never deleted, although DSM itself would delete it: unmap it first. Creating refuses a LUN name that exists (import it instead); renaming, moving to another volume and shrinking are refused. Present it to initiators with `synology_iscsi_target`'s `lun_uuids`.
+An iSCSI LUN (SAN Manager > LUN). The provider creates thin-provisioned LUNs on Btrfs volumes, the kind DSM's wizard makes there by default; an imported LUN of another kind can be managed too. A LUN holds an initiator's data, so `deletion_protection` defaults to true; with it off, the LUN is deleted even while a target presents it. Creating refuses a LUN name that exists (import it instead); renaming, moving to another volume and shrinking are refused. Present it to initiators with `synology_iscsi_target`'s `lun_uuids`.
 
 ## Example Usage
 
@@ -30,12 +30,12 @@ resource "synology_iscsi_lun" "vm_disks" {
 
 - `location` (String) Btrfs volume the LUN lives on, such as `/volume1`. Changing it is refused: moving a LUN is not supported.
 - `name` (String) LUN name, unique on DSM. Changing it is refused: replacing a LUN would delete its data.
-- `size_bytes` (Number) Size in bytes: a whole number of GiB (1073741824), at least 1 GiB. A thin LUN takes space only as data is written. It can grow; shrinking is refused, because DSM cannot shrink a LUN.
+- `size_bytes` (Number) Size in bytes; SAN Manager works in whole GiB (1073741824). A thin LUN takes space only as data is written. It can grow; shrinking is refused, because DSM cannot shrink a LUN.
 
 ### Optional
 
 - `deletion_protection` (Boolean) While true, Terraform refuses to delete the LUN and its data. Defaults to true.
-- `description` (String) Description, up to 128 characters. Defaults to empty.
+- `description` (String) Description, up to 127 bytes. Defaults to empty.
 
 ### Read-Only
 

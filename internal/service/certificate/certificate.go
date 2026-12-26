@@ -4,6 +4,7 @@
 package certificate
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -14,7 +15,6 @@ import (
 	"encoding/pem"
 	"net"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -29,19 +29,11 @@ import (
 // certificate write, its web server restart included.
 const readBackBudget = 2 * time.Minute
 
-const (
-	certKind    = "certificate"
-	bindingKind = "certificate service binding"
-)
+const certKind = "certificate"
 
-// maxDescription is the longest description DSM's certificate editor takes.
-const maxDescription = 64
-
-var serviceTypes = map[string]attr.Type{"subscriber": types.StringType, "service": types.StringType, "display_name": types.StringType}
-
-// parsed is what the provider can compare a certificate by: DSM lists no
-// fingerprint, serial or PEM.
-type parsed struct {
+// leafCertificate is certificate_pem as the provider can compare it with
+// DSM's certificate: DSM lists no fingerprint, serial or PEM.
+type leafCertificate struct {
 	CommonName       string
 	SubjectAltNames  []string
 	IssuerCommonName string
@@ -50,23 +42,20 @@ type parsed struct {
 	cert             *x509.Certificate
 }
 
-// parseCertificate reads exactly one PEM certificate.
-func parseCertificate(text string) (parsed, string) {
-	block, rest := pem.Decode([]byte(text))
+// parseCertificate reads the first PEM certificate of text. DSM takes a chain
+// after it.
+func parseCertificate(text string) (leafCertificate, string) {
+	block, _ := pem.Decode([]byte(text))
 	if block == nil || block.Type != "CERTIFICATE" {
-		return parsed{}, "is not a PEM certificate (-----BEGIN CERTIFICATE-----)"
-	}
-
-	if next, _ := pem.Decode(rest); next != nil {
-		return parsed{}, "holds more than one certificate; put the chain in intermediate_pem"
+		return leafCertificate{}, "is not a PEM certificate (-----BEGIN CERTIFICATE-----)"
 	}
 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return parsed{}, "cannot be parsed as an X.509 certificate"
+		return leafCertificate{}, "cannot be parsed as an X.509 certificate"
 	}
 
-	return parsed{
+	return leafCertificate{
 		CommonName:       cert.Subject.CommonName,
 		SubjectAltNames:  listedNames(cert),
 		IssuerCommonName: cert.Issuer.CommonName,
@@ -74,6 +63,20 @@ func parseCertificate(text string) (parsed, string) {
 		NotAfter:         cert.NotAfter.UTC().Truncate(time.Second),
 		cert:             cert,
 	}, ""
+}
+
+// listed is l as DSM lists it, once imported as the certificate id described
+// desc.
+func (l leafCertificate) listed(id, desc string) dsmcertificate.Certificate {
+	return dsmcertificate.Certificate{
+		ID:              id,
+		Description:     desc,
+		Subject:         dsmcertificate.Name{CommonName: l.CommonName},
+		SubjectAltNames: l.SubjectAltNames,
+		Issuer:          dsmcertificate.Name{CommonName: l.IssuerCommonName},
+		NotBefore:       l.NotBefore,
+		NotAfter:        l.NotAfter,
+	}
 }
 
 // oidSubjectAltName is the subject alternative name extension.
@@ -117,8 +120,9 @@ func listedNames(cert *x509.Certificate) []string {
 	return names
 }
 
-// checkIntermediates returns why text is not one or more PEM certificates, or
-// "".
+// checkIntermediates returns why text does not hold one or more PEM
+// certificates, or "". DSM ignores other text around them, and refuses text
+// without a certificate (5512).
 func checkIntermediates(text string) string {
 	rest := []byte(text)
 	n := 0
@@ -141,7 +145,7 @@ func checkIntermediates(text string) string {
 		rest = next
 	}
 
-	if n == 0 || strings.TrimSpace(string(rest)) != "" {
+	if n == 0 {
 		return "is not a list of PEM certificates"
 	}
 
@@ -171,7 +175,7 @@ func checkKey(key string, cert *x509.Certificate) string {
 	case "ENCRYPTED PRIVATE KEY":
 		return "private_key_wo is encrypted; DSM needs it without a passphrase"
 	default:
-		return "private_key_wo is a PEM block of type " + block.Type + ", not a private key; DSA keys are not supported"
+		return "private_key_wo is not a private key block; DSA keys are not supported"
 	}
 
 	if err != nil {
@@ -183,9 +187,7 @@ func checkKey(key string, cert *x509.Certificate) string {
 		if k.N.BitLen() <= 1024 {
 			return "private_key_wo is an RSA key of 1024 bits or less, which DSM refuses as insecure"
 		}
-	case *ecdsa.PrivateKey:
-	case ed25519.PrivateKey:
-		return "private_key_wo is an Ed25519 key, which DSM does not support"
+	case *ecdsa.PrivateKey, ed25519.PrivateKey:
 	default:
 		return "private_key_wo is a kind of key DSM does not support"
 	}
@@ -204,10 +206,39 @@ func checkKey(key string, cert *x509.Certificate) string {
 	return ""
 }
 
-// sameIdentity reports whether DSM's certificate shows what p holds.
-func sameIdentity(c dsmcertificate.Certificate, p parsed) bool {
-	return c.Subject.CommonName == p.CommonName && c.Issuer.CommonName == p.IssuerCommonName &&
-		c.NotBefore.Equal(p.NotBefore) && c.NotAfter.Equal(p.NotAfter) && sameNames(c.SubjectAltNames, p.SubjectAltNames)
+// sameIdentity reports whether DSM's certificate shows what l holds.
+func sameIdentity(c dsmcertificate.Certificate, l leafCertificate) bool {
+	return c.Subject.CommonName == l.CommonName && c.Issuer.CommonName == l.IssuerCommonName &&
+		c.NotBefore.Equal(l.NotBefore) && c.NotAfter.Equal(l.NotAfter) && sameNames(c.SubjectAltNames, l.SubjectAltNames)
+}
+
+// samePEM reports whether a and b are the same PEM: equal text, or the same
+// blocks, so that other line endings are not new material.
+func samePEM(a, b types.String) bool {
+	if a.Equal(b) {
+		return true
+	}
+
+	if !kit.Known(a) || !kit.Known(b) {
+		return false
+	}
+
+	x, y := []byte(a.ValueString()), []byte(b.ValueString())
+
+	for n := 0; ; n++ {
+		var p, q *pem.Block
+
+		p, x = pem.Decode(x)
+		q, y = pem.Decode(y)
+
+		if p == nil || q == nil {
+			return n > 0 && p == nil && q == nil
+		}
+
+		if p.Type != q.Type || !bytes.Equal(p.Bytes, q.Bytes) {
+			return false
+		}
+	}
 }
 
 func sameNames(a, b []string) bool {
@@ -258,7 +289,7 @@ func stringList(values []string, diags *diag.Diagnostics) types.List {
 // when it holds the same names, so that DSM writing them in another order or
 // form never reads as a change; DSM's list otherwise.
 func namesList(prior types.List, listed []string, diags *diag.Diagnostics) types.List {
-	if known(prior) {
+	if kit.Known(prior) {
 		var names []string
 		if d := prior.ElementsAs(context.Background(), &names, false); !d.HasError() && sameNames(names, listed) {
 			return prior
@@ -315,12 +346,4 @@ func waitRestart(ctx context.Context, data *kit.ProviderData, r dsmcertificate.R
 	})
 
 	return err
-}
-
-func known(v interface {
-	IsNull() bool
-	IsUnknown() bool
-},
-) bool {
-	return !v.IsNull() && !v.IsUnknown()
 }

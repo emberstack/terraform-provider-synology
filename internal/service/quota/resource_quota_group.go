@@ -6,8 +6,7 @@ import (
 	dsmquota "github.com/emberstack/terraform-provider-synology/internal/dsm/quota"
 )
 
-// NewQuotaGroupResource returns the synology_quota_group resource. It is the
-// user quota resource with a group as its principal (resource_quota_user.go).
+// NewQuotaGroupResource returns the synology_quota_group resource.
 func NewQuotaGroupResource() resource.Resource {
 	return &quotaResource{kind: dsmquota.Group}
 }

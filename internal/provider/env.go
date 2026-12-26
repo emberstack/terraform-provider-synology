@@ -2,9 +2,9 @@ package provider
 
 import (
 	"context"
+	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -27,11 +27,8 @@ const (
 	EnvTimeout            = "SYNOLOGY_TIMEOUT"
 	EnvRecordShapes       = "SYNOLOGY_RECORD_SHAPES"
 
-	// EnvAllowScriptTasks and EnvAllowRootTasks are the execution opt-ins:
-	// managing and running tasks that execute scripts on DSM, and such tasks
-	// owned by root.
-	EnvAllowScriptTasks = "SYNOLOGY_ALLOW_SCRIPT_TASKS"
-	EnvAllowRootTasks   = "SYNOLOGY_ALLOW_ROOT_TASKS"
+	// EnvTLSSPKISHA256 holds certificate pins, comma-separated.
+	EnvTLSSPKISHA256 = "SYNOLOGY_TLS_SPKI_SHA256"
 
 	// EnvAllowNASRebind binds resources bound to another NAS to the one the
 	// endpoint reaches, instead of refusing them.
@@ -65,10 +62,11 @@ func (e Env) get(name string) string {
 	return v
 }
 
-// ClientConfigFromEnv builds the client configuration the provider uses with
-// an empty provider block: everything from env.
-func ClientConfigFromEnv(env Env) (client.Config, error) {
-	return clientConfig(synologyProviderModel{}, env, "test")
+// ClientConfigFromEnv builds the client configuration a provider at version uses
+// with an empty provider block: everything from env. The acceptance harness
+// builds its own client with it, the way the provider under test builds its.
+func ClientConfigFromEnv(env Env, version string) (client.Config, error) {
+	return clientConfig(synologyProviderModel{}, env, version)
 }
 
 // clientConfig merges the provider block with env: a configured attribute
@@ -91,6 +89,13 @@ func clientConfig(config synologyProviderModel, env Env, version string) (client
 		return client.Config{}, err
 	}
 
+	// Set but empty, as from a variable a script left unset, would turn the
+	// write guard off when it was meant to be on.
+	writePrefix, set := env(EnvAccWritePrefix)
+	if set && writePrefix == "" {
+		return client.Config{}, &client.ConfigError{What: EnvAccWritePrefix + " is set but empty, which would turn the write guard off; give it a prefix or unset it"}
+	}
+
 	allow, err := parseWriteAllow(env.get(EnvAccWriteAllow))
 	if err != nil {
 		return client.Config{}, err
@@ -106,7 +111,7 @@ func clientConfig(config synologyProviderModel, env Env, version string) (client
 		Timeout:            timeout,
 		UserAgent:          "terraform-provider-synology/" + version,
 		ShapeDir:           env.get(EnvRecordShapes),
-		WritePrefix:        env.get(EnvAccWritePrefix),
+		WritePrefix:        writePrefix,
 		WriteSettings:      env.get(EnvAccWriteSettings) == "1",
 		WriteAllow:         allow,
 		CredentialsHint:    credentialsHint,
@@ -167,46 +172,64 @@ func readPassword(env Env) (client.Secret, error) {
 		return client.NewSecret(plain), nil
 	}
 
-	info, err := os.Stat(file)
-	if err != nil {
-		return client.Secret{}, problem(EnvPasswordFile + " names " + file + ", which cannot be read")
+	content, why := readSmallFile(file)
+	if why != "" {
+		return client.Secret{}, problem(EnvPasswordFile + " names " + file + ", which " + why)
 	}
 
-	// Windows permissions are ACLs; the check applies where mode bits mean
-	// something.
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return client.Secret{}, problem(EnvPasswordFile + " names " + file + ", which group or others can read; restrict it to its owner (chmod 600)")
-	}
+	// Some editors on Windows start a UTF-8 file with a byte order mark.
+	password := strings.TrimRight(strings.TrimPrefix(string(content), "\ufeff"), "\r\n")
 
-	content, err := os.ReadFile(file) //nolint:gosec // Reading the password file the operator names is the point.
-	if err != nil {
-		return client.Secret{}, problem(EnvPasswordFile + " names " + file + ", which cannot be read")
-	}
-
-	password := strings.TrimRight(string(content), "\r\n")
-	if password == "" {
+	switch {
+	case password == "":
 		return client.Secret{}, problem(EnvPasswordFile + " names " + file + ", which is empty")
+	case strings.ContainsRune(password, 0):
+		return client.Secret{}, problem(EnvPasswordFile + " names " + file + ", which holds a NUL byte; save it as plain UTF-8 text, not UTF-16")
 	}
 
 	return client.NewSecret(password), nil
 }
 
-// optIns reads the execution opt-ins: a configured attribute wins over its
-// variable.
-func optIns(config synologyProviderModel, env Env) (scripts, root bool, err error) {
-	if scripts, err = boolOrEnv(config.AllowScriptTasks, env, EnvAllowScriptTasks); err != nil {
-		return false, false, err
+// maxPasswordFile is far more than any password DSM takes.
+const maxPasswordFile = 4 << 10
+
+// readSmallFile returns the content of the regular file at path, or why it
+// cannot be used. A pipe or a device is not opened: opening one may wait for a
+// writer, and reading one may never end.
+func readSmallFile(path string) (content []byte, why string) {
+	const unreadable = "cannot be read"
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, unreadable
 	}
 
-	if root, err = boolOrEnv(config.AllowRootTasks, env, EnvAllowRootTasks); err != nil {
-		return false, false, err
+	if !info.Mode().IsRegular() {
+		return nil, unreadable + ": it is not a regular file"
 	}
 
-	return scripts, root, nil
+	f, err := os.Open(path) //nolint:gosec // Reading the file the operator names is the point.
+	if err != nil {
+		return nil, unreadable
+	}
+	defer func() { _ = f.Close() }()
+
+	content, err = io.ReadAll(io.LimitReader(f, maxPasswordFile+1))
+	if err != nil {
+		return nil, unreadable
+	}
+
+	if len(content) > maxPasswordFile {
+		return nil, "is larger than " + strconv.Itoa(maxPasswordFile) + " bytes; it must hold the password only"
+	}
+
+	return content, ""
 }
 
+// stringOrEnv returns the attribute, or the variable when the attribute is null
+// or empty: a module that passes on a variable defaulting to "" sets nothing.
 func stringOrEnv(v types.String, env Env, name string) string {
-	if !v.IsNull() {
+	if hasValue(v) {
 		return v.ValueString()
 	}
 

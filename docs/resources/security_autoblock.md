@@ -26,10 +26,10 @@ resource "synology_security_autoblock" "this" {
 
 ### Optional
 
-- `attempts` (Number) How many failed sign-ins block an address; at least 1.
+- `attempts` (Number) How many failed sign-ins block an address, 1 to 99999.
 - `enabled` (Boolean) Whether Auto Block is on.
 - `expire_days` (Number) How many days a block lasts, 1 to 999; 0 keeps blocked addresses blocked until they are removed from the block list.
-- `within_minutes` (Number) The window, in minutes, in which `attempts` failed sign-ins block an address; at least 1.
+- `within_minutes` (Number) The window, in minutes, in which `attempts` failed sign-ins block an address, 1 to 99999.
 
 ### Read-Only
 

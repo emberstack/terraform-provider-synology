@@ -28,19 +28,125 @@ func Get(ctx context.Context, c *client.Client, g Group) (dsm.Object, error) {
 	return o, nil
 }
 
-// Set writes params to a setting group, with the group's fixed parameters.
-func Set(ctx context.Context, c *client.Client, g Group, params map[string]any) error {
-	p := client.Params{}
-	maps.Copy(p, g.Fixed)
-	maps.Copy(p, params)
+// The groups that are whole lists (FTPChroot, MSDFS, TimeMachine's shared
+// folders) are written whole, so an entry the caller does not know is
+// removed. Their replies are therefore read strictly: an entry that cannot be
+// read is an error, never an empty or shorter list. A reply without the list
+// is an error for TimeMachineShares; ChrootRules and DFSLinks return nil for
+// it, which a caller must not take for an empty list.
 
-	return c.Call(ctx, g.Set, p, nil)
+// hasRules reports whether o holds rules other than null.
+func hasRules(o dsm.Object) bool {
+	raw := bytes.TrimSpace(o["rules"])
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
 }
 
-// Lock holds the in-process lock of a setting group's API, or of a key two
-// groups share, until the returned function is called.
-func Lock(c *client.Client, key string) func() {
-	return dsm.Serialize(c, key)
+// ChrootRule confines a user or a group to a folder.
+type ChrootRule struct {
+	// Type is "user" or "group".
+	Type string
+	Name string
+	// Path is /home or /<shared folder>.
+	Path string
+}
+
+// ChrootRules returns the ordered rules of o, DSM's reply to FTPChroot.Get,
+// or nil when the reply has no list.
+func ChrootRules(o dsm.Object) ([]ChrootRule, error) {
+	if !hasRules(o) {
+		return nil, nil
+	}
+
+	unexpected := func(what string) error {
+		return &client.UnexpectedReplyError{API: APIFTPChroot, Method: FTPChroot.Get.Name, What: what}
+	}
+
+	data, err := json.Marshal(o)
+	if err != nil {
+		return nil, unexpected("the reply is not an object")
+	}
+
+	items, err := dsm.DecodeList(FTPChroot.Get, data, "rules")
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]ChrootRule, 0, len(items))
+
+	for _, item := range items {
+		typ, name, path := item.String("type"), item.String("name"), item.String("path")
+		if typ == nil || name == nil || path == nil {
+			return nil, unexpected("a rule lacks its type, name or path")
+		}
+
+		if *typ != "user" && *typ != "group" {
+			return nil, unexpected("a rule is for neither a user nor a group")
+		}
+
+		out = append(out, ChrootRule{Type: *typ, Name: *name, Path: *path})
+	}
+
+	return out, nil
+}
+
+// DFSLink refers SMB clients that open Folder/Name to a shared folder on
+// another server.
+type DFSLink struct {
+	// Folder is a NAS path.
+	Folder string
+	Name   string
+	// Source is \\server\share.
+	Source  string
+	Enabled bool
+}
+
+// DFSLinks returns the links of o, DSM's reply to MSDFS.Get, which has no
+// total, or nil when the reply has no list.
+func DFSLinks(o dsm.Object) ([]DFSLink, error) {
+	if !hasRules(o) {
+		return nil, nil
+	}
+
+	unexpected := func(what string) error {
+		return &client.UnexpectedReplyError{API: APIMSDFS, Method: MSDFS.Get.Name, What: what}
+	}
+
+	var items []dsm.Object
+	if err := json.Unmarshal(o["rules"], &items); err != nil {
+		return nil, unexpected("the reply's rules is not an array of objects")
+	}
+
+	out := make([]DFSLink, 0, len(items))
+
+	for _, item := range items {
+		folder, name, source, enabled := item.String("link_to"), item.String("link_name"), item.String("source_folder"), item.Bool("enabled")
+		if folder == nil || name == nil || source == nil || enabled == nil {
+			return nil, unexpected("a link lacks its link_to, link_name, source_folder or enabled")
+		}
+
+		out = append(out, DFSLink{Folder: *folder, Name: *name, Source: *source, Enabled: *enabled})
+	}
+
+	return out, nil
+}
+
+// TimeMachineShares returns the shared folders of o, DSM's reply to
+// TimeMachine.Get, that Macs may back up to.
+func TimeMachineShares(o dsm.Object) ([]string, error) {
+	// A null in the array decodes to a nil pointer, not to an empty name.
+	var items []*string
+	if err := json.Unmarshal(o["time_machine_shares"], &items); err != nil || items == nil || slices.Contains(items, nil) {
+		return nil, &client.UnexpectedReplyError{
+			API: APIServiceDiscovery, Method: TimeMachine.Get.Name, What: "the reply has no time_machine_shares array of names",
+		}
+	}
+
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, *item)
+	}
+
+	return out, nil
 }
 
 // FTPShares lists the shared folders anonymous FTP users may be confined

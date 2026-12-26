@@ -115,6 +115,30 @@ func TestAppPrivilegesLifecycle(t *testing.T) {
 	})
 }
 
+// DSM itself takes rules like any other application.
+func TestAppPrivilegesDesktop(t *testing.T) {
+	t.Parallel()
+
+	f := privFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: privConfig(f, "SYNO.Desktop", `  users = { "tfacc-u" = { access = "allow" } }`),
+				Check:  dsmRule(f, "SYNO.Desktop", "user", "tfacc-u", "allow=0.0.0.0;deny="),
+			},
+			{
+				Config: privConfig(f, "SYNO.Desktop", `  groups = { "tfacc-g" = { access = "deny" } }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					dsmRule(f, "SYNO.Desktop", "user", "tfacc-u", ""),
+					dsmRule(f, "SYNO.Desktop", "group", "tfacc-g", "allow=;deny=0.0.0.0"),
+				),
+			},
+		},
+	})
+}
+
 func TestAppPrivilegesCreateNeverAdopts(t *testing.T) {
 	t.Parallel()
 
@@ -146,19 +170,15 @@ func TestAppPrivilegesRefusals(t *testing.T) {
 		config string
 		want   string
 	}{
-		{privConfig(f, "SYNO.Desktop", `  users = { "tfacc-u" = { access = "allow" } }`), `DSM's own privileges are not managed`},
-		{privConfig(f, "SYNO.FTP", `  users = { "admin" = { access = "deny" } }`), `Built-in account`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "maybe" } }`), `Invalid access`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "allow", allow_ips = ["192.0.2.1"] } }`), `Addresses without custom access`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "custom" } }`), `Custom access without addresses`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "custom", allow_ips = ["0.0.0.0"] } }`), `Custom access that is allow`},
-		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "custom", allow_ips = ["192.0.2.0/24"] } }`), `Invalid address`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "custom", allow_ips = ["192.0.2.0/255.0.255.0"] } }`), `Invalid address`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "custom", allow_ips = ["192.0.2.1"], deny_ips = [] } }`), `Empty address list`},
 		{privConfig(f, "SYNO.FTP", `  users = { "tfacc-nobody" = { access = "allow" } }`), `No such user`},
 		{privConfig(f, "SYNO.FTP", `  groups = { "tfacc-nobody" = { access = "allow" } }`), `No such group`},
-		{privConfig(f, "SYNO.Bogus", `  users = { "tfacc-u" = { access = "allow" } }`), `No such application`},
-		{privConfig(f, "SYNO.Test.DomainOnly", `  users = { "tfacc-u" = { access = "allow" } }`), `No such application`},
+		{privConfig(f, "SYNO.Test.DomainOnly", `  users = { "tfacc-u" = { access = "allow" } }`), `Application not for local accounts`},
 		{privConfig(f, "SYNO.Test.NoIP", `  users = { "tfacc-u" = { access = "custom", allow_ips = ["192.0.2.1"] } }`), `Custom access is not offered`},
 	}
 
@@ -174,8 +194,9 @@ func TestAppPrivilegesRefusals(t *testing.T) {
 	}
 }
 
-// IPv6 entries and networks are accepted as DSM's dialog takes them.
-func TestAppPrivilegesIPv6(t *testing.T) {
+// DSM keeps the rules of an application it does not list, and an IPv4 network
+// with a prefix length.
+func TestAppPrivilegesUnlistedApplication(t *testing.T) {
 	t.Parallel()
 
 	f := privFake(t)
@@ -183,12 +204,13 @@ func TestAppPrivilegesIPv6(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
-			Config: privConfig(f, "SYNO.SDS.App.FileStation3.Instance", `
-  groups = { "tfacc-g" = { access = "custom", deny_ips = ["2001:db8::/32", "2001:db8::1"] } }
-`),
-			Check: dsmRule(f, "SYNO.SDS.App.FileStation3.Instance", "group", "tfacc-g", "allow=;deny=2001:db8::/32,2001:db8::1"),
+			Config: privConfig(f, "SYNO.Bogus", `  users = { "tfacc-u" = { access = "custom", allow_ips = ["192.0.2.0/24"] } }`),
 		}},
 	})
+
+	if n := f.Calls("SYNO.Core.AppPriv.Rule.set"); n != 1 {
+		t.Errorf("%d set calls, want 1", n)
+	}
 }
 
 // A rule failing to write leaves state with what DSM shows.
@@ -263,4 +285,61 @@ func TestAppPrivilegesLostReply(t *testing.T) {
 			),
 		}},
 	})
+}
+
+// A change of several calls whose first reply is lost goes on once DSM shows
+// that call's rules: every call is sent, and each only once.
+func TestAppPrivilegesLostReplyBetweenSteps(t *testing.T) {
+	t.Parallel()
+
+	f := privFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			// The deny is one set and the allow a second.
+			PreConfig: func() { f.LoseReplyOnce("SYNO.Core.AppPriv.Rule.set") },
+			Config: privConfig(f, "SYNO.FTP", `
+  users  = { "tfacc-u" = { access = "allow" } }
+  groups = { "tfacc-g" = { access = "deny" } }
+`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				dsmRule(f, "SYNO.FTP", "group", "tfacc-g", "allow=;deny=0.0.0.0"),
+				dsmRule(f, "SYNO.FTP", "user", "tfacc-u", "allow=0.0.0.0;deny="),
+			),
+		}},
+	})
+
+	if got := f.Calls("SYNO.Core.AppPriv.Rule.set"); got != 2 {
+		t.Fatalf("%d set calls, want 2", got)
+	}
+}
+
+// A call DSM refuses ends the change: the calls after it are not sent, and
+// state takes what DSM shows.
+func TestAppPrivilegesFailedStepStopsTheRest(t *testing.T) {
+	t.Parallel()
+
+	f := privFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: privConfig(f, "SYNO.FTP", `  users = { "tfacc-u" = { access = "allow" } }`)},
+			{
+				PreConfig: func() { f.FailOnce("SYNO.Core.AppPriv.Rule.set", 3400) },
+				// A set of the deny, then a delete of the user's rule.
+				Config:      privConfig(f, "SYNO.FTP", `  groups = { "tfacc-g" = { access = "deny" } }`),
+				ExpectError: regexp.MustCompile(`3400`),
+			},
+		},
+	})
+
+	if got := f.Calls("SYNO.Core.AppPriv.Rule.delete"); got != 0 {
+		t.Fatalf("%d delete calls after the refused set, want 0", got)
+	}
+
+	if got := f.AppRule("SYNO.FTP", "user", "tfacc-u"); got != "allow=0.0.0.0;deny=" {
+		t.Fatalf("the user's rule is %q, want the one it had", got)
+	}
 }

@@ -36,18 +36,18 @@ func Update(ctx context.Context, c *client.Client, id, content string) error {
 // Build pulls the project's images and runs compose up, and returns compose's
 // output. A failed build answers CodeBuildFailed.
 func Build(ctx context.Context, c *client.Client, id string) (string, error) {
-	return action(ctx, c, MethodBuild, id)
+	return runCompose(ctx, c, MethodBuild, id)
 }
 
 // Start starts the project's containers. A project without containers
 // answers CodeStartFailed.
 func Start(ctx context.Context, c *client.Client, id string) (string, error) {
-	return action(ctx, c, MethodStart, id)
+	return runCompose(ctx, c, MethodStart, id)
 }
 
 // Stop stops the project's containers.
 func Stop(ctx context.Context, c *client.Client, id string) (string, error) {
-	return action(ctx, c, MethodStop, id)
+	return runCompose(ctx, c, MethodStop, id)
 }
 
 // Delete deletes the project, its containers and networks. The folder and
@@ -56,7 +56,8 @@ func Delete(ctx context.Context, c *client.Client, id string) error {
 	return c.Call(ctx, MethodDelete, client.Params{"id": id}, nil)
 }
 
-func action(ctx context.Context, c *client.Client, m client.Method, id string) (string, error) {
+// runCompose sends m, a build, start or stop, and returns compose's output.
+func runCompose(ctx context.Context, c *client.Client, m client.Method, id string) (string, error) {
 	var data json.RawMessage
 
 	if err := c.Call(ctx, m, client.Params{"id": id}, &data); err != nil {

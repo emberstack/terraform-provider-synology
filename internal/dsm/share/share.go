@@ -33,16 +33,6 @@ type Share struct {
 	QuotaUsedMB *float64
 	// QuotaStatus is v1, v2, updating or incompatible.
 	QuotaStatus *string
-	// Encryption is 0 for a shared folder that is not encrypted.
-	Encryption *int64
-	ACLMode    *bool
-	// WormMode is normal, enterprise or compliance (data source reads only).
-	WormMode *string
-	Missing  *bool
-	Offline  *bool
-	// ColdStorage is set on a cold-storage shared folder (data source reads
-	// only).
-	ColdStorage *bool
 	// Moving is set while DSM moves the shared folder to another volume.
 	Moving *bool
 	// Applying is set while DSM applies a setting as a background task, such
@@ -50,18 +40,29 @@ type Share struct {
 	Applying *bool
 	// TaskID is the background task DSM runs on the shared folder, or empty.
 	TaskID *string
+
+	// The fields below come with ListAll only.
+
+	// Encryption is 0 for a shared folder that is not encrypted.
+	Encryption *int64
+	ACLMode    *bool
+	// WormMode is normal, enterprise or compliance.
+	WormMode    *string
+	Missing     *bool
+	Offline     *bool
+	ColdStorage *bool
 }
 
 // The additional keys the resource reads, and the ones only the data sources
-// add: cold-storage and WORM attributes, and the include_* keys that list
-// missing, offline, cold-storage and WORM shared folders too.
+// add: the attributes the resource does not manage, and the include_* keys that
+// list missing, offline, cold-storage and WORM shared folders too.
 var (
 	resourceKeys = []string{
 		"hidden", "recyclebin", "advance_setting", "share_quota", "enable_share_cow", "enable_share_compress",
-		"encryption", "is_aclmode", "is_missing_share", "is_offline_share", "is_share_moving",
+		"is_share_moving",
 	}
-	reportKeys = []string{
-		"is_cold_storage_share", "load_worm_attr",
+	dataSourceKeys = []string{
+		"encryption", "is_aclmode", "is_missing_share", "is_offline_share", "is_cold_storage_share", "load_worm_attr",
 		"include_missing_share", "include_offline_share", "include_cold_storage_share", "include_worm_share",
 	}
 )
@@ -75,7 +76,7 @@ func List(ctx context.Context, c *client.Client) ([]Share, error) {
 // report, missing, offline, cold-storage and WORM ones included. A row may
 // lack a UUID.
 func ListAll(ctx context.Context, c *client.Client) ([]Share, error) {
-	return list(ctx, c, append(append([]string(nil), resourceKeys...), reportKeys...))
+	return list(ctx, c, append(append([]string(nil), resourceKeys...), dataSourceKeys...))
 }
 
 func list(ctx context.Context, c *client.Client, additional []string) ([]Share, error) {
@@ -108,36 +109,21 @@ func list(ctx context.Context, c *client.Client, additional []string) ([]Share, 
 			CopyOnWrite:         item.Bool("enable_share_cow"),
 			Compression:         item.Bool("enable_share_compress"),
 			QuotaMB:             item.Int("quota_value"),
-			QuotaUsedMB:         float(item, "share_quota_used"),
+			QuotaUsedMB:         item.Float("share_quota_used"),
 			QuotaStatus:         item.String("share_quota_status"),
+			Moving:              item.Bool("is_share_moving"),
+			Applying:            item.Bool("is_applying_settings"),
+			TaskID:              item.String("task_id"),
 			Encryption:          item.Int("encryption"),
 			ACLMode:             item.Bool("is_aclmode"),
 			WormMode:            item.String("worm_subvol_mode"),
 			Missing:             item.Bool("is_missing_share"),
 			Offline:             item.Bool("is_offline_share"),
 			ColdStorage:         item.Bool("is_cold_storage_share"),
-			Moving:              item.Bool("is_share_moving"),
-			Applying:            item.Bool("is_applying_settings"),
-			TaskID:              item.String("task_id"),
 		})
 	}
 
 	return shares, nil
-}
-
-// float reads a number field leniently, as dsm.Object reads the others.
-func float(o dsm.Object, key string) *float64 {
-	raw, ok := o[key]
-	if !ok || string(raw) == "null" {
-		return nil
-	}
-
-	var f float64
-	if json.Unmarshal(raw, &f) != nil {
-		return nil
-	}
-
-	return &f
 }
 
 // Busy reports whether DSM is still applying a change to the shared folder:

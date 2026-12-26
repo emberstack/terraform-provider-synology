@@ -3,9 +3,6 @@ package upgrade
 import (
 	"context"
 	"encoding/json"
-	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -23,13 +20,10 @@ const (
 	AutoUpdateNotify = "notify"
 )
 
-// AutoUpdates lists the policies in the dialog's order.
-var AutoUpdates = []string{AutoUpdateImportant, AutoUpdateLatest, AutoUpdateNotify}
-
 // Settings are DSM's update settings. A nil field is one DSM did not return.
 type Settings struct {
-	// AutoUpdate is the update policy, autoupdate_type: one of AutoUpdates,
-	// or whatever else DSM reports.
+	// AutoUpdate is the update policy, autoupdate_type: AutoUpdateImportant,
+	// AutoUpdateLatest, AutoUpdateNotify, or whatever else DSM reports.
 	AutoUpdate *string
 	// Schedule is when DSM installs updates under an automatic policy.
 	Schedule *Schedule
@@ -70,7 +64,7 @@ func GetSettings(ctx context.Context, c *client.Client) (Settings, error) {
 		return Settings{}, unexpected
 	}
 
-	days, ok := ParseDays(*week)
+	days, ok := dsm.ParseDays(*week)
 	if !ok {
 		return Settings{}, unexpected
 	}
@@ -78,41 +72,4 @@ func GetSettings(ctx context.Context, c *client.Client) (Settings, error) {
 	s.Schedule = &Schedule{Days: days, Hour: *hour, Minute: *minute}
 
 	return s, nil
-}
-
-// ParseDays reads DSM's week_day, days 0 to 6 joined with commas, sorted and
-// without repeats.
-func ParseDays(s string) ([]int64, bool) {
-	out := []int64{}
-
-	if strings.TrimSpace(s) == "" {
-		return out, true
-	}
-
-	for part := range strings.SplitSeq(s, ",") {
-		n, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-		if err != nil || n < 0 || n > 6 {
-			return nil, false
-		}
-
-		out = append(out, n)
-	}
-
-	slices.Sort(out)
-
-	return slices.Compact(out), true
-}
-
-// FormatDays writes days as DSM's week_day: ascending, comma-separated.
-func FormatDays(days []int64) string {
-	sorted := slices.Clone(days)
-	slices.Sort(sorted)
-	sorted = slices.Compact(sorted)
-
-	parts := make([]string, 0, len(sorted))
-	for _, d := range sorted {
-		parts = append(parts, strconv.FormatInt(d, 10))
-	}
-
-	return strings.Join(parts, ",")
 }

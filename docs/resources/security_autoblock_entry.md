@@ -3,12 +3,12 @@
 page_title: "synology_security_autoblock_entry Resource - Synology DSM"
 subcategory: ""
 description: |-
-  One address on Auto Block's allow list or block list (Control Panel > Security > Protection > Allow/Block List). An address on the allow list is never blocked; one on the block list is refused. A block of an address the provider's account is signed in to DSM from is refused, at plan time and again at apply, so that Terraform does not cut itself off; when DSM does not show where the provider's session comes from, the plan warns instead. Creating refuses an address either list already holds; import it instead. Every change replaces the entry. Import with the ID <list>/<address>, such as allow/198.51.100.7.
+  One address on Auto Block's allow list or block list (Control Panel > Security > Protection > Allow/Block List). An address on the allow list is never blocked; one on the block list is refused, the address Terraform connects from included. Creating refuses an address either list already holds; import it instead. Every change replaces the entry. Import with the ID <list>/<address>, such as allow/198.51.100.7.
 ---
 
 # synology_security_autoblock_entry (Resource)
 
-One address on Auto Block's allow list or block list (Control Panel > Security > Protection > Allow/Block List). An address on the allow list is never blocked; one on the block list is refused. A block of an address the provider's account is signed in to DSM from is refused, at plan time and again at apply, so that Terraform does not cut itself off; when DSM does not show where the provider's session comes from, the plan warns instead. Creating refuses an address either list already holds; import it instead. Every change replaces the entry. Import with the ID `<list>/<address>`, such as `allow/198.51.100.7`.
+One address on Auto Block's allow list or block list (Control Panel > Security > Protection > Allow/Block List). An address on the allow list is never blocked; one on the block list is refused, the address Terraform connects from included. Creating refuses an address either list already holds; import it instead. Every change replaces the entry. Import with the ID `<list>/<address>`, such as `allow/198.51.100.7`.
 
 ## Example Usage
 
@@ -19,7 +19,8 @@ resource "synology_security_autoblock_entry" "management" {
   address = "198.51.100.0/24"
 }
 
-# Block one address for a week.
+# Keep one address blocked, a week at a time: once the block expires, the next
+# apply adds it again. Remove the resource to let it go.
 resource "synology_security_autoblock_entry" "scanner" {
   list        = "deny"
   address     = "203.0.113.9"
@@ -32,17 +33,17 @@ resource "synology_security_autoblock_entry" "scanner" {
 
 ### Required
 
-- `address` (String) An IPv4 or IPv6 address in canonical form, such as `198.51.100.7` or `2001:db8::7`; on the allow list also a subnet in CIDR notation, such as `198.51.100.0/24`. Ranges and host names are not supported.
+- `address` (String) An IPv4 or IPv6 address, such as `198.51.100.7` or `2001:db8::7`; on the allow list also a subnet in CIDR notation, such as `198.51.100.0/24`. Write IPv6 in lower case and compressed, as DSM lists it. Ranges and host names are not supported.
 - `list` (String) `allow` or `deny` (the block list).
 
 ### Optional
 
-- `expire_days` (Number) For the block list: how many days the block lasts, 1 to 999. Unset, the block never expires. Not allowed on the allow list. Read back from DSM's dates, so an imported block shows its days.
+- `expire_days` (Number) How many days the entry lasts, 1 to 999. Unset, it never expires. Once DSM drops an expired entry, the next apply adds it again for as many days, for as long as it stays in the configuration; for a one-off block, remove the resource after it expires. DSM's UI offers it for blocks only. Read back from DSM's dates, so an imported entry shows its days.
 
 ### Read-Only
 
 - `created_at` (String) When DSM added the entry (RFC 3339).
-- `expires_at` (String) When the block expires (RFC 3339); null when it never does.
+- `expires_at` (String) When the entry expires (RFC 3339); null when it never does.
 - `id` (String) `<list>/<address>`.
 
 ## Import

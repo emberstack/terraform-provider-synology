@@ -61,7 +61,8 @@ func (r *fileStationFolderResource) Schema(_ context.Context, _ resource.SchemaR
 			"instead). Changing `path` renames or moves the folder in place, with its contents, also into another shared folder. " +
 			"Deleting removes an empty folder only, unless `force_destroy` is true: the provider checks first, and DSM refuses one " +
 			"with contents too. `deletion_protection`, true by default, has to be turned off before either. A folder deleted outside " +
-			"Terraform is created again, empty; while its shared folder is unavailable, it stays in state unchanged and cannot be deleted.",
+			"Terraform is created again, empty; while its shared folder is unavailable, it stays in state unchanged and cannot be deleted. " +
+			moveLimits("folder", "empty"),
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The folder's path.",
@@ -72,7 +73,7 @@ func (r *fileStationFolderResource) Schema(_ context.Context, _ resource.SchemaR
 				Description: "Path of the folder, starting with its shared folder, such as `/docker/app`. Changing it renames or moves " +
 					"the folder with everything in it; the destination's parent folder must exist and the new path must be free. Folders " +
 					"and files managed inside it should refer to this attribute, so that they follow the move. A folder that holds a mount " +
-					"point is not moved. " + moveLimits("folder", "empty"),
+					"point is not moved. " + moveNote("folder"),
 				Required: true,
 			},
 			"create_parents": schema.BoolAttribute{
@@ -91,9 +92,9 @@ func (r *fileStationFolderResource) Schema(_ context.Context, _ resource.SchemaR
 			},
 			"force_destroy": schema.BoolAttribute{
 				Description: "When true and `deletion_protection` is false, destroying deletes the folder and everything in it, " +
-					"including files Terraform does not manage. With the shared folder's recycle bin on, DSM moves the contents to " +
-					"`#recycle`. A folder that holds a mount point is never deleted recursively. Changing it changes state only. " +
-					"Defaults to false.",
+					"including files Terraform does not manage; the destroy plan warns when the folder has contents. With the shared " +
+					"folder's recycle bin on, DSM moves the contents to `#recycle`. A folder that holds a mount point is never deleted " +
+					"recursively. Changing it changes state only. Defaults to false.",
 				Optional: true,
 				Computed: true,
 				Default:  booldefault.StaticBool(false),
@@ -273,7 +274,7 @@ func (r *fileStationFolderResource) Read(ctx context.Context, req resource.ReadR
 		// A folder seen before (it has a real path; an import has none)
 		// stays while its shared folder is unavailable. Otherwise it leaves
 		// state: creating an empty folder in its place loses nothing.
-		seen := !state.RealPath.IsNull() && !state.RealPath.IsUnknown()
+		seen := kit.Known(state.RealPath)
 		if holdOrForget(ctx, r.data.Client, state.Path.ValueString(), seen, &resp.Diagnostics) {
 			return
 		}
@@ -289,15 +290,15 @@ func (r *fileStationFolderResource) Read(ctx context.Context, req resource.ReadR
 	}
 
 	// Import leaves the Terraform-only attributes null.
-	if state.DeletionProtection.IsNull() || state.DeletionProtection.IsUnknown() {
+	if !kit.Known(state.DeletionProtection) {
 		state.DeletionProtection = types.BoolValue(true)
 	}
 
-	if state.CreateParents.IsNull() || state.CreateParents.IsUnknown() {
+	if !kit.Known(state.CreateParents) {
 		state.CreateParents = types.BoolValue(false)
 	}
 
-	if state.ForceDestroy.IsNull() || state.ForceDestroy.IsUnknown() {
+	if !kit.Known(state.ForceDestroy) {
 		state.ForceDestroy = types.BoolValue(false)
 	}
 
@@ -319,15 +320,17 @@ func (r *fileStationFolderResource) Update(ctx context.Context, req resource.Upd
 	if !plan.Path.Equal(state.Path) {
 		_, leaf := dsmfilestation.Split(state.Path.ValueString())
 
-		moved, ok := relocate(ctx, r.data, state.Path.ValueString(), plan.Path.ValueString(), true, sameCrtime(c, state.CreatedTime, leaf), &resp.Diagnostics)
+		res := move{
+			data: r.data, oldPath: state.Path.ValueString(), newPath: plan.Path.ValueString(), isDir: true,
+			same: sameCrtime(c, state.CreatedTime, leaf),
+		}.relocate(ctx, &resp.Diagnostics)
 
-		switch {
-		case ok:
-			setUpdatedFolderState(ctx, &resp.State, resp.Identity, plan, moved, &resp.Diagnostics)
-		case moved.Path != "":
-			// The move stopped with the folder away from its path in state:
-			// state follows it.
-			setFolderState(ctx, &resp.State, resp.Identity, state, moved, &resp.Diagnostics)
+		switch res.outcome {
+		case moveDone:
+			setUpdatedFolderState(ctx, &resp.State, resp.Identity, plan, res.entry, &resp.Diagnostics)
+		case moveFollowed:
+			setFolderState(ctx, &resp.State, resp.Identity, state, res.entry, &resp.Diagnostics)
+		case moveNone:
 		}
 
 		return
@@ -340,15 +343,12 @@ func (r *fileStationFolderResource) Update(ctx context.Context, req resource.Upd
 		return
 	}
 
-	if !found {
-		refuseWhileUnavailable(ctx, c, state.Path.ValueString(), &resp.Diagnostics)
+	if !found && refuseUnlessShareThere(ctx, c, state.Path.ValueString(), "updated", &resp.Diagnostics) {
+		return
 	}
 
 	if !found || !e.IsDir {
-		if !resp.Diagnostics.HasError() {
-			resp.Diagnostics.AddError("Folder is missing on DSM", fmt.Sprintf("DSM has no folder at %q. Refresh to see what Terraform plans next.", state.Path.ValueString()))
-		}
-
+		resp.Diagnostics.AddError("Folder is missing on DSM", fmt.Sprintf("DSM has no folder at %q. Refresh to see what Terraform plans next.", state.Path.ValueString()))
 		return
 	}
 
@@ -386,8 +386,8 @@ func (r *fileStationFolderResource) Delete(ctx context.Context, req resource.Del
 		return
 	}
 
-	// A mount point shows the image's times, not the folder's: it is
-	// refused below as not empty instead.
+	// A mount point shows the image's times, not the folder's, so its time
+	// says nothing; the image's content makes it not empty below.
 	mounted := e.MountPointType != nil && *e.MountPointType != ""
 	if !mounted && !refuseAnotherObject(e, state.CreatedTime, "folder", &resp.Diagnostics) {
 		return
@@ -400,7 +400,7 @@ func (r *fileStationFolderResource) Delete(ctx context.Context, req resource.Del
 	}
 
 	if n > 0 && !state.ForceDestroy.ValueBool() {
-		resp.Diagnostics.AddError("Folder is not empty", notEmptyDetail(p, n))
+		resp.Diagnostics.AddError("Folder is not empty", notEmptyDetail(p, n, mounted))
 		return
 	}
 
@@ -411,8 +411,9 @@ func (r *fileStationFolderResource) Delete(ctx context.Context, req resource.Del
 
 	writeErr := dsmfilestation.Delete(ctx, c, p)
 	if client.ErrorCode(writeErr) == dsmfilestation.CodeDeleteFailed {
-		// Something arrived after the listing; DSM kept the folder.
-		resp.Diagnostics.AddError("Folder is not empty", notEmptyDetail(p, -1))
+		// Something arrived after the listing, or the folder is the mount
+		// point of an empty image; DSM kept it.
+		resp.Diagnostics.AddError("Folder is not empty", notEmptyDetail(p, -1, mounted))
 		return
 	}
 
@@ -430,8 +431,7 @@ func (r *fileStationFolderResource) Delete(ctx context.Context, req resource.Del
 }
 
 // deleteRecursive deletes the folder e and everything in it, refusing one
-// that holds a mount point: a recursive delete through a mount would delete
-// what the mount shows.
+// that holds a mount point: DSM deletes what lies beside the mount, then fails.
 func (r *fileStationFolderResource) deleteRecursive(ctx context.Context, e dsmfilestation.Entry, diags *diag.Diagnostics) {
 	c := r.data.Client
 	p := e.Path
@@ -440,10 +440,9 @@ func (r *fileStationFolderResource) deleteRecursive(ctx context.Context, e dsmfi
 		return
 	}
 
-	writeErr := dsmfilestation.DeleteRecursive(ctx, c, p, moveBudget)
+	writeErr := dsmfilestation.DeleteRecursive(ctx, c, p, taskBudget)
 
-	var failed *dsmfilestation.TaskFailedError
-	if errors.As(writeErr, &failed) {
+	if errors.As(writeErr, new(*dsmfilestation.TaskFailedError)) {
 		kit.AddError(diags, "Deleting DSM folder", writeErr)
 		diags.AddError("The folder was partly deleted", fmt.Sprintf("DSM could not delete everything in %q. It stays in state; "+
 			"the next destroy deletes what is left.", p))
@@ -451,21 +450,28 @@ func (r *fileStationFolderResource) deleteRecursive(ctx context.Context, e dsmfi
 		return
 	}
 
-	if writeErr != nil && moveOutcomeUnknown(writeErr) {
-		// A task DSM dropped or that outran the wait: the read decides.
-		writeErr = kit.Problemf("DSM did not report the end of the delete of %q", p)
-	}
-
-	kit.Settle(ctx, diags, kit.Write{
-		Summary: "Deleting DSM folder",
-		Err:     writeErr,
-		Budget:  r.data.Budget(readBackBudget),
-		Done: func(ctx context.Context) (bool, error) {
-			_, found, err := dsmfilestation.Stat(ctx, c, p)
-			return !found, err
-		},
-		NotStored: fmt.Sprintf("Folder %q is still there.", p),
+	// kit.Settle would read back once after a task DSM dropped or one that
+	// outran the wait, which it takes for a refusal; DSM may still be deleting.
+	gone, readErr := kit.Converge(ctx, budgetFor(writeErr, r.data.Budget(readBackBudget)), func(ctx context.Context) (bool, error) {
+		_, found, err := dsmfilestation.Stat(ctx, c, p)
+		return !found, err
 	})
+
+	switch {
+	case readErr != nil:
+		if writeErr != nil {
+			kit.AddError(diags, "Deleting DSM folder", writeErr)
+		}
+
+		kit.AddError(diags, "Reading DSM after the change", readErr)
+	case gone && writeErr != nil:
+		kit.AddWarning(diags, "DSM reported an error, but the change took effect", writeErr)
+	case gone:
+	case writeErr != nil:
+		kit.AddError(diags, "Deleting DSM folder", writeErr)
+	default:
+		diags.AddError("DSM accepted the change, but did not show it", fmt.Sprintf("Folder %q is still there.", p))
+	}
 }
 
 func (r *fileStationFolderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -480,7 +486,15 @@ func folderProtectionDetail(p string) string {
 	return kit.ProtectionDetail("folder", p)
 }
 
-func notEmptyDetail(p string, n int) string {
+// notEmptyDetail explains why the folder p, which holds n entries (-1 when not
+// counted), is not deleted; mounted is whether it is a mount point, whose
+// entries are the mount's.
+func notEmptyDetail(p string, n int, mounted bool) string {
+	if mounted {
+		return fmt.Sprintf("Folder %q is a mount point, and what it holds is the mount's. Unmount it first, for example by destroying its "+
+			"synology_filestation_iso_mount, or remove it from Terraform with a removed block (lifecycle { destroy = false }) to leave it on DSM.", p)
+	}
+
 	what := "has contents"
 	if n > 0 {
 		what = fmt.Sprintf("holds %d entries", n)
@@ -490,15 +504,6 @@ func notEmptyDetail(p string, n int) string {
 		"or remove it from Terraform with a removed block (lifecycle { destroy = false }) to leave it on DSM.", p, what)
 }
 
-func existsDetail(p string, isDir bool) string {
-	kind := "a file"
-	if isDir {
-		kind = "a folder"
-	}
-
-	return fmt.Sprintf("DSM already has %s at %q. The provider never adopts an existing file or folder; import it with an import block instead.", kind, p)
-}
-
 // setFolderState writes the observed folder to state and identity, with the
 // attributes Terraform tracks itself taken from m.
 func setFolderState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, m fileStationFolderResourceModel, e dsmfilestation.Entry, diags *diag.Diagnostics) {
@@ -506,11 +511,11 @@ func setFolderState(ctx context.Context, state *tfsdk.State, identity *tfsdk.Res
 }
 
 // setUpdatedFolderState writes what an update leaves: the attributes DSM
-// decides as planned (see planned), such as a creation time a mount made since
-// the plan hides.
+// decides as planned (see plannedOrObserved), such as a creation time a mount
+// made since the plan hides.
 func setUpdatedFolderState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, plan fileStationFolderResourceModel, e dsmfilestation.Entry, diags *diag.Diagnostics) {
 	m := observedFolder(plan, e)
-	m.ID, m.RealPath, m.CreatedTime = planned(plan.ID, m.ID), planned(plan.RealPath, m.RealPath), planned(plan.CreatedTime, m.CreatedTime)
+	m.ID, m.RealPath, m.CreatedTime = plannedOrObserved(plan.ID, m.ID), plannedOrObserved(plan.RealPath, m.RealPath), plannedOrObserved(plan.CreatedTime, m.CreatedTime)
 
 	writeFolderState(ctx, state, identity, m, diags)
 }
@@ -535,7 +540,7 @@ func observedFolder(m fileStationFolderResourceModel, e dsmfilestation.Entry) fi
 	created := timeValue(e.CrTime)
 	if e.MountPointType != nil && *e.MountPointType != "" {
 		created = types.StringNull()
-		if known(m.CreatedTime) && !m.CreatedTime.Equal(timeValue(e.CrTime)) {
+		if kit.Known(m.CreatedTime) && !m.CreatedTime.Equal(timeValue(e.CrTime)) {
 			created = m.CreatedTime
 		}
 	}

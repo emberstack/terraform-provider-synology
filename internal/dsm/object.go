@@ -1,6 +1,7 @@
 // Package dsm holds what the API family packages share: lenient reading of
-// DSM's reply objects, checked reading of its list replies, and in-process
-// write serialisation.
+// DSM's reply objects, checked reading of its list replies, and write
+// serialisation, within one provider process (Serialize) and across those of
+// one user (SerializeAcross).
 //
 // Each family package under dsm/ declares the methods it calls (methods.go),
 // its model and reads (<family>.go) and its writes (write.go). Families know
@@ -103,6 +104,21 @@ func (o Object) Int(key string) *int64 {
 	}
 
 	return nil
+}
+
+// Float returns the field as a number, or nil.
+func (o Object) Float(key string) *float64 {
+	raw, ok := o.field(key)
+	if !ok {
+		return nil
+	}
+
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil
+	}
+
+	return &f
 }
 
 // DecodeList reads a list reply of method m: the array under key, which must

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -56,24 +55,6 @@ func (w Week) String() string {
 	return b.String()
 }
 
-// Empty reports a plan with no hour on.
-func (w Week) Empty() bool {
-	return !strings.Contains(w.String(), "1")
-}
-
-// Full returns a plan with every hour on.
-func Full() Week {
-	var w Week
-
-	for d := range w {
-		for h := range w[d] {
-			w[d][h] = true
-		}
-	}
-
-	return w
-}
-
 // Intervals maps DSM's scrubbing interval values to months: the UI offers
 // monthly (1), every 3 months (2), every 6 months (3) and yearly (4). DSM
 // reports 0 for a schedule never set.
@@ -110,13 +91,13 @@ type Scrubbing struct {
 	NextStartTime int64
 	// RunTimeOption is RunSettingTime or RunAllTime.
 	RunTimeOption string
-	Plan          Week
+	// Hours are the hours scrubbing may run in with RunSettingTime.
+	Hours Week
 	// Order lists the space paths scheduled, in run order.
-	Order   []string
-	Running bool
+	Order []string
 }
 
-// Limited reports whether scrubbing runs only in the plan's hours.
+// Limited reports whether scrubbing runs only in the schedule's Hours.
 func (s Scrubbing) Limited() bool {
 	return s.RunTimeOption == RunSettingTime
 }
@@ -133,7 +114,6 @@ func GetScrubbing(ctx context.Context, c *client.Client) (Scrubbing, error) {
 			RunTimeOption *string  `json:"run_time_option"`
 			Plan          *string  `json:"schedule_plan"`
 			Order         []string `json:"sche_pool_order"`
-			Running       *bool    `json:"sche_is_running"`
 		} `json:"schedule"`
 	}
 
@@ -147,7 +127,7 @@ func GetScrubbing(ctx context.Context, c *client.Client) (Scrubbing, error) {
 		return Scrubbing{}, &client.UnexpectedReplyError{API: m.API, Method: m.Name, What: "the schedule lacks a key the provider reads"}
 	}
 
-	plan, err := ParseWeek(m, *s.Plan)
+	hours, err := ParseWeek(m, *s.Plan)
 	if err != nil {
 		return Scrubbing{}, err
 	}
@@ -157,7 +137,7 @@ func GetScrubbing(ctx context.Context, c *client.Client) (Scrubbing, error) {
 		Interval:      *s.Interval,
 		StartTime:     *s.StartTime,
 		RunTimeOption: *s.RunTimeOption,
-		Plan:          plan,
+		Hours:         hours,
 		Order:         s.Order,
 	}
 
@@ -165,21 +145,19 @@ func GetScrubbing(ctx context.Context, c *client.Client) (Scrubbing, error) {
 		out.NextStartTime = *s.NextStartTime
 	}
 
-	if s.Running != nil {
-		out.Running = *s.Running
-	}
-
 	return out, nil
 }
 
 // ScrubbingPlan is what set_schedule_plan writes.
 type ScrubbingPlan struct {
-	// NewSchedule restarts the schedule from StartTime.
+	// NewSchedule restarts the schedule from StartTime, if it is on after the
+	// write.
 	NewSchedule bool
 	StartTime   int64
-	Plan        Week
-	Interval    int64
-	Enabled     bool
+	// Hours are the hours scrubbing may run in with RunSettingTime.
+	Hours    Week
+	Interval int64
+	Enabled  bool
 	// RunTimeOption is RunSettingTime or RunAllTime.
 	RunTimeOption string
 }
@@ -195,32 +173,11 @@ func SetScrubbingPlan(ctx context.Context, c *client.Client, p ScrubbingPlan) er
 	return c.Call(ctx, MethodScrubbingSet, client.Params{
 		"set_new_schedule": p.NewSchedule && p.Enabled,
 		"start_time":       p.StartTime,
-		"schedule_plan":    p.Plan.String(),
+		"schedule_plan":    p.Hours.String(),
 		"interval":         p.Interval,
 		"scheEnabled":      enabled,
 		"runTimeOption":    p.RunTimeOption,
 	}, nil)
-}
-
-// RestoreScrubbing writes back a plan read earlier, for tests that restore
-// what they changed. It never plans a run (set_new_schedule false), so a past
-// start time cannot start a scrub; the next run DSM had planned is not
-// restored. DSM keeps a plan's hours only while the schedule is on, so a plan
-// that was off is written on first, then off, which also clears its
-// interval, start time and run-time option, as DSM had them.
-func RestoreScrubbing(ctx context.Context, c *client.Client, p ScrubbingPlan) error {
-	p.NewSchedule = false
-
-	if p.Enabled {
-		return SetScrubbingPlan(ctx, c, p)
-	}
-
-	on := ScrubbingPlan{StartTime: time.Now().AddDate(1, 0, 0).Unix(), Plan: p.Plan, Interval: 1, Enabled: true, RunTimeOption: RunSettingTime}
-	if err := SetScrubbingPlan(ctx, c, on); err != nil {
-		return err
-	}
-
-	return SetScrubbingPlan(ctx, c, p)
 }
 
 // Space is a storage space DSM can scrub on a schedule: a storage pool, or,
@@ -231,8 +188,6 @@ type Space struct {
 	Path string
 	// Volumes are the volumes on the space, sorted.
 	Volumes []string
-	// Scheduled reports whether the space is in the schedule.
-	Scheduled bool
 }
 
 // ScrubbingSpaces reads, from Storage Manager's load_info, the spaces DSM can
@@ -257,74 +212,106 @@ func ScrubbingSpaces(ctx context.Context, c *client.Client) ([]Space, error) {
 		return nil, err
 	}
 
-	schedulable := func(o dsm.Object) bool {
-		var ds dsm.Object
-		if json.Unmarshal(o["data_scrubbing"], &ds) != nil || ds == nil {
-			return false
-		}
-
-		can := ds.Bool("can_do_schedule")
-
-		return can != nil && *can
+	var spaces []Space
+	if len(pools) > 0 {
+		spaces, err = poolSpaces(pools, volumes)
+	} else {
+		spaces, err = volumeSpaces(volumes)
 	}
 
-	byPool := map[string][]string{}
+	if err != nil {
+		return nil, err
+	}
 
-	var out []Space
+	slices.SortFunc(spaces, func(a, b Space) int { return strings.Compare(a.Path, b.Path) })
 
-	for _, o := range volumes {
-		volPath := o.String("vol_path")
-		if pool := o.String("pool_path"); pool != nil && *pool != "" && volPath != nil {
-			byPool[*pool] = append(byPool[*pool], *volPath)
+	return spaces, nil
+}
+
+// poolSpaces are the storage pools DSM can scrub on a schedule, each with the
+// volumes on it: a volume names its pool's id in pool_path. No recording holds
+// a pool; the keys are the ones DSM's UI code reads.
+func poolSpaces(pools, volumes []dsm.Object) ([]Space, error) {
+	onPool := map[string][]string{}
+
+	for _, v := range volumes {
+		pool, volume := v.String("pool_path"), v.String("vol_path")
+		if pool != nil && *pool != "" && volume != nil {
+			onPool[*pool] = append(onPool[*pool], *volume)
 		}
 	}
 
-	add := func(o dsm.Object, vols []string) error {
-		path := o.String("space_path")
-		if path == nil || *path == "" {
-			return &client.UnexpectedReplyError{API: m.API, Method: m.Name, What: "a schedulable space lacks its space_path"}
-		}
+	spaces := make([]Space, 0, len(pools))
 
-		scheduled := o.Bool("is_scheduled")
-		slices.Sort(vols)
-		out = append(out, Space{Path: *path, Volumes: vols, Scheduled: scheduled != nil && *scheduled})
-
-		return nil
-	}
-
-	for _, o := range pools {
-		if !schedulable(o) {
+	for _, p := range pools {
+		if !schedulable(p) {
 			continue
 		}
 
-		var vols []string
-		if poolID := o.String("id"); poolID != nil {
-			vols = byPool[*poolID]
-		}
-
-		if err := add(o, append([]string{}, vols...)); err != nil {
+		path, err := spacePath(p)
+		if err != nil {
 			return nil, err
 		}
+
+		on := []string{}
+		if id := p.String("id"); id != nil {
+			on = append(on, onPool[*id]...)
+		}
+
+		slices.Sort(on)
+		spaces = append(spaces, Space{Path: path, Volumes: on})
 	}
 
-	for _, o := range volumes {
-		if len(pools) > 0 || !schedulable(o) {
+	return spaces, nil
+}
+
+// volumeSpaces are the volumes DSM can scrub on a schedule, each its own
+// space, as on a DSM without storage pools.
+func volumeSpaces(volumes []dsm.Object) ([]Space, error) {
+	spaces := make([]Space, 0, len(volumes))
+
+	for _, v := range volumes {
+		if !schedulable(v) {
 			continue
 		}
 
-		vols := []string{}
-		if v := o.String("vol_path"); v != nil {
-			vols = append(vols, *v)
-		}
-
-		if err := add(o, vols); err != nil {
+		path, err := spacePath(v)
+		if err != nil {
 			return nil, err
 		}
+
+		on := []string{}
+		if volume := v.String("vol_path"); volume != nil {
+			on = append(on, *volume)
+		}
+
+		spaces = append(spaces, Space{Path: path, Volumes: on})
 	}
 
-	slices.SortFunc(out, func(a, b Space) int { return strings.Compare(a.Path, b.Path) })
+	return spaces, nil
+}
 
-	return out, nil
+// schedulable reports whether DSM can scrub o, a pool or a volume of
+// load_info, on a schedule.
+func schedulable(o dsm.Object) bool {
+	var scrubbing dsm.Object
+	if json.Unmarshal(o["data_scrubbing"], &scrubbing) != nil || scrubbing == nil {
+		return false
+	}
+
+	can := scrubbing.Bool("can_do_schedule")
+
+	return can != nil && *can
+}
+
+// spacePath is the space path of o, a schedulable pool or volume of load_info.
+func spacePath(o dsm.Object) (string, error) {
+	path := o.String("space_path")
+	if path == nil || *path == "" {
+		return "", &client.UnexpectedReplyError{API: MethodLoadInfo.API, Method: MethodLoadInfo.Name, What: "a schedulable space lacks its space_path"}
+	}
+
+	return *path, nil
 }
 
 // SetScrubbingSpaces puts the spaces in order, in run order, in the
@@ -357,9 +344,9 @@ func SetScrubbingSpaces(ctx context.Context, c *client.Client, all []Space, orde
 // Reclaim is the space reclamation schedule: when DSM may free the space of
 // deleted snapshots and files on Btrfs volumes.
 type Reclaim struct {
-	// RunTimeOption is RunSettingTime (only in Plan's hours) or RunAllTime.
+	// RunTimeOption is RunSettingTime (only in Hours) or RunAllTime.
 	RunTimeOption string
-	Plan          Week
+	Hours         Week
 }
 
 // GetReclaim reads the space reclamation schedule.
@@ -378,17 +365,17 @@ func GetReclaim(ctx context.Context, c *client.Client) (Reclaim, error) {
 		return Reclaim{}, &client.UnexpectedReplyError{API: m.API, Method: m.Name, What: "the reply lacks run_time_option or schedule_table"}
 	}
 
-	plan, err := ParseWeek(m, *data.Plan)
+	hours, err := ParseWeek(m, *data.Plan)
 	if err != nil {
 		return Reclaim{}, err
 	}
 
-	return Reclaim{RunTimeOption: *data.Option, Plan: plan}, nil
+	return Reclaim{RunTimeOption: *data.Option, Hours: hours}, nil
 }
 
 // SetReclaim writes the space reclamation schedule.
 func SetReclaim(ctx context.Context, c *client.Client, r Reclaim) error {
-	return c.Call(ctx, MethodReclaimSet, client.Params{"schedule_table": r.Plan.String(), "run_time_option": r.RunTimeOption}, nil)
+	return c.Call(ctx, MethodReclaimSet, client.Params{"schedule_table": r.Hours.String(), "run_time_option": r.RunTimeOption}, nil)
 }
 
 // GetDedupe reads the deduplication schedule plan.

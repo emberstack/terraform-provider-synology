@@ -15,7 +15,8 @@ import (
 // one that needs the installation wizard and one with a licence agreement.
 // File Station (a system package), Text Editor and Container Manager are
 // installed. An install answers a task, which finishes on its first status
-// poll or package list, as a small package does.
+// poll or package list, as a small package does; HoldInstall makes it take
+// longer.
 
 // Codes DSM answers Package Center with.
 const (
@@ -52,6 +53,10 @@ type fakePackage struct {
 	id, name, version, status, installType, path, dsmApps string
 	startable, ctlUninstall, uninstallPages               bool
 	deps                                                  []string
+	// leaving marks a package being uninstalled in Package Center, which the
+	// list still shows for the next lists reads.
+	leaving bool
+	lists   int
 }
 
 type fakeTask struct {
@@ -59,7 +64,10 @@ type fakeTask struct {
 	run          bool
 	keep, broken bool
 	// fail is the error code the task finishes with; 0 succeeds.
-	fail     int
+	fail int
+	// hold is how many status polls and package lists still find the task
+	// unfinished.
+	hold     int
 	finished bool
 }
 
@@ -77,12 +85,18 @@ type pkgState struct {
 	// started makes the next install of a package start it whatever
 	// installrunpackage asked.
 	started map[string]bool
+	// hold is how many polls the next install task of a package stays
+	// unfinished for.
+	hold map[string]int
 	// version overrides the version the next install of a package puts on.
-	version  map[string]string
-	volumes  []string
-	busy     bool
-	settings map[string]any
-	nextTask int
+	version map[string]string
+	volumes []string
+	// busy makes Package Center report another operation; busyChecks does for
+	// that many more checks.
+	busy       bool
+	busyChecks int
+	settings   map[string]any
+	nextTask   int
 }
 
 func catalogueEntry(id, dname, version string, extra map[string]any) map[string]any {
@@ -133,6 +147,7 @@ func (f *Fake) packages() *pkgState {
 			keep:      map[string]bool{},
 			broken:    map[string]bool{},
 			started:   map[string]bool{},
+			hold:      map[string]int{},
 			version:   map[string]string{},
 			volumes:   []string{"/volume1"},
 			settings: map[string]any{
@@ -223,15 +238,23 @@ func (f *Fake) pkgCenter(w http.ResponseWriter, api, method string, form url.Val
 		// DSM finishes a small install by itself, whether or not anyone
 		// follows its task.
 		for _, task := range s.tasks {
-			if !task.finished {
-				task.finished = true
-				f.finishInstall(s, task)
-			}
+			s.poll(task)
 		}
 
 		list := make([]map[string]any, 0, len(s.installed))
 		for _, id := range slices.Sorted(maps.Keys(s.installed)) {
-			list = append(list, pkgReply(s.installed[id]))
+			p := s.installed[id]
+
+			if p.leaving {
+				if p.lists == 0 {
+					delete(s.installed, id)
+					continue
+				}
+
+				p.lists--
+			}
+
+			list = append(list, pkgReply(p))
 		}
 
 		replyOK(w, map[string]any{"packages": list, "total": len(list)})
@@ -281,7 +304,14 @@ func (f *Fake) pkgCenter(w http.ResponseWriter, api, method string, form url.Val
 			return
 		}
 
+		f.readHooks("SYNO.Core.Package.Installation.check")
+
 		busy := s.busy
+		if s.busyChecks > 0 {
+			s.busyChecks--
+			busy = true
+		}
+
 		for _, task := range s.tasks {
 			busy = busy || !task.finished
 		}
@@ -298,9 +328,11 @@ func (f *Fake) pkgCenter(w http.ResponseWriter, api, method string, form url.Val
 			return
 		}
 
+		s.poll(task)
+
 		if !task.finished {
-			task.finished = true
-			f.finishInstall(s, task)
+			replyOK(w, map[string]any{"finished": false, "taskid": id, "id": task.pkg, "progress": 0.5, "installing": true})
+			return
 		}
 
 		reply := map[string]any{"finished": true, "success": task.fail == 0, "taskid": id, "id": task.pkg, "progress": 1, "installing": false}
@@ -355,9 +387,9 @@ func (f *Fake) pkgCenter(w http.ResponseWriter, api, method string, form url.Val
 			}
 
 			// The update channel, email notifications, per-package
-			// policies and what DSM computes are never written.
+			// update choices and what DSM computes are never written.
 			if !pkgSettable[key] {
-				f.t.Errorf("dsmfake: SYNO.Core.Package.Setting.set with %q, which the provider never sends", key)
+				f.neverSent("SYNO.Core.Package.Setting.set with %q, which the provider never sends", key)
 				replyFail(w, 101)
 
 				return
@@ -456,9 +488,11 @@ func (f *Fake) installPackage(w http.ResponseWriter, s *pkgState, form url.Value
 	volume, ok2 := jsonValue[string](form, "volume_path")
 	run, ok3 := jsonValue[bool](form, "installrunpackage")
 	quick, ok4 := jsonValue[bool](form, "blqinst")
+	_, ok5 := jsonValue[bool](form, "is_syno")
+	_, ok6 := jsonValue[bool](form, "beta")
 
-	if !ok1 || !ok2 || !ok3 || !ok4 || !quick {
-		f.t.Errorf("dsmfake: SYNO.Core.Package.Installation.install needs name, volume_path, installrunpackage and blqinst true as JSON")
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !quick {
+		f.t.Errorf("dsmfake: SYNO.Core.Package.Installation.install needs name, volume_path, installrunpackage, is_syno, beta and blqinst true as JSON")
 		replyFail(w, 101)
 
 		return
@@ -483,23 +517,21 @@ func (f *Fake) installPackage(w http.ResponseWriter, s *pkgState, form url.Value
 		return
 	}
 
-	e := s.entry(id)
-	dname, _ := e["dname"].(string)
-	version, _ := e["version"].(string)
+	p := s.fromCatalogue(id, volume, "installing")
 	if v, ok := s.version[id]; ok {
-		version = v
+		p.version = v
 		delete(s.version, id)
 	}
 
-	s.installed[id] = &fakePackage{
-		id: id, name: dname, version: version, status: "installing", path: volume + "/@appstore/" + id, startable: true, ctlUninstall: true,
-		dsmApps: "SYNO.SDS." + id + ".Application", deps: keysOfAny(e["deppkgs"]),
-	}
+	s.installed[id] = p
 
 	s.nextTask++
 	task := fmt.Sprintf("@SYNOPKG_DOWNLOAD_%s_%d", id, s.nextTask)
-	s.tasks[task] = &fakeTask{pkg: id, volume: volume, run: run || s.started[id], fail: s.fail[id], keep: s.keep[id], broken: s.broken[id]}
+	s.tasks[task] = &fakeTask{
+		pkg: id, volume: volume, run: run || s.started[id], fail: s.fail[id], keep: s.keep[id], broken: s.broken[id], hold: s.hold[id],
+	}
 	delete(s.started, id)
+	delete(s.hold, id)
 	delete(s.fail, id)
 	delete(s.keep, id)
 	delete(s.broken, id)
@@ -507,8 +539,34 @@ func (f *Fake) installPackage(w http.ResponseWriter, s *pkgState, form url.Value
 	replyOK(w, map[string]any{"progress": 0, "taskid": task})
 }
 
+// fromCatalogue returns the catalogue's package id installed on volume, with
+// status. Callers hold f.mu.
+func (s *pkgState) fromCatalogue(id, volume, status string) *fakePackage {
+	e := s.entry(id)
+	dname, _ := e["dname"].(string)
+	version, _ := e["version"].(string)
+
+	return &fakePackage{
+		id: id, name: dname, version: version, status: status, path: volume + "/@appstore/" + id, startable: true, ctlUninstall: true,
+		dsmApps: "SYNO.SDS." + id + ".Application", deps: keysOfAny(e["deppkgs"]),
+	}
+}
+
+// poll moves an install task on: it finishes unless it is held. Callers hold
+// f.mu.
+func (s *pkgState) poll(task *fakeTask) {
+	switch {
+	case task.finished:
+	case task.hold > 0:
+		task.hold--
+	default:
+		task.finished = true
+		s.finishInstall(task)
+	}
+}
+
 // finishInstall ends an install task. Callers hold f.mu.
-func (f *Fake) finishInstall(s *pkgState, task *fakeTask) {
+func (s *pkgState) finishInstall(task *fakeTask) {
 	p := s.installed[task.pkg]
 	if p == nil {
 		return
@@ -535,13 +593,19 @@ func (f *Fake) InstallPackage(id, status string) {
 	defer f.mu.Unlock()
 
 	s := f.packages()
-	e := s.entry(id)
-	dname, _ := e["dname"].(string)
-	version, _ := e["version"].(string)
-	s.installed[id] = &fakePackage{
-		id: id, name: dname, version: version, status: status, path: "/volume1/@appstore/" + id, startable: true, ctlUninstall: true,
-		dsmApps: "SYNO.SDS." + id + ".Application", deps: keysOfAny(e["deppkgs"]),
-	}
+	s.installed[id] = s.fromCatalogue(id, "/volume1", status)
+}
+
+// InstallPackageOnRead installs a catalogue package, as InstallPackage does,
+// right before the nth install check from now answers.
+func (f *Fake) InstallPackageOnRead(nth int, id, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.onRead("SYNO.Core.Package.Installation.check", nth, func() {
+		s := f.packages()
+		s.installed[id] = s.fromCatalogue(id, "/volume1", status)
+	})
 }
 
 // RemovePackage uninstalls a package outside Terraform.
@@ -550,6 +614,29 @@ func (f *Fake) RemovePackage(id string) {
 	defer f.mu.Unlock()
 
 	delete(f.packages().installed, id)
+}
+
+// UninstallSlowly makes an installed package read uninstalling for the next
+// lists package lists and then disappear, as when someone uninstalls it in
+// Package Center.
+func (f *Fake) UninstallSlowly(id string, lists int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if p := f.packages().installed[id]; p != nil {
+		p.status, p.leaving, p.lists = "uninstalling", true, lists
+	}
+}
+
+// UpgradePackage puts another version of an installed package on, as Package
+// Center does by itself.
+func (f *Fake) UpgradePackage(id, version string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if p := f.packages().installed[id]; p != nil {
+		p.version = version
+	}
 }
 
 // SetPackageStatus changes an installed package's status.
@@ -622,6 +709,15 @@ func (f *Fake) SetPackageCenterBusy(busy bool) {
 	f.packages().busy = busy
 }
 
+// OccupyPackageCenter makes Package Center report another operation running for
+// the next checks checks.
+func (f *Fake) OccupyPackageCenter(checks int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.packages().busyChecks = checks
+}
+
 // SetPackageUninstallable sets whether Package Center offers to uninstall an
 // installed package.
 func (f *Fake) SetPackageUninstallable(id string, can bool) {
@@ -658,6 +754,15 @@ func (f *Fake) StartAfterInstall(id string) {
 	defer f.mu.Unlock()
 
 	f.packages().started[id] = true
+}
+
+// HoldInstall keeps the next install task of id unfinished, and the package
+// installing, for polls status polls and package lists together.
+func (f *Fake) HoldInstall(id string, polls int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.packages().hold[id] = polls
 }
 
 // InstallVersion makes the next install of id put version on, instead of

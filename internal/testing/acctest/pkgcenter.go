@@ -2,9 +2,7 @@ package acctest
 
 import (
 	"context"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,23 +21,6 @@ const TestPackage = "PDFViewer"
 // test package.
 const packageSweepBudget = 5 * time.Minute
 
-// PackageAllowed reports whether SYNOLOGY_ACC_WRITE_ALLOW lets tests write
-// the package id.
-func PackageAllowed(id string) bool {
-	for _, class := range strings.Split(os.Getenv(provider.EnvAccWriteAllow), ";") {
-		name, list, ok := strings.Cut(strings.TrimSpace(class), "=")
-		if ok && strings.TrimSpace(name) == dsmpkgcenter.AllowClass {
-			for _, entry := range strings.Split(list, ",") {
-				if strings.TrimSpace(entry) == id {
-					return true
-				}
-			}
-		}
-	}
-
-	return false
-}
-
 // SetupPackage prepares a test that installs the package id, after Setup: it
 // skips the test unless the write allow-list names the package and none of
 // the packages it conflicts with is installed, and uninstalls the package
@@ -48,7 +29,12 @@ func PackageAllowed(id string) bool {
 func SetupPackage(t *testing.T, c *client.Client, id string, conflicts ...string) {
 	t.Helper()
 
-	if !PackageAllowed(id) {
+	allowed, err := writeAllowed(dsmpkgcenter.AllowClass, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !allowed {
 		t.Skipf("%s does not list %s=%s; package write tests are opt-in", provider.EnvAccWriteAllow, dsmpkgcenter.AllowClass, id)
 	}
 
@@ -114,7 +100,7 @@ func sweepPackage(t *testing.T, c *client.Client, id string) error {
 		return kit.Problemf("could not uninstall package %s; uninstall it by hand in Package Center", id)
 	}
 
-	c.ReloadAPIs(ctx)
+	c.ReloadAPIs()
 	t.Logf("sweep: uninstalled leftover package %s", id)
 
 	return nil
@@ -126,7 +112,8 @@ var packageCenterKeys = []string{"enable_dsm", "enable_autoupdate", "autoupdatea
 // PackageCenterSnapshot restores Package Center's desktop notifications and
 // automatic-update policy when the test ends, key by key as DSM held them,
 // and returns the settings before the test. It skips the test while DSM's
-// policy is chosen per package, which the test could not put back.
+// policy is chosen per package: whether the choices outlive a change of policy
+// was never recorded, so the test might not put them back.
 func PackageCenterSnapshot(t *testing.T, c *client.Client) dsmpkgcenter.Settings {
 	t.Helper()
 
@@ -136,7 +123,7 @@ func PackageCenterSnapshot(t *testing.T, c *client.Client) dsmpkgcenter.Settings
 	}
 
 	if before.AutoUpdate == dsmpkgcenter.AutoUpdateCustom || before.AutoUpdate == "" {
-		t.Skipf("Package Center's automatic-update policy is %q, which the test could not restore", before.AutoUpdate)
+		t.Skipf("Package Center's automatic-update policy is %q, which the test might not restore", before.AutoUpdate)
 	}
 
 	SettingsSnapshot(t, func(ctx context.Context) (map[string]bool, error) {

@@ -9,21 +9,14 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 )
 
-// ProviderData is what the provider hands to every resource and data source
-// in Configure.
+// ProviderData is what the provider hands to every resource, data source and
+// action in Configure.
 type ProviderData struct {
 	Client *client.Client
 
 	// ReadBackBudget, when set, replaces every resource's own read-back
 	// budget. Tests shorten it so a write DSM never shows fails fast.
 	ReadBackBudget time.Duration
-
-	// AllowScriptTasks is the provider's opt-in to manage and run tasks that
-	// execute scripts on DSM (allow_script_tasks).
-	AllowScriptTasks bool
-	// AllowRootTasks is the further opt-in for such tasks owned by root
-	// (allow_root_tasks).
-	AllowRootTasks bool
 
 	// Identify reads which NAS the client reaches, for the NAS binding
 	// (BindToNAS). Nil turns the binding off.

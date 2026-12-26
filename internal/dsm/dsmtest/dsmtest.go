@@ -12,7 +12,9 @@ package dsmtest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,18 +25,16 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
-// Version names the DSM release the pinned recordings come from.
-const Version = "7.4.1-90080u2"
+// Version names the DSM release the pinned recordings come from, and their
+// directory. tools/pinfixtures writes there.
+const Version = dsmfake.Version
 
 // Prefix starts the name of every object a contract creates, as the write
 // guard requires.
 const Prefix = "tfacc-"
 
-// FixtureDir is the directory holding the pinned recordings, relative to a
-// family package, where go test runs its tests.
-func FixtureDir() string {
-	return filepath.Join("..", "testdata", Version)
-}
+// FixtureDir is the directory holding the pinned recordings.
+func FixtureDir() string { return dsmfake.FixtureDir() }
 
 // FakeClient returns a client for f with the write guard on, recording reply
 // shapes into a new directory, which it returns.
@@ -76,6 +76,8 @@ func True(p *bool) bool {
 
 // recording is one shape file, as the client writes it.
 type recording struct {
+	API         string         `json:"api"`
+	Method      string         `json:"method"`
 	HTTPStatus  int            `json:"http_status"`
 	ErrorCode   *int           `json:"error_code"`
 	RequestKeys []string       `json:"request_keys"`
@@ -123,21 +125,7 @@ func CheckShapes(t *testing.T, dir string, apis ...string) {
 			continue
 		}
 
-		if got.HTTPStatus != want.HTTPStatus {
-			t.Errorf("%s: HTTP status %d, DSM answered %d", name, got.HTTPStatus, want.HTTPStatus)
-		}
-
-		for _, k := range got.RequestKeys {
-			if !slices.Contains(want.RequestKeys, k) {
-				t.Errorf("%s: the client sent %q, which DSM was never recorded receiving", name, k)
-			}
-		}
-
-		if fmt.Sprint(got.Headers) != fmt.Sprint(want.Headers) {
-			t.Errorf("%s: response headers %v, DSM answered %v", name, got.Headers, want.Headers)
-		}
-
-		for _, problem := range compare("response", got.Response, want.Response) {
+		for _, problem := range differences(got, want) {
 			t.Errorf("%s: %s", name, problem)
 		}
 	}
@@ -154,6 +142,76 @@ func CheckShapes(t *testing.T, dir string, apis ...string) {
 			}
 		}
 	}
+}
+
+// CheckServiceShapes is CheckShapes for a test that drives whole resources
+// rather than a contract's scenario: it does not ask for every pinned recording,
+// and leaves out errors without one: the test may have injected them, and the
+// fake itself fails a test it answers with an unrecorded error of its own. A
+// success reply, or a file, must have one: exempt names methods without, such
+// as "SYNO.Core.Group.create".
+func CheckServiceShapes(t testing.TB, dir string, exempt ...string) {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Errorf("reading recordings: %v", err)
+		return
+	}
+
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "SYNO.API.Info.") {
+			continue
+		}
+
+		got, err := load(filepath.Join(dir, name))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+
+		want, err := load(filepath.Join(FixtureDir(), name))
+		if errors.Is(err, fs.ErrNotExist) {
+			failed := !strings.HasSuffix(name, ".ok.json") && !strings.HasSuffix(name, ".file.json")
+			if !failed && !slices.Contains(exempt, got.API+"."+got.Method) {
+				t.Errorf("%s: the fake answered in a way DSM %s was never recorded answering", name, Version)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+
+		for _, problem := range differences(got, want) {
+			t.Errorf("%s: %s", name, problem)
+		}
+	}
+}
+
+// differences lists where got, a recording of the fake, is not covered by want,
+// DSM's.
+func differences(got, want recording) []string {
+	var problems []string
+
+	if got.HTTPStatus != want.HTTPStatus {
+		problems = append(problems, fmt.Sprintf("HTTP status %d, DSM answered %d", got.HTTPStatus, want.HTTPStatus))
+	}
+
+	for _, k := range got.RequestKeys {
+		if !slices.Contains(want.RequestKeys, k) {
+			problems = append(problems, fmt.Sprintf("the client sent %q, which DSM was never recorded receiving", k))
+		}
+	}
+
+	if fmt.Sprint(got.Headers) != fmt.Sprint(want.Headers) {
+		problems = append(problems, fmt.Sprintf("response headers %v, DSM answered %v", got.Headers, want.Headers))
+	}
+
+	return append(problems, compare("response", got.Response, want.Response)...)
 }
 
 func load(file string) (recording, error) {
@@ -187,6 +245,11 @@ func compare(at string, got, want any) []string {
 		var problems []string
 		for k, v := range g {
 			wv, ok := w[k]
+			if !ok && k == client.NullableKey {
+				problems = append(problems, fmt.Sprintf("%s is null in some replies, DSM's never is", at))
+				continue
+			}
+
 			if !ok {
 				problems = append(problems, fmt.Sprintf("%s.%s is not in DSM's reply", at, k))
 				continue
@@ -208,6 +271,10 @@ func compare(at string, got, want any) []string {
 
 		return compare(at+"[]", g[0], w[0])
 	case string:
+		if w, ok := want.(map[string]any); ok && g == "null" && w[client.NullableKey] != nil {
+			return nil
+		}
+
 		w, ok := want.(string)
 		if !ok {
 			return []string{fmt.Sprintf("%s is %s, DSM's is %v", at, g, want)}

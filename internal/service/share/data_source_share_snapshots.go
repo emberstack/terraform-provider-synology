@@ -2,8 +2,6 @@ package share
 
 import (
 	"context"
-	"slices"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -86,14 +84,14 @@ func (d *shareSnapshotsDataSource) Read(ctx context.Context, req datasource.Read
 		return
 	}
 
-	conf, err := dsmshare.SnapshotSettings(ctx, c, share)
+	settings, err := dsmshare.ReadSnapshotSettings(ctx, c, share)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM shared-folder snapshot settings", err)
 		return
 	}
 
-	state.BrowsingEnabled = types.BoolPointerValue(conf.Browsing)
-	state.LocalTimeFormat = types.BoolPointerValue(conf.LocalTime)
+	state.BrowsingEnabled = types.BoolPointerValue(settings.Browsing)
+	state.LocalTimeFormat = types.BoolPointerValue(settings.LocalTime)
 	state.Snapshots = make([]snapshotModel, 0, len(snapshots))
 
 	for _, s := range snapshots {
@@ -104,10 +102,6 @@ func (d *shareSnapshotsDataSource) Read(ctx context.Context, req datasource.Read
 			Scheduled:   types.BoolPointerValue(s.Scheduled),
 		})
 	}
-
-	// Names carry the time with a zone prefix; within one zone the names
-	// sort by time, which is all one shared folder uses.
-	slices.SortFunc(state.Snapshots, func(a, b snapshotModel) int { return -strings.Compare(a.Name.ValueString(), b.Name.ValueString()) })
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

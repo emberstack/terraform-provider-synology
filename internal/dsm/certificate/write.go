@@ -80,17 +80,17 @@ func Import(ctx context.Context, c *client.Client, id, desc string, keepDefault 
 	return decodeResult(MethodImport, raw)
 }
 
-// SetDescription changes the description of certificate id. With
-// keepDefault, for the default certificate, it sends as_default as DSM's own
-// editor does with every rename; it never makes another certificate the
+// SetDescription changes the description of certificate id. asDefault is
+// whether it is the default certificate: as_default is then sent, as DSM's own
+// editor does with every rename. MakeDefault makes another certificate the
 // default.
-func SetDescription(ctx context.Context, c *client.Client, id, desc string, keepDefault bool) (Result, error) {
+func SetDescription(ctx context.Context, c *client.Client, id, desc string, asDefault bool) (Result, error) {
 	defer dsm.Serialize(c, crtAPI)()
 
 	var raw json.RawMessage
 
 	params := client.Params{"id": id, "desc": desc}
-	if keepDefault {
+	if asDefault {
 		params["as_default"] = true
 	}
 
@@ -99,6 +99,13 @@ func SetDescription(ctx context.Context, c *client.Client, id, desc string, keep
 	}
 
 	return decodeResult(MethodSet, raw)
+}
+
+// MakeDefault makes cert, as DSM lists it, the default certificate in place of
+// the one that is. DSM's editor has no call of its own for it: a set of the
+// description carries as_default, so cert's description is sent as it is.
+func MakeDefault(ctx context.Context, c *client.Client, cert Certificate) (Result, error) {
+	return SetDescription(ctx, c, cert.ID, cert.Description, true)
 }
 
 // Delete deletes certificate id.

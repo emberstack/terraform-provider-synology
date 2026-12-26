@@ -7,12 +7,10 @@ package share
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
@@ -21,7 +19,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
@@ -34,7 +31,7 @@ import (
 const readBackBudget = 60 * time.Second
 
 // taskTimeout is the default bound on waiting for DSM to finish applying a
-// setting it applies in the background, such as a compression change.
+// setting it applies in the background, such as a copy-on-write change.
 const taskTimeout = 10 * time.Minute
 
 var (
@@ -81,13 +78,8 @@ func (r *shareResource) Metadata(_ context.Context, req resource.MetadataRequest
 
 func (r *shareResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A shared folder (Control Panel > Shared Folder). Deleting it deletes everything in it, so `deletion_protection` " +
-			"defaults to true. Creating refuses a shared folder that already exists (import it instead); renaming and moving to another " +
-			"volume are refused. If a protected shared folder disappears from DSM, for example while its volume is degraded, it stays in " +
-			"state and plans fail until the configuration picks a way out. `hide_unreadable`, `copy_on_write`, `compression` and " +
-			"`quota_mb` are managed only when set: left out, they show what DSM has and are never changed. `copy_on_write`, " +
-			"`compression` and `quota_mb` need a btrfs volume: on another file system the plan refuses them, even off. The volume must exist and be writable at plan time. Settings the " +
-			"provider does not manage, such as encryption, WORM or snapshots, are left as they are.",
+		Description: "A shared folder (Control Panel > Shared Folder). Creating refuses a shared folder that already exists: import it " +
+			"instead. Settings the provider does not manage, such as encryption, WORM or snapshots, are left as they are.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The shared folder name.",
@@ -99,8 +91,9 @@ func (r *shareResource) Schema(ctx context.Context, _ resource.SchemaRequest, re
 				Required:    true,
 			},
 			"volume": schema.StringAttribute{
-				Description: "Volume the shared folder lives on, such as `/volume1`. Changing it is refused: moving a shared folder is not supported.",
-				Required:    true,
+				Description: "Volume the shared folder lives on, such as `/volume1`. Changing it is refused: moving a shared folder is not supported. " +
+					"The plan fails when the volume does not exist or cannot be written.",
+				Required: true,
 			},
 			"description": schema.StringAttribute{
 				Description: "Description, up to 64 characters. Defaults to empty.",
@@ -127,10 +120,12 @@ func (r *shareResource) Schema(ctx context.Context, _ resource.SchemaRequest, re
 				Default:     booldefault.StaticBool(false),
 			},
 			"deletion_protection": schema.BoolAttribute{
-				Description: "While true, Terraform refuses to delete the shared folder and its data. Defaults to true.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(true),
+				Description: "While true, Terraform refuses to delete the shared folder and everything in it. If a protected shared folder " +
+					"disappears from DSM, for example while its volume is degraded, it stays in state and plans fail until it is back or the " +
+					"configuration picks a way out. Defaults to true.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(true),
 			},
 			"uuid": schema.StringAttribute{
 				Description:   "UUID DSM assigned. The provider refuses to change or delete a shared folder whose UUID differs from the one in state.",
@@ -138,31 +133,32 @@ func (r *shareResource) Schema(ctx context.Context, _ resource.SchemaRequest, re
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"hide_unreadable": schema.BoolAttribute{
-				Description: "Hide subfolders and files from users who have no permission to read them. Left out, DSM's value is kept " +
-					"and shown.",
+				Description: "Hide subfolders and files from users who have no permission to read them. Managed only when set: left " +
+					"out, DSM's value is kept and shown.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 			},
 			"copy_on_write": schema.BoolAttribute{
-				Description: "Enable data checksum for advanced data integrity, with copy-on-write (btrfs volumes only). Set when the " +
-					"shared folder is created; DSM creates shared folders with it on when it is left out. Changing it afterwards is " +
-					"refused at plan time: DSM changes it only as a background move of the shared folder, which its own dialog does not offer.",
+				Description: "Enable data checksum for advanced data integrity, with copy-on-write. Turning it on needs a btrfs volume. " +
+					"DSM applies a change on an existing shared folder by rewriting the folder as a background task, which the apply waits " +
+					"for within its timeout. Managed only when set: left out, DSM creates shared folders with it on, and an existing one's " +
+					"value is kept and shown.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 			},
 			"compression": schema.BoolAttribute{
-				Description: "Enable file compression (btrfs volumes only; needs `copy_on_write`). It can be switched on and off in place; " +
-					"DSM applies the change as a background task, which the apply waits for within its timeout. Left out, DSM's value " +
-					"is kept and shown.",
+				Description: "Enable file compression. Turning it on needs a btrfs volume and `copy_on_write`. DSM applies a change on an " +
+					"existing shared folder as a background task, which the apply waits for within its timeout. Managed only when set: " +
+					"left out, DSM's value is kept and shown.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 			},
 			"quota_mb": schema.Int64Attribute{
-				Description: "Shared-folder quota in MB (1 GB = 1024 MB); 0 removes the quota (btrfs volumes only). It must be below the " +
-					"volume's size. Left out, DSM's value is kept and shown.",
+				Description: "Shared-folder quota in MB (1 GB = 1024 MB); 0 removes the quota. A quota needs a btrfs volume. " +
+					"Managed only when set: left out, DSM's value is kept and shown.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Int64{kit.KeepUnset()},
@@ -171,8 +167,9 @@ func (r *shareResource) Schema(ctx context.Context, _ resource.SchemaRequest, re
 		Blocks: map[string]schema.Block{
 			"timeouts": timeouts.Block(ctx, timeouts.Opts{
 				Update: true,
-				UpdateDescription: "Bounds how long an update waits for DSM to finish applying a compression or quota change in the " +
-					"background. Defaults to 10m.",
+				UpdateDescription: "Bounds how long an update waits for DSM to finish applying a copy-on-write, compression or quota change " +
+					"in the background. A copy-on-write or compression change on a large shared folder can take longer than the default. " +
+					"Defaults to 10m.",
 			}),
 		},
 	}
@@ -202,52 +199,47 @@ func (r *shareResource) ValidateConfig(ctx context.Context, req resource.Validat
 		return
 	}
 
-	if v := config.Description; !v.IsNull() && !v.IsUnknown() && utf8.RuneCountInString(v.ValueString()) > dsmshare.MaxDescription {
+	if v := config.Description; kit.Known(v) && utf8.RuneCountInString(v.ValueString()) > dsmshare.MaxDescription {
 		resp.Diagnostics.AddAttributeError(path.Root("description"), "Description too long",
 			fmt.Sprintf("DSM refuses a shared-folder description over %d characters.", dsmshare.MaxDescription))
 	}
 
-	if config.Compression.ValueBool() && known(config.CopyOnWrite) && !config.CopyOnWrite.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("compression"), "Compression needs copy-on-write",
-			"DSM compresses only shared folders with copy_on_write on; it refuses compression = true with copy_on_write = false.")
-	}
+	checkCompression(config.Compression, config.CopyOnWrite, &resp.Diagnostics)
 
-	if v := config.QuotaMB; known(v) && v.ValueInt64() < 0 {
+	if v := config.QuotaMB; kit.Known(v) && v.ValueInt64() < 0 {
 		resp.Diagnostics.AddAttributeError(path.Root("quota_mb"), "Invalid quota",
 			"Set quota_mb to a size in MB, or to 0 for no quota.")
 	}
 
-	if v := config.Volume; !v.IsNull() && !v.IsUnknown() {
-		s := v.ValueString()
-		if !strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") || strings.Contains(s, "..") || strings.Contains(s, `\`) {
-			resp.Diagnostics.AddAttributeError(path.Root("volume"), "Invalid volume path",
-				"Set volume to a volume path such as /volume1: absolute, without a trailing slash, \"..\" or backslashes.")
-		}
+	if v := config.Volume; kit.Known(v) && !validVolumePath(v.ValueString()) {
+		resp.Diagnostics.AddAttributeError(path.Root("volume"), "Invalid volume path",
+			"Set volume to a volume path such as /volume1: absolute, without a trailing slash, \"..\" or backslashes.")
 	}
 }
 
 func (r *shareResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() {
-		if req.Plan.Raw.IsNull() {
-			return
-		}
+	switch {
+	case req.State.Raw.IsNull() && req.Plan.Raw.IsNull():
+	case req.State.Raw.IsNull():
+		r.planCreate(ctx, req, resp)
+	case req.Plan.Raw.IsNull():
+		r.planDestroy(ctx, req, resp)
+	default:
+		r.planUpdate(ctx, req, resp)
+	}
+}
 
-		var plan, config shareResourceModel
-		resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-		resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-
-		if checkCompression(plan, "", &resp.Diagnostics); resp.Diagnostics.HasError() {
-			return
-		}
-
-		r.checkVolume(ctx, plan, config, &resp.Diagnostics)
-
+func (r *shareResource) planCreate(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var config shareResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
+	r.checkVolume(ctx, config, shareResourceModel{}, &resp.Diagnostics)
+}
+
+func (r *shareResource) planDestroy(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	var state shareResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
@@ -257,19 +249,21 @@ func (r *shareResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		return
 	}
 
-	if req.Plan.Raw.IsNull() {
-		// A protected shared folder that is already gone has nothing left
-		// to protect.
-		if protected(state) && !markers.Missing {
-			resp.Diagnostics.AddError("Deletion protection is on", protectionDetail(state.Name.ValueString()))
-		}
-
-		return
+	// A protected shared folder that is already gone has nothing left to
+	// protect.
+	if protected(state) && !markers.Missing {
+		resp.Diagnostics.AddError("Deletion protection is on", protectionDetail(state.Name.ValueString()))
 	}
+}
 
-	var plan, config shareResourceModel
+func (r *shareResource) planUpdate(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var plan, state, config shareResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+
+	markers, diags := kit.ReadMarkers(ctx, req.Private)
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -288,29 +282,27 @@ func (r *shareResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 				state.Volume.ValueString(), plan.Volume.ValueString(), name))
 	}
 
-	if known(plan.CopyOnWrite) && known(state.CopyOnWrite) && plan.CopyOnWrite.ValueBool() != state.CopyOnWrite.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("copy_on_write"), "Changing copy-on-write is not supported",
-			fmt.Sprintf("Shared folder %q has copy_on_write = %t. DSM changes it only as a background move of the shared folder, which "+
-				"its own dialog does not offer, so the provider does not either. Set copy_on_write back to %t, or leave it out.",
-				name, state.CopyOnWrite.ValueBool(), state.CopyOnWrite.ValueBool()))
-	}
-
-	if changedBool(plan.Compression, state.Compression) {
-		checkCompression(plan, name, &resp.Diagnostics)
+	// ValidateConfig checked compression against the copy_on_write the
+	// configuration sets; left out, it is the one the shared folder has.
+	if config.CopyOnWrite.IsNull() && changedBool(config.Compression, state.Compression) {
+		checkCompression(config.Compression, state.CopyOnWrite, &resp.Diagnostics)
 	}
 
 	// A setting that needs a btrfs volume, or room on it, is checked against
 	// the volume when it changes, or is set where state has none.
 	if !markers.Missing && !resp.Diagnostics.HasError() &&
-		(changedBool(plan.Compression, state.Compression) || changedInt(plan.QuotaMB, state.QuotaMB) || changedBool(plan.CopyOnWrite, state.CopyOnWrite)) {
-		r.checkVolume(ctx, plan, config, &resp.Diagnostics)
+		(changedBool(config.CopyOnWrite, state.CopyOnWrite) || changedBool(config.Compression, state.Compression) || changedInt(config.QuotaMB, state.QuotaMB)) {
+		r.checkVolume(ctx, config, state, &resp.Diagnostics)
 	}
 
-	if resp.Diagnostics.HasError() || !markers.Missing {
-		return
+	if markers.Missing && !resp.Diagnostics.HasError() {
+		planMissing(plan, name, resp)
 	}
+}
 
-	// The shared folder is protected and missing on DSM.
+// planMissing plans the ways out for a protected shared folder that is missing
+// on DSM.
+func planMissing(plan shareResourceModel, name string, resp *resource.ModifyPlanResponse) {
 	switch {
 	case plan.DeletionProtection.IsUnknown():
 	case plan.DeletionProtection.ValueBool():
@@ -327,9 +319,8 @@ func (r *shareResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 }
 
 func (r *shareResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan, config shareResourceModel
+	var plan shareResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -339,8 +330,9 @@ func (r *shareResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	resp.Diagnostics.Append(kit.WriteMarkers(ctx, resp.Private, kit.Markers{})...)
 
-	// The plan checked the volume; it may have changed since.
-	if r.checkVolume(ctx, plan, config, &resp.Diagnostics); resp.Diagnostics.HasError() {
+	send, err := sendable(ctx, c, settings)
+	if err != nil {
+		kit.AddError(&resp.Diagnostics, "Reading DSM volumes", err)
 		return
 	}
 
@@ -356,7 +348,7 @@ func (r *shareResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	if err := dsmshare.Create(ctx, c, name, settings); err != nil {
+	if err := dsmshare.Create(ctx, c, name, send); err != nil {
 		// A refusal created nothing of ours; whatever exists under this name
 		// now belongs to someone else. A busy answer that kept coming while
 		// the folder appeared is reconciled like a lost reply.
@@ -405,7 +397,18 @@ func (r *shareResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	setShareState(ctx, &resp.State, resp.Identity, created, plan, &resp.Diagnostics)
 
-	if !settled {
+	switch {
+	case settled:
+	case settings.Matches(created) && err != nil:
+		kit.AddWarning(&resp.Diagnostics, "Reading DSM shared folder after create", err)
+	case settings.Matches(created):
+		resp.Diagnostics.AddWarning("DSM is still applying the shared folder's settings",
+			fmt.Sprintf("Shared folder %q was created as configured, but DSM is still working on it in the background.", name))
+	default:
+		if err != nil {
+			kit.AddError(&resp.Diagnostics, "Reading DSM shared folder after create", err)
+		}
+
 		kit.NotStored(&resp.Diagnostics, "shared folder", "settings", plan.DeletionProtection.ValueBool())
 	}
 }
@@ -432,7 +435,7 @@ func (r *shareResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		// A protected shared folder that was ever seen (it has a UUID) stays
 		// in state with the missing marker; absence can be transient. An
 		// import of a name DSM does not have has no UUID, and fails.
-		if protected(state) && !state.UUID.IsNull() && !state.UUID.IsUnknown() {
+		if protected(state) && kit.Known(state.UUID) {
 			resp.Diagnostics.Append(kit.WriteMarkers(ctx, resp.Private, kit.Markers{Missing: true})...)
 			resp.Diagnostics.AddWarning("Protected shared folder is missing on DSM",
 				fmt.Sprintf("DSM no longer lists shared folder %q. It stays in state, and plans fail until it is back or the configuration picks a way out.", state.Name.ValueString()))
@@ -454,7 +457,7 @@ func (r *shareResource) Read(ctx context.Context, req resource.ReadRequest, resp
 
 	// Import leaves deletion_protection null; an imported shared folder is
 	// protected.
-	if state.DeletionProtection.IsNull() || state.DeletionProtection.IsUnknown() {
+	if !kit.Known(state.DeletionProtection) {
 		state.DeletionProtection = types.BoolValue(true)
 	}
 
@@ -480,7 +483,8 @@ func (r *shareResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	// The optional settings are sent only where the configuration sets them:
 	// left out, the plan holds the value state had, which DSM may have
 	// changed since.
-	settings.HideUnreadable, settings.Compression, settings.QuotaMB = boolPtr(config.HideUnreadable), boolPtr(config.Compression), intPtr(config.QuotaMB)
+	settings.HideUnreadable, settings.CopyOnWrite = kit.BoolPtr(config.HideUnreadable), kit.BoolPtr(config.CopyOnWrite)
+	settings.Compression, settings.QuotaMB = kit.BoolPtr(config.Compression), kit.Int64Ptr(config.QuotaMB)
 
 	current, found, err := dsmshare.Find(ctx, c, name)
 	if err != nil {
@@ -501,7 +505,7 @@ func (r *shareResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	resp.Diagnostics.Append(kit.WriteMarkers(ctx, resp.Private, kit.Markers{})...)
 
 	// The settings DSM applies in the background are sent only when they
-	// change; copy-on-write never is (the plan refuses a change).
+	// change.
 	settings = trimUnchanged(settings, current)
 
 	// Only deletion_protection or the timeouts changed: DSM has nothing to
@@ -512,7 +516,7 @@ func (r *shareResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 
 	budget := readBackBudget
-	if settings.Compression != nil || settings.QuotaMB != nil {
+	if settings.CopyOnWrite != nil || settings.Compression != nil || settings.QuotaMB != nil {
 		timeout, diags := plan.Timeouts.Update(ctx, taskTimeout)
 		resp.Diagnostics.Append(diags...)
 
@@ -539,48 +543,6 @@ func (r *shareResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if updated.Name != nil {
 		setShareState(ctx, &resp.State, resp.Identity, unmanaged(updated, plan, config), plan, &resp.Diagnostics)
 	}
-}
-
-// unmanaged returns s with the optional settings the configuration leaves out
-// as the plan holds them. The update did not write them, and the plan took
-// them from state, so state stays as planned; a change DSM made since shows
-// at the next refresh.
-func unmanaged(s dsmshare.Share, plan, config shareResourceModel) dsmshare.Share {
-	for _, b := range []struct {
-		config, plan types.Bool
-		target       **bool
-	}{
-		{config.HideUnreadable, plan.HideUnreadable, &s.HideUnreadable},
-		{config.CopyOnWrite, plan.CopyOnWrite, &s.CopyOnWrite},
-		{config.Compression, plan.Compression, &s.Compression},
-	} {
-		if b.config.IsNull() && !b.plan.IsUnknown() {
-			*b.target = b.plan.ValueBoolPointer()
-		}
-	}
-
-	if config.QuotaMB.IsNull() && !plan.QuotaMB.IsUnknown() {
-		s.QuotaMB = plan.QuotaMB.ValueInt64Pointer()
-	}
-
-	return s
-}
-
-// checkCompression refuses compression on a shared folder whose copy-on-write
-// is off, which DSM refuses with a generic error. name is the shared folder
-// state holds, or "" on create.
-func checkCompression(plan shareResourceModel, name string, diags *diag.Diagnostics) {
-	if !known(plan.Compression) || !plan.Compression.ValueBool() || !known(plan.CopyOnWrite) || plan.CopyOnWrite.ValueBool() {
-		return
-	}
-
-	detail := "DSM compresses only shared folders with copy_on_write on; it refuses compression = true with copy_on_write = false."
-	if name != "" {
-		detail = fmt.Sprintf("Shared folder %q has copy_on_write = false, which cannot be changed, and DSM compresses only shared folders "+
-			"with copy-on-write on. Leave compression out, or set it to false.", name)
-	}
-
-	diags.AddAttributeError(path.Root("compression"), "Compression needs copy-on-write", detail)
 }
 
 func (r *shareResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -621,7 +583,7 @@ func (r *shareResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 
 	// Deleting destroys data, so the binding must be proven, not merely not
 	// contradicted.
-	if state.UUID.IsNull() || state.UUID.IsUnknown() || replaced(state, current) {
+	if !kit.Known(state.UUID) || replaced(state, current) {
 		resp.Diagnostics.AddError("Shared folder was replaced outside Terraform", replacedDetail(state, current))
 		return
 	}
@@ -641,205 +603,4 @@ func (r *shareResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 
 func (r *shareResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("name"), path.Root("name"), req, resp)
-}
-
-// protected treats a null deletion_protection as true.
-func protected(state shareResourceModel) bool {
-	return state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool()
-}
-
-func protectionDetail(name string) string {
-	return kit.ProtectionDetail("shared folder", name) + " Deleting a shared folder deletes everything in it."
-}
-
-// settingsFrom takes the settings from a plan. The optional ones are set
-// only when the plan knows them: left out of the configuration on create,
-// they are unknown and DSM's defaults apply.
-func settingsFrom(m shareResourceModel) dsmshare.Settings {
-	return dsmshare.Settings{
-		Volume:              m.Volume.ValueString(),
-		Description:         m.Description.ValueString(),
-		Hidden:              m.Hidden.ValueBool(),
-		RecycleBin:          m.RecycleBin.ValueBool(),
-		RecycleBinAdminOnly: m.RecycleBinAdminOnly.ValueBool(),
-		HideUnreadable:      boolPtr(m.HideUnreadable),
-		CopyOnWrite:         boolPtr(m.CopyOnWrite),
-		Compression:         boolPtr(m.Compression),
-		QuotaMB:             intPtr(m.QuotaMB),
-	}
-}
-
-// trimUnchanged leaves out of an update the optional settings DSM already
-// shows, and copy-on-write, which an update never sends.
-func trimUnchanged(s dsmshare.Settings, current dsmshare.Share) dsmshare.Settings {
-	s.CopyOnWrite = nil
-
-	if s.HideUnreadable != nil && current.HideUnreadable != nil && *s.HideUnreadable == *current.HideUnreadable {
-		s.HideUnreadable = nil
-	}
-
-	if s.Compression != nil && current.Compression != nil && *s.Compression == *current.Compression {
-		s.Compression = nil
-	}
-
-	if s.QuotaMB != nil && current.QuotaMB != nil && *s.QuotaMB == *current.QuotaMB {
-		s.QuotaMB = nil
-	}
-
-	return s
-}
-
-func boolPtr(v types.Bool) *bool {
-	if !known(v) {
-		return nil
-	}
-
-	b := v.ValueBool()
-
-	return &b
-}
-
-func intPtr(v types.Int64) *int64 {
-	if !known(v) {
-		return nil
-	}
-
-	n := v.ValueInt64()
-
-	return &n
-}
-
-// known reports a value that is neither null nor unknown.
-func known(v interface {
-	IsNull() bool
-	IsUnknown() bool
-},
-) bool {
-	return !v.IsNull() && !v.IsUnknown()
-}
-
-func changedBool(plan, state types.Bool) bool {
-	return known(plan) && (!known(state) || plan.ValueBool() != state.ValueBool())
-}
-
-func changedInt(plan, state types.Int64) bool {
-	return known(plan) && (!known(state) || plan.ValueInt64() != state.ValueInt64())
-}
-
-// checkVolume checks, before anything is written, that the planned volume
-// exists and is writable, and that the settings planned for it fit it: the
-// btrfs-only settings need btrfs, compression an ordinary (not peta) volume,
-// and a quota a volume with quota support and room for it. On another file
-// system the btrfs-only settings are refused whenever the configuration sets
-// them, even off: DSM may not report them there, so a read-back could never
-// show them. It reads SYNO.Core.Storage.Volume list, never get, whose answer
-// for a missing volume is a transient code.
-func (r *shareResource) checkVolume(ctx context.Context, plan, config shareResourceModel, diags *diag.Diagnostics) {
-	if r.data == nil || r.data.Client == nil || !known(plan.Volume) {
-		return
-	}
-
-	volume := plan.Volume.ValueString()
-
-	v, found, err := dsmshare.FindVolume(ctx, r.data.Client, volume)
-	if err != nil {
-		kit.AddError(diags, "Reading DSM volumes", err)
-		return
-	}
-
-	if !found {
-		diags.AddAttributeError(path.Root("volume"), "Volume not found",
-			fmt.Sprintf("DSM has no volume %q (Storage Manager lists the volumes it has), so no shared folder can live there.", volume))
-		return
-	}
-
-	if why := v.Problem(); why != "" {
-		diags.AddAttributeError(path.Root("volume"), "Volume cannot take shared-folder changes",
-			fmt.Sprintf("Volume %q %s, so DSM cannot create or change a shared folder on it. Repair it in Storage Manager first.", volume, why))
-		return
-	}
-
-	quota := intPtr(plan.QuotaMB)
-
-	if !v.Btrfs() {
-		for _, a := range []struct {
-			name string
-			set  bool
-		}{
-			// An unknown value is checked once it is known: by the plan
-			// Terraform makes again at apply, and by Create.
-			{"copy_on_write", known(config.CopyOnWrite)},
-			{"compression", known(config.Compression)},
-			{"quota_mb", known(config.QuotaMB)},
-		} {
-			if a.set {
-				diags.AddAttributeError(path.Root(a.name), "Setting needs a btrfs volume",
-					fmt.Sprintf("Volume %q is not btrfs, and DSM offers %s on btrfs volumes only. Leave it out of the configuration.", volume, a.name))
-			}
-		}
-
-		return
-	}
-
-	if plan.Compression.ValueBool() && (v.Attribute == nil || *v.Attribute != "generic") {
-		diags.AddAttributeError(path.Root("compression"), "Compression is not available on this volume",
-			fmt.Sprintf("DSM offers compression only on ordinary btrfs volumes, and volume %q is not one.", volume))
-	}
-
-	if quota == nil || *quota == 0 {
-		return
-	}
-
-	if v.QuotaStatus != nil && *v.QuotaStatus == "incompatible" {
-		diags.AddAttributeError(path.Root("quota_mb"), "Quota is not available on this volume",
-			fmt.Sprintf("DSM reports shared-folder quotas as incompatible on volume %q.", volume))
-	} else if total := v.TotalMB(); total >= 0 && *quota >= total {
-		diags.AddAttributeError(path.Root("quota_mb"), "Quota too large",
-			fmt.Sprintf("quota_mb = %d is not below the size of volume %q (%d MB); DSM refuses it.", *quota, volume, total))
-	}
-}
-
-// replaced reports whether DSM's shared folder carries a different UUID from
-// the one in state: same name, different folder.
-func replaced(state shareResourceModel, s dsmshare.Share) bool {
-	return !state.UUID.IsNull() && !state.UUID.IsUnknown() && *s.UUID != state.UUID.ValueString()
-}
-
-func replacedDetail(state shareResourceModel, s dsmshare.Share) string {
-	return kit.ReplacedDetail("shared folder", state.Name.ValueString(), "UUID", *s.UUID, state.UUID.ValueString())
-}
-
-// setShareState writes the observed shared folder to state and identity, with
-// the protection Terraform tracks itself. dsmshare.Find only returns a shared
-// folder with its name and UUID.
-// The protection and the timeouts come from base, a plan or the prior state.
-func setShareState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, s dsmshare.Share, base shareResourceModel, diags *diag.Diagnostics) {
-	str := func(p *string) types.String {
-		if p == nil {
-			return types.StringValue("")
-		}
-
-		return types.StringValue(*p)
-	}
-
-	diags.Append(state.Set(ctx, shareResourceModel{
-		ID:                  types.StringValue(*s.Name),
-		Name:                types.StringValue(*s.Name),
-		Volume:              types.StringPointerValue(s.Volume),
-		Description:         str(s.Description),
-		Hidden:              types.BoolPointerValue(s.Hidden),
-		RecycleBin:          types.BoolPointerValue(s.RecycleBin),
-		RecycleBinAdminOnly: types.BoolPointerValue(s.RecycleBinAdminOnly),
-		DeletionProtection:  base.DeletionProtection,
-		UUID:                types.StringValue(*s.UUID),
-		HideUnreadable:      types.BoolPointerValue(s.HideUnreadable),
-		CopyOnWrite:         types.BoolPointerValue(s.CopyOnWrite),
-		Compression:         types.BoolPointerValue(s.Compression),
-		QuotaMB:             types.Int64PointerValue(s.QuotaMB),
-		Timeouts:            base.Timeouts,
-	})...)
-
-	if identity != nil {
-		diags.Append(identity.Set(ctx, shareIdentityModel{Name: types.StringValue(*s.Name)})...)
-	}
 }

@@ -40,6 +40,24 @@ func settingsUser(f *dsmfake.Fake, extra string) string {
 `+extra)
 }
 
+// unknownUser is the test user with one account setting set from a
+// terraform_data output, known only at apply.
+func unknownUser(f *dsmfake.Fake, attribute, value string) string {
+	return acctest.FakeConfig(f, `
+resource "terraform_data" "late" {
+  input = `+value+`
+}
+
+resource "synology_user" "test" {
+  name                = "tfacc-flags"
+  password_wo         = "pw"
+  password_wo_version = 1
+  deletion_protection = false
+  `+attribute+` = terraform_data.late.output
+}
+`)
+}
+
 // The account settings: disabled and expiration_date share DSM's expired
 // value, and each setting is managed only while configured.
 func TestUserAccountSettings(t *testing.T) {
@@ -73,6 +91,16 @@ func TestUserAccountSettings(t *testing.T) {
 					resource.TestCheckResourceAttr("synology_user.test", "disabled", "false"),
 					resource.TestCheckResourceAttr("synology_user.test", "expiration_date", "2031-01-05"),
 					dsmUserHas(f, "tfacc-flags", "expired", "2031/1/5"),
+				),
+			},
+			{
+				// DSM stores dates past the end of its own date picker,
+				// 2038-01-19.
+				Config: settingsUser(f, `  expiration_date = "2040-01-01"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_user.test", "disabled", "false"),
+					resource.TestCheckResourceAttr("synology_user.test", "expiration_date", "2040-01-01"),
+					dsmUserHas(f, "tfacc-flags", "expired", "2040/1/1"),
 				),
 			},
 			{
@@ -125,6 +153,60 @@ func TestUserAccountSettings(t *testing.T) {
 	})
 }
 
+// An expiration_date known only at apply on an account state shows
+// disabled: the plan cannot know disabled either (a date enables the
+// account), so the apply converges instead of producing an inconsistent
+// final plan.
+func TestUserUnknownExpirationDateAfterDisabled(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: settingsUser(f, `  disabled = true`),
+				Check:  dsmUserHas(f, "tfacc-flags", "expired", "now"),
+			},
+			{
+				Config: unknownUser(f, "expiration_date", `"2031-01-05"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_user.test", "disabled", "false"),
+					resource.TestCheckResourceAttr("synology_user.test", "expiration_date", "2031-01-05"),
+					dsmUserHas(f, "tfacc-flags", "expired", "2031/1/5"),
+				),
+			},
+		},
+	})
+}
+
+// The other way round: disabled known only at apply on an account state
+// shows with an expiry date; disabling it clears the date.
+func TestUserUnknownDisabledAfterDate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: settingsUser(f, `  expiration_date = "2031-01-05"`),
+				Check:  dsmUserHas(f, "tfacc-flags", "expired", "2031/1/5"),
+			},
+			{
+				Config: unknownUser(f, "disabled", "true"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_user.test", "disabled", "true"),
+					resource.TestCheckResourceAttr("synology_user.test", "expiration_date", ""),
+					dsmUserHas(f, "tfacc-flags", "expired", "now"),
+				),
+			},
+		},
+	})
+}
+
 func TestUserAccountSettingsValidation(t *testing.T) {
 	t.Parallel()
 
@@ -137,8 +219,6 @@ func TestUserAccountSettingsValidation(t *testing.T) {
 		"disabled with a date": {"  disabled = true\n  expiration_date = \"2031-01-05\"", `disabled and expiration_date conflict`},
 		"not a date":           {`  expiration_date = "2031-13-05"`, `Invalid expiration_date`},
 		"dashes DSM ignores":   {`  expiration_date = "2031/1/5"`, `Invalid expiration_date`},
-		"after the picker":     {`  expiration_date = "2038-01-20"`, `Invalid expiration_date`},
-		"before the picker":    {`  expiration_date = "2003-01-31"`, `Invalid expiration_date`},
 	}
 
 	for name, tc := range cases {
@@ -192,48 +272,6 @@ func TestUserPasswordNeverExpires(t *testing.T) {
 			},
 		},
 	})
-}
-
-// The provider's own account is never disabled, expired, barred from
-// changing its password or given an expiring password, at plan time.
-func TestUserSessionAccountSettingsAreRefused(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	f.Users = []map[string]any{{"name": f.Username, "uid": 1026, "description": "", "email": "", "expired": "normal"}}
-	f.SetPasswordExpiry(true)
-
-	session := func(extra string) string {
-		return acctest.FakeConfig(f, `
-import {
-  to = synology_user.me
-  id = "`+f.Username+`"
-}
-
-resource "synology_user" "me" {
-  name                = "`+f.Username+`"
-  deletion_protection = false
-`+extra+`
-}
-`)
-	}
-
-	steps := []resource.TestStep{{Config: session(``)}}
-	for _, extra := range []string{`  disabled = true`, `  expiration_date = "2031-01-05"`, `  cannot_change_password = true`, `  password_never_expires = false`} {
-		steps = append(steps, resource.TestStep{Config: session(extra), ExpectError: regexp.MustCompile(`The provider's own account is never locked out`)})
-	}
-
-	// Harmless values are allowed.
-	steps = append(steps,
-		resource.TestStep{Config: session("  disabled = false\n  expiration_date = \"\"\n  cannot_change_password = false\n  password_never_expires = true")},
-		resource.TestStep{Config: acctest.FakeConfig(f, "removed {\n  from = synology_user.me\n\n  lifecycle {\n    destroy = false\n  }\n}\n")},
-	)
-
-	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: steps})
-
-	if f.Calls("SYNO.Core.User.set") != 0 {
-		t.Fatal("a write was sent for the provider's own account")
-	}
 }
 
 // DSM answers success to an expired value it does not store; the read-back

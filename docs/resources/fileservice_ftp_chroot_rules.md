@@ -3,12 +3,12 @@
 page_title: "synology_fileservice_ftp_chroot_rules Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The complete, ordered list of FTP chroot rules (Control Panel > File Services > FTP > General > Advanced Settings > Select users): each confines a user or a group to their home folder or to one shared folder. The rules apply while synology_fileservice_ftp_security's chroot_users is on. The list is authoritative: a rule it does not hold is removed, creating the resource refuses while DSM has a rule for a user or group it does not list (import instead), and an apply refuses when DSM's rules changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID ftp_chroot_rules. Destroying the resource leaves DSM's settings as they are.
+  The complete, ordered list of FTP chroot rules (Control Panel > File Services > FTP > General > Advanced Settings > Select users): each confines a user or a group to their home folder or to a shared folder or a folder in one. The rules apply while synology_fileservice_ftp_security's chroot_users is on. The list is authoritative: a rule it does not hold is removed, creating the resource refuses while DSM has a rule for a user or group it does not list (import instead), and an apply refuses when DSM's rules changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID ftp_chroot_rules. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_fileservice_ftp_chroot_rules (Resource)
 
-The complete, ordered list of FTP chroot rules (Control Panel > File Services > FTP > General > Advanced Settings > Select users): each confines a user or a group to their home folder or to one shared folder. The rules apply while `synology_fileservice_ftp_security`'s `chroot_users` is on. The list is authoritative: a rule it does not hold is removed, creating the resource refuses while DSM has a rule for a user or group it does not list (import instead), and an apply refuses when DSM's rules changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `ftp_chroot_rules`. Destroying the resource leaves DSM's settings as they are.
+The complete, ordered list of FTP chroot rules (Control Panel > File Services > FTP > General > Advanced Settings > Select users): each confines a user or a group to their home folder or to a shared folder or a folder in one. The rules apply while `synology_fileservice_ftp_security`'s `chroot_users` is on. The list is authoritative: a rule it does not hold is removed, creating the resource refuses while DSM has a rule for a user or group it does not list (import instead), and an apply refuses when DSM's rules changed after the plan. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `ftp_chroot_rules`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
@@ -37,7 +37,7 @@ resource "synology_fileservice_ftp_chroot_rules" "this" {
 
 Required:
 
-- `root` (String) Where they are confined: `home` for their home folder (needs the user home service), or a shared folder's name.
+- `root` (String) Where they are confined: `home` for their home folder (needs the user home service), or a shared folder's name, alone or followed by a folder in it, such as `share/folder`.
 
 Optional:
 

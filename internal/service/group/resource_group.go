@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -65,8 +64,7 @@ func (r *groupResource) Metadata(_ context.Context, req resource.MetadataRequest
 func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A local DSM group (Control Panel > User & Group > Group). Membership is managed by `synology_group_members`. " +
-			"Creating refuses a group that already exists (import it instead), renaming is refused, the built-in groups " +
-			"`administrators`, `users` and `http` are never deleted, and `deletion_protection` guards the rest.",
+			"Creating refuses a group that already exists (import it instead), and renaming is refused.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The group name.",
@@ -193,17 +191,22 @@ func (r *groupResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 
 	var created dsmgroup.Group
+	found := false
 	converged, err := kit.Converge(ctx, r.data.Budget(readBackBudget), func(ctx context.Context) (bool, error) {
-		g, found, err := dsmgroup.Find(ctx, c, name)
-		created = g
-		return found, err
+		g, ok, err := dsmgroup.Find(ctx, c, name)
+		if ok {
+			created, found = g, true
+		}
+
+		return ok && describedAs(g, description), err
 	})
-	if err != nil {
+
+	if err != nil && !found {
 		kit.CreatedUnread(&resp.Diagnostics, "group", name, err)
 		return
 	}
 
-	if !converged {
+	if !found {
 		resp.Diagnostics.AddError("DSM accepted the create, but the group did not appear",
 			fmt.Sprintf("No local group named exactly %q appeared. If DSM stored it under a different name, remove it in Control Panel > User & Group.", name))
 		return
@@ -211,7 +214,10 @@ func (r *groupResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	setGroupState(ctx, &resp.State, resp.Identity, created, plan.DeletionProtection, &resp.Diagnostics)
 
-	if created.Description == nil || *created.Description != description {
+	switch {
+	case err != nil:
+		kit.AddError(&resp.Diagnostics, "Reading DSM group after create", err)
+	case !converged:
 		kit.NotStored(&resp.Diagnostics, "group", "description", plan.DeletionProtection.ValueBool())
 	}
 }
@@ -244,10 +250,9 @@ func (r *groupResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
-	// Import, and state written before the attribute existed, leave
-	// deletion_protection null; such a group is protected.
+	// Import leaves deletion_protection null; an imported group is protected.
 	protection := state.DeletionProtection
-	if protection.IsNull() || protection.IsUnknown() {
+	if !kit.Known(protection) {
 		protection = types.BoolValue(true)
 	}
 
@@ -285,7 +290,7 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 
 	// Only deletion_protection changed: DSM has nothing to store.
-	if current.Description != nil && *current.Description == description {
+	if describedAs(current, description) {
 		setGroupState(ctx, &resp.State, resp.Identity, current, plan.DeletionProtection, &resp.Diagnostics)
 		return
 	}
@@ -301,7 +306,7 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 				updated = g
 			}
 
-			return found && g.Description != nil && *g.Description == description, err
+			return found && describedAs(g, description), err
 		},
 		NotStored: "The description reads back differently from the configuration.",
 	})
@@ -358,39 +363,28 @@ func (r *groupResource) ImportState(ctx context.Context, req resource.ImportStat
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("name"), path.Root("name"), req, resp)
 }
 
-// builtIn reports the groups DSM relies on, compared case-insensitively so the
-// guard errs towards refusing.
-func builtIn(name string) bool {
-	return dsmgroup.BuiltIn[strings.ToLower(name)]
+// describedAs reports whether DSM shows description for the group.
+func describedAs(g dsmgroup.Group, description string) bool {
+	return g.Description != nil && *g.Description == description
 }
 
-// deleteRefusal returns an error when the group must not be deleted. State
-// written before deletion_protection existed holds null, which protects.
+// deleteRefusal returns an error while deletion_protection is on; null, which
+// an import leaves until the next read, protects too.
 func deleteRefusal(state groupResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	name := state.Name.ValueString()
-
-	switch {
-	case builtIn(name):
-		diags.AddError("Built-in group is never deleted", builtInDetail(name))
-	case state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool():
-		diags.AddError("Deletion protection is on", kit.ProtectionDetail("group", name)+
+	if state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool() {
+		diags.AddError("Deletion protection is on", kit.ProtectionDetail("group", state.Name.ValueString())+
 			" Deleting a group removes it from every permission, privilege, speed limit and delegated role that names it.")
 	}
 
 	return diags
 }
 
-func builtInDetail(name string) string {
-	return fmt.Sprintf("DSM relies on the group %q, so the provider does not delete it. Remove it from Terraform with a removed block "+
-		"(lifecycle { destroy = false }) instead.", name)
-}
-
 // replaced reports whether DSM's group carries a different gid from the one in
 // state: same name, different object.
 func replaced(state groupResourceModel, g dsmgroup.Group) bool {
-	return !state.GID.IsNull() && !state.GID.IsUnknown() && *g.GID != state.GID.ValueInt64()
+	return kit.Known(state.GID) && *g.GID != state.GID.ValueInt64()
 }
 
 func replacedDetail(state groupResourceModel, g dsmgroup.Group) string {

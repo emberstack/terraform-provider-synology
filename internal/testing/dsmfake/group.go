@@ -13,16 +13,6 @@ const (
 
 // group serves SYNO.Core.Group the way DSM answers it. Callers hold f.mu.
 func (f *Fake) group(w http.ResponseWriter, method, rawName, rawDescription string) {
-	index := func(name string) int {
-		for i, g := range f.Groups {
-			if g["name"] == name {
-				return i
-			}
-		}
-
-		return -1
-	}
-
 	decodeString := func(raw string) (string, bool) {
 		var s string
 		return s, json.Unmarshal([]byte(raw), &s) == nil
@@ -51,7 +41,7 @@ func (f *Fake) group(w http.ResponseWriter, method, rawName, rawDescription stri
 		found := []map[string]any{}
 		missing := []map[string]any{}
 		for _, name := range names {
-			if i := index(name); i >= 0 {
+			if i := f.groupIndex(name); i >= 0 {
 				found = append(found, f.Groups[i])
 			} else {
 				// DSM lists unknown names under errors.
@@ -68,7 +58,7 @@ func (f *Fake) group(w http.ResponseWriter, method, rawName, rawDescription stri
 			return
 		}
 
-		if index(name) >= 0 {
+		if f.groupIndex(name) >= 0 {
 			replyFail(w, codeGroupExists)
 			return
 		}
@@ -86,7 +76,7 @@ func (f *Fake) group(w http.ResponseWriter, method, rawName, rawDescription stri
 			return
 		}
 
-		i := index(name)
+		i := f.groupIndex(name)
 		if i < 0 {
 			replyFail(w, codeGroupNotFound)
 			return
@@ -104,14 +94,13 @@ func (f *Fake) group(w http.ResponseWriter, method, rawName, rawDescription stri
 		}
 
 		for _, name := range names {
-			i := index(name)
+			i := f.groupIndex(name)
 			if i < 0 {
 				replyFail(w, codeGroupNotFound)
 				return
 			}
 
-			f.Groups = append(f.Groups[:i], f.Groups[i+1:]...)
-			f.dropPrincipal("group", name)
+			f.deleteGroup(i)
 		}
 
 		replyOK(w, map[string]any{})
@@ -123,13 +112,8 @@ func (f *Fake) RemoveGroup(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for i, g := range f.Groups {
-		if g["name"] == name {
-			f.Groups = append(f.Groups[:i], f.Groups[i+1:]...)
-			f.dropPrincipal("group", name)
-
-			return
-		}
+	if i := f.groupIndex(name); i >= 0 {
+		f.deleteGroup(i)
 	}
 }
 
@@ -143,24 +127,35 @@ func (f *Fake) ReplaceGroup(name string) {
 	f.replaceGroup(name)
 }
 
-// ReplaceGroupOnRead replaces a group right before the nth group get from
-// now answers (get reads the gid).
-func (f *Fake) ReplaceGroupOnRead(nth int, name string) {
+// replaceGroup is ReplaceGroup. Callers hold f.mu.
+func (f *Fake) replaceGroup(name string) {
+	if i := f.groupIndex(name); i >= 0 {
+		f.nextGID++
+		f.Groups[i]["gid"] = 65536 + f.nextGID
+		f.dropPrincipal("group", name)
+	}
+}
+
+// deleteGroup deletes the group at index i, with what DSM drops with it.
+// Callers hold f.mu.
+func (f *Fake) deleteGroup(i int) {
+	name, _ := f.Groups[i]["name"].(string)
+
+	f.Groups = append(f.Groups[:i], f.Groups[i+1:]...)
+	f.dropPrincipal("group", name)
+}
+
+// SetGroupDescriptionOnRead changes a group's description right before the nth
+// group get from now answers.
+func (f *Fake) SetGroupDescriptionOnRead(nth int, name, description string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.onRead("SYNO.Core.Group.get", nth, func() { f.replaceGroup(name) })
-}
-
-// replaceGroup is ReplaceGroup. Callers hold f.mu.
-func (f *Fake) replaceGroup(name string) {
-	for _, g := range f.Groups {
-		if g["name"] == name {
-			f.nextGID++
-			g["gid"] = 65536 + f.nextGID
-			f.dropPrincipal("group", name)
+	f.onRead("SYNO.Core.Group.get", nth, func() {
+		if i := f.groupIndex(name); i >= 0 {
+			f.Groups[i]["description"] = description
 		}
-	}
+	})
 }
 
 // Group returns a copy of the named group, or nil.
@@ -168,10 +163,8 @@ func (f *Fake) Group(name string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for _, g := range f.Groups {
-		if g["name"] == name {
-			return pick(g, "name", "gid", "description")
-		}
+	if i := f.groupIndex(name); i >= 0 {
+		return pick(f.Groups[i], "name", "gid", "description")
 	}
 
 	return nil

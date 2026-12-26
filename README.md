@@ -22,7 +22,7 @@ Terraform Registry shows the same pages for each release:
   need 1.12 or later, and actions 1.14 or later.
 - DSM 7.4.1. Other versions are not tested.
 - A DSM account in the `administrators` group, without 2-factor authentication.
-- HTTPS access to DSM.
+- Network access to DSM's Web API. Use HTTPS: an `http://` endpoint works too, but nothing encrypts it.
 - For a type that manages a DSM package's feature, such as Container Manager, that package.
 
 ## Quick start
@@ -71,10 +71,10 @@ The [provider page](docs/index.md#how-the-provider-behaves) has the details; in 
 - Objects that hold data, such as users, shared folders and iSCSI LUNs, have `deletion_protection`,
   true by default.
 - Passwords, keys and other secrets are write-only attributes (names ending in `_wo`): they never
-  reach state or a plan.
+  reach state or a plan. Importing a file, a container project or a script task does copy its
+  content into state.
 - Every resource is bound to the NAS it was created on or imported from, so an endpoint that now
   reaches another NAS cannot read, change or delete what is there.
-- Script tasks run code on DSM, so the provider manages them only after an explicit opt-in.
 
 ## Versions
 

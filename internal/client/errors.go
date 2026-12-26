@@ -9,8 +9,8 @@ import (
 
 // Every error type here renders API and method names, DSM codes, fixed text
 // and, where it helps, the name of the account or object involved. None
-// carries a secret, a URL or a response body, so their messages are safe to
-// show in diagnostics and logs.
+// carries a secret, a URL or text from a response, so their messages are safe
+// to show in diagnostics and logs.
 
 // commonErrorCodes are the codes every DSM Web API shares.
 var commonErrorCodes = map[int]string{
@@ -75,19 +75,22 @@ func codeMeaning(m Method, code int) string {
 	return commonErrorCodes[code]
 }
 
-// NotAdministrator reports whether err is DSM refusing a call with a session
-// because the signed-in account lacks administrator rights
-// (CodeNoPermission), on a method that gives the code no meaning of its own.
-func NotAdministrator(err error) bool {
-	var apiErr *APIError
-
-	return errors.As(err, &apiErr) && apiErr.Code == CodeNoPermission && apiErr.Meaning == notAdministrator
-}
-
 // isSessionCode reports the codes that mean the session is gone, after which
 // a new sign-in may help.
 func isSessionCode(code int) bool {
 	return code == 106 || code == 107 || code == 119
+}
+
+// isUnsettledCode reports the shared codes that do not say what became of the
+// request: unknown error, unstable or busy, and session loss, which DSM is
+// expected to report before acting but may not.
+func isUnsettledCode(code int) bool {
+	switch code {
+	case 100, 109, 110, 111, 117, 118:
+		return true
+	}
+
+	return isSessionCode(code)
 }
 
 // APIError is a DSM response with success=false.
@@ -132,9 +135,16 @@ type HTTPError struct {
 	Method     string
 	StatusCode int
 	Redirect   bool
+	// PlainHTTP marks a request a server refused with 400 over an http
+	// endpoint, as a port that serves HTTPS does.
+	PlainHTTP bool
 }
 
 func (e *HTTPError) Error() string {
+	if e.PlainHTTP {
+		return fmt.Sprintf("%s.%s failed: the server refused a plain HTTP request (HTTP %d); if the port in endpoint serves HTTPS, start endpoint with https://", e.API, e.Method, e.StatusCode)
+	}
+
 	if e.Redirect {
 		return fmt.Sprintf("%s.%s failed: DSM answered with a redirect (HTTP %d), which the provider never follows; point endpoint at the address DSM serves the Web API on", e.API, e.Method, e.StatusCode)
 	}
@@ -158,10 +168,9 @@ func (e *CrashError) Error() string {
 // underlying error is deliberately not kept, because Go's *url.Error quotes the
 // request URL.
 type TransportError struct {
-	API     string
-	Method  string
-	Cause   string
-	Timeout bool
+	API    string
+	Method string
+	Cause  TransportCause
 	// Sent reports whether the whole request was written before the failure,
 	// so DSM may have acted on it.
 	Sent bool
@@ -170,12 +179,19 @@ type TransportError struct {
 func (e *TransportError) Error() string {
 	hint := ""
 	switch e.Cause {
-	case "x509-unknown-authority", "x509-hostname", "x509-other":
-		hint = "; set ca_file to trust DSM's certificate, or insecure_skip_verify to skip the check"
-	case "tls-pin":
+	case CauseUnknownAuthority:
+		hint = "; trust DSM's certificate with ca_file, or pin its public key with tls_spki_sha256"
+	case CauseHostname:
+		hint = "; use a name DSM's certificate holds in endpoint, or pin its public key with tls_spki_sha256"
+	case CauseCertificate:
+		hint = "; DSM's certificate is expired or otherwise not valid: replace it, or pin its public key with tls_spki_sha256"
+	case CausePinMismatch:
 		hint = "; DSM's certificate public key matches none of tls_spki_sha256, so DSM's certificate changed or the connection reached another server"
-	case "dns", "connect":
+	case CauseNotTLS:
+		hint = "; the port in endpoint does not serve HTTPS: use DSM's HTTPS port, or an http:// endpoint"
+	case CauseDNS, CauseConnect:
 		hint = "; check endpoint"
+	default:
 	}
 
 	return fmt.Sprintf("%s.%s failed: cannot reach DSM (%s)%s", e.API, e.Method, e.Cause, hint)
@@ -219,14 +235,13 @@ func (e *UnsupportedAPIError) Error() string {
 // FormatMismatchError means DSM advertises a request format other than the one
 // the provider encodes for, so sending the request could store mangled values.
 type FormatMismatchError struct {
-	API        string
-	Method     string
-	Want       Format
-	Advertised string
+	API    string
+	Method string
+	Want   Format
 }
 
 func (e *FormatMismatchError) Error() string {
-	return fmt.Sprintf("%s.%s: DSM advertises request format %q, the provider encodes %s; refusing to send", e.API, e.Method, e.Advertised, e.Want)
+	return fmt.Sprintf("%s.%s: DSM advertises another request format than the %s one the provider encodes; refusing to send", e.API, e.Method, e.Want)
 }
 
 // AuthError is a failed DSM sign-in. Once returned, the client fails every
@@ -292,7 +307,8 @@ func (e *SessionLostError) Error() string {
 }
 
 // ErrorCode returns the DSM error code of the API call err reports, or 0. A
-// failed sign-in is an AuthError and has no code here.
+// rejected sign-in is an AuthError and has no code here, but the code DSM gave
+// any other request made for the call, such as a busy sign-in, shows through.
 func ErrorCode(err error) int {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
@@ -326,12 +342,7 @@ func OutcomeUnknown(err error) bool {
 	case errors.As(err, &httpErr):
 		return !httpErr.Redirect && httpErr.StatusCode >= 500
 	case errors.As(err, &apiErr):
-		// Unknown error, unstable or busy, and session loss, which DSM is
-		// expected to report before acting but may not.
-		switch apiErr.Code {
-		case 100, 106, 107, 109, 110, 111, 117, 118, 119:
-			return true
-		}
+		return isUnsettledCode(apiErr.Code)
 	}
 
 	return false
@@ -346,8 +357,10 @@ type SafeError interface {
 }
 
 // Transient reports whether a failed read may succeed if sent again soon: the
-// network or DSM was briefly unavailable or busy. A failure before sending
-// (resolving the API, signing in) and every refusal are not transient.
+// network or DSM was briefly unavailable or busy. No refusal is transient. A
+// failure before sending (fetching the API list, signing in) counts as its
+// cause does. That includes the password confirmation a write needs, so ask
+// this only about a read: OutcomeUnknown is the question for a write.
 func Transient(err error) bool {
 	var (
 		notSent      *NotSentError
@@ -359,25 +372,22 @@ func Transient(err error) bool {
 
 	switch {
 	case errors.As(err, &notSent):
-		return false
+		return Transient(notSent.Err)
 	case errors.As(err, &transportErr):
 		// A rejected certificate, a server that does not speak TLS, or a
 		// cancelled call stays that way however often it is retried.
 		switch transportErr.Cause {
-		case "x509-hostname", "x509-unknown-authority", "x509-other", "tls-pin", "not-tls", "canceled":
+		case CauseHostname, CauseUnknownAuthority, CauseCertificate, CausePinMismatch, CauseNotTLS, CauseCanceled:
 			return false
+		default:
+			return true
 		}
-
-		return true
 	case errors.As(err, &crashErr):
 		return true
 	case errors.As(err, &httpErr):
 		return !httpErr.Redirect && httpErr.StatusCode >= 500
 	case errors.As(err, &apiErr):
-		switch apiErr.Code {
-		case 100, 106, 107, 109, 110, 111, 117, 118, 119:
-			return true
-		}
+		return isUnsettledCode(apiErr.Code)
 	}
 
 	return false

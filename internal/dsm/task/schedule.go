@@ -25,8 +25,8 @@ var Frequencies = []string{FrequencyDaily, FrequencyWeekly, FrequencyMonthly, Fr
 // Weekdays are the days of the week, in DSM's numbering: 0 is Sunday.
 var Weekdays = []string{"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"}
 
-// WeeksOfMonth are the weeks a monthly schedule can name, in DSM's order.
-var WeeksOfMonth = []string{"first", "second", "third", "fourth", "fifth", "last"}
+// WeekOfMonthNames are the weeks a monthly schedule can name, in DSM's order.
+var WeekOfMonthNames = []string{"first", "second", "third", "fourth", "fifth", "last"}
 
 // DateRepeats are how a schedule on a date repeats, with DSM's codes.
 var DateRepeats = map[string]int64{"none": 0, "monthly": 1, "every_3_months": 5, "every_6_months": 3, "yearly": 2}
@@ -34,8 +34,9 @@ var DateRepeats = map[string]int64{"none": 0, "monthly": 1, "every_3_months": 5,
 // DateRepeatNames lists DateRepeats in DSM's order.
 var DateRepeatNames = []string{"none", "monthly", "every_3_months", "every_6_months", "yearly"}
 
-// RepeatMinutes are the minute intervals DSM offers a script task.
-var RepeatMinutes = []int64{1, 5, 10, 15, 20, 30}
+// repeatMinuteChoices are the minute intervals DSM's UI offers a script task.
+// The UI sends the list with every schedule; DSM stores other intervals too.
+var repeatMinuteChoices = []int64{1, 5, 10, 15, 20, 30}
 
 const (
 	weekdayDaily  = 1001
@@ -45,7 +46,9 @@ const (
 	dateLayout = "2006-01-02"
 )
 
-// Schedule is when a scheduled task runs, in the shapes DSM's UI offers.
+// Schedule is when a scheduled task runs. Its frequencies are the shapes DSM's
+// UI offers; its numbers may be any that are not negative, as DSM stores them
+// unchecked, except a RepeatUntilHour before Hour.
 type Schedule struct {
 	// Frequency is daily, weekly or monthly on days of the week, or date: on
 	// a date, repeated by DateRepeat.
@@ -61,25 +64,27 @@ type Schedule struct {
 	Hour       int64
 	Minute     int64
 	// RepeatMinutes and RepeatHours repeat the task on its days, from Hour,
-	// until RepeatUntilHour; zero means no repeat. At most one is set.
+	// until RepeatUntilHour; zero means no repeat.
 	RepeatMinutes   int64
 	RepeatHours     int64
 	RepeatUntilHour int64
 }
 
-// Problem is a schedule value the provider refuses, with the attribute it
-// concerns.
-type Problem struct {
+// ScheduleProblem is a schedule value the provider refuses, with the attribute
+// it concerns.
+type ScheduleProblem struct {
 	Attribute string
 	Message   string
 }
 
-// Validate returns every problem with s; none means Encode will accept it.
-func (s Schedule) Validate() []Problem {
-	var out []Problem
+// Validate returns every problem with s; none means Encode will accept it. Of
+// the numbers it refuses only what DSM changes: it stores hour -1 as
+// 4294967295, and raises the last hour of a repeat to the first hour.
+func (s Schedule) Validate() []ScheduleProblem {
+	var out []ScheduleProblem
 
 	add := func(attr, format string, args ...any) {
-		out = append(out, Problem{Attribute: attr, Message: fmt.Sprintf(format, args...)})
+		out = append(out, ScheduleProblem{Attribute: attr, Message: fmt.Sprintf(format, args...)})
 	}
 
 	if !slices.Contains(Frequencies, s.Frequency) {
@@ -110,8 +115,8 @@ func (s Schedule) Validate() []Problem {
 	}
 
 	for _, w := range s.WeeksOfMonth {
-		if !slices.Contains(WeeksOfMonth, w) {
-			add("weeks_of_month", "%q is not a week of the month; use %s", w, strings.Join(WeeksOfMonth, ", "))
+		if !slices.Contains(WeekOfMonthNames, w) {
+			add("weeks_of_month", "%q is not a week of the month; use %s", w, strings.Join(WeekOfMonthNames, ", "))
 		}
 	}
 
@@ -129,40 +134,31 @@ func (s Schedule) Validate() []Problem {
 		add("date_repeat", "applies to frequency date only; leave it none")
 	}
 
-	if s.Hour < 0 || s.Hour > 23 {
-		add("hour", "must be 0 to 23")
-	}
-
-	if s.Minute < 0 || s.Minute > 59 {
-		add("minute", "must be 0 to 59")
-	}
-
-	switch {
-	case s.RepeatMinutes != 0 && s.RepeatHours != 0:
-		add("repeat_every_hours", "conflicts with repeat_every_minutes; set one")
-	case s.RepeatMinutes != 0:
-		if !slices.Contains(RepeatMinutes, s.RepeatMinutes) {
-			add("repeat_every_minutes", "must be one of 1, 5, 10, 15, 20 or 30")
-		}
-
-		if s.Minute != 0 {
-			add("minute", "must be 0 with repeat_every_minutes: the repeats start on the hour")
-		}
-
-		if s.RepeatUntilHour < s.Hour || s.RepeatUntilHour > 23 {
-			add("repeat_until_hour", "must be from hour (%d) to 23", s.Hour)
-		}
-	case s.RepeatHours != 0:
-		if s.RepeatHours < 1 || s.Hour+s.RepeatHours > 23 {
-			add("repeat_every_hours", "must be from 1 to %d, so that a repeat falls on the same day", 23-s.Hour)
-		} else if s.RepeatUntilHour < s.Hour || s.RepeatUntilHour > 23 || (s.RepeatUntilHour-s.Hour)%s.RepeatHours != 0 {
-			add("repeat_until_hour", "must be one of the repeat hours: hour (%d) plus a multiple of %d, up to 23", s.Hour, s.RepeatHours)
-		}
-	case s.RepeatUntilHour != s.Hour && s.RepeatUntilHour != 0:
+	if !s.repeats() && s.RepeatUntilHour != s.Hour && s.RepeatUntilHour != 0 {
 		add("repeat_until_hour", "applies with repeat_every_minutes or repeat_every_hours only")
 	}
 
+	for _, n := range []struct {
+		attr  string
+		value int64
+	}{
+		{"hour", s.Hour}, {"minute", s.Minute}, {"repeat_every_minutes", s.RepeatMinutes},
+		{"repeat_every_hours", s.RepeatHours}, {"repeat_until_hour", s.RepeatUntilHour},
+	} {
+		if n.value < 0 {
+			add(n.attr, "must not be negative, which DSM stores as another number")
+		}
+	}
+
+	if s.repeats() && s.RepeatUntilHour < s.Hour {
+		add("repeat_until_hour", "must not be before hour %d, which DSM stores instead", s.Hour)
+	}
+
 	return out
+}
+
+func (s Schedule) repeats() bool {
+	return s.RepeatMinutes != 0 || s.RepeatHours != 0
 }
 
 // Encode returns the schedule object create and set send, with the keys DSM's
@@ -179,11 +175,11 @@ func (s Schedule) Encode() (map[string]any, error) {
 		"repeat_hour":              s.RepeatHours,
 		"last_work_hour":           s.Hour,
 		"monthly_week":             []string{},
-		"repeat_min_store_config":  RepeatMinutes,
+		"repeat_min_store_config":  repeatMinuteChoices,
 		"repeat_hour_store_config": repeatHourChoices(),
 	}
 
-	if s.RepeatMinutes != 0 || s.RepeatHours != 0 {
+	if s.repeats() {
 		out["last_work_hour"] = s.RepeatUntilHour
 	}
 
@@ -212,7 +208,7 @@ func (s Schedule) Encode() (map[string]any, error) {
 			out["repeat_date"] = weekdayMonth
 
 			weeks := make([]string, 0, len(s.WeeksOfMonth))
-			for _, w := range WeeksOfMonth {
+			for _, w := range WeekOfMonthNames {
 				if slices.Contains(s.WeeksOfMonth, w) {
 					weeks = append(weeks, w)
 				}
@@ -299,9 +295,8 @@ func DecodeSchedule(o dsm.Object) (Schedule, error) {
 	}
 
 	// DSM stores numbers its UI never offers, such as hour 24, a 7-minute
-	// repeat or both repeats; they are read as they are, so the plan shows
-	// them as a change and validation refuses to write them.
-	if s.RepeatMinutes != 0 || s.RepeatHours != 0 {
+	// repeat or both repeats; they are read as they are.
+	if s.repeats() {
 		s.RepeatUntilHour = last
 	}
 
@@ -334,7 +329,7 @@ func DecodeSchedule(o dsm.Object) (Schedule, error) {
 			}
 
 			for _, w := range weeks {
-				if !slices.Contains(WeeksOfMonth, w) {
+				if !slices.Contains(WeekOfMonthNames, w) {
 					return s, &ScheduleError{What: "it names an unknown week of the month"}
 				}
 			}
@@ -415,7 +410,7 @@ func (s Schedule) Equal(o Schedule) bool {
 // normalized orders days and weeks as DSM does and drops duplicates.
 func (s Schedule) normalized() Schedule {
 	s.DaysOfWeek = ordered(Weekdays, s.DaysOfWeek)
-	s.WeeksOfMonth = ordered(WeeksOfMonth, s.WeeksOfMonth)
+	s.WeeksOfMonth = ordered(WeekOfMonthNames, s.WeeksOfMonth)
 
 	return s
 }

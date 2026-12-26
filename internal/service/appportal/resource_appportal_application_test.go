@@ -6,17 +6,20 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
 const (
-	appAddr     = "synology_appportal_application.test"
-	optionsAddr = "synology_appportal_options.test"
-	fileStation = "SYNO.SDS.App.FileStation3.Instance"
+	appAddr      = "synology_appportal_application.test"
+	optionsAddr  = "synology_appportal_options.test"
+	fileStation  = "SYNO.SDS.App.FileStation3.Instance"
+	audioStation = "SYNO.SDS.AudioStation.Application"
 )
 
 func appConfig(f *dsmfake.Fake, body string) string {
@@ -79,9 +82,15 @@ func TestApplicationLifecycle(t *testing.T) {
 				ImportStateKind: resource.ImportBlockWithResourceIdentity,
 			},
 			{
-				// "" removes the alias.
+				// "" removes the alias, and nothing else is shown as changing.
 				Config: appConfig(f, "  alias = \"\"\n"),
-				Check:  resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(appAddr, "alias", ""), aliasIs(f, "")),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectKnownValue(appAddr, tfjsonpath.New("default_http_port"), knownvalue.Int64Exact(7000)),
+						plancheck.ExpectKnownValue(appAddr, tfjsonpath.New("default_https_port"), knownvalue.Int64Exact(7001)),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(appAddr, "alias", ""), aliasIs(f, "")),
 			},
 		},
 	})
@@ -91,6 +100,45 @@ func TestApplicationLifecycle(t *testing.T) {
 	}
 }
 
+// DSM may suggest no port for an application, and suggest one later. A plan made
+// before it does, for a change of the alias, must not promise that there is
+// none: the apply that finds one would then fail.
+func TestApplicationDefaultPortsAppear(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetAppDefaultPorts(fileStation, 0, 0)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		Steps: []resource.TestStep{
+			{
+				Config: appConfig(f, "  alias = \"tfacc-files\"\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(appAddr, "default_http_port"),
+					resource.TestCheckNoResourceAttr(appAddr, "default_https_port"),
+				),
+			},
+			{
+				PreConfig: func() { f.SetAppDefaultPorts(fileStation, 7000, 7001) },
+				Config:    appConfig(f, "  alias = \"tfacc-files-2\"\n"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(appAddr, tfjsonpath.New("default_http_port")),
+						plancheck.ExpectUnknownValue(appAddr, tfjsonpath.New("default_https_port")),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(appAddr, "alias", "tfacc-files-2"),
+					resource.TestCheckResourceAttr(appAddr, "default_http_port", "7000"),
+					resource.TestCheckResourceAttr(appAddr, "default_https_port", "7001"),
+				),
+			},
+		},
+	})
+}
+
 func TestApplicationRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -98,12 +146,10 @@ func TestApplicationRefusals(t *testing.T) {
 		config string
 		want   string
 	}{
-		"invalid alias":       {fmt.Sprintf("resource \"synology_appportal_application\" \"test\" {\n  application_id = %q\n  alias = \"-x\"\n}\n", fileStation), `An alias has 2-20 letters`},
+		"invalid alias":       {fmt.Sprintf("resource \"synology_appportal_application\" \"test\" {\n  application_id = %q\n  alias = \"a/b\"\n}\n", fileStation), `An alias has letters`},
 		"unknown application": {"resource \"synology_appportal_application\" \"test\" {\n  application_id = \"SYNO.SDS.Nothing\"\n  alias = \"tfacc-x\"\n}\n", `lists no application "SYNO.SDS.Nothing"`},
-		"DSM's own path": {fmt.Sprintf("resource \"synology_appportal_application\" \"test\" {\n  application_id = %q\n  alias = \"WebAPI\"\n}\n", fileStation),
-			`could take the requests the provider and DSM's users send there`},
-		"ports are not managed": {fmt.Sprintf("resource \"synology_appportal_application\" \"test\" {\n  application_id = %q\n  https_port = 7001\n}\n", fileStation),
-			`An argument named "https_port" is not expected here`},
+		"another application's alias": {fmt.Sprintf("resource \"synology_appportal_application\" \"test\" {\n  application_id = %q\n  alias = \"tfacc-taken\"\n}\n", fileStation),
+			`Application "Audio Station" uses the alias "tfacc-taken"`},
 	}
 
 	for name, tc := range cases {
@@ -111,6 +157,8 @@ func TestApplicationRefusals(t *testing.T) {
 			t.Parallel()
 
 			f := dsmfake.New(t)
+			f.SetApplication(audioStation, "Audio Station", "audio")
+			f.SetAppAlias(audioStation, "tfacc-taken")
 
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: acctest.FakeFactories(f),
@@ -118,6 +166,37 @@ func TestApplicationRefusals(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An application whose package was removed leaves the state; the
+// configuration that still names it is refused.
+func TestApplicationRemovedFromDSM(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetApplication(audioStation, "Audio Station", "audio")
+
+	config := acctest.FakeConfig(f, fmt.Sprintf("resource \"synology_appportal_application\" \"test\" {\n  application_id = %q\n}\n", audioStation))
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config, Check: resource.TestCheckResourceAttr(appAddr, "default_alias", "audio")},
+			{
+				PreConfig:    func() { f.RemoveApplication(audioStation) },
+				RefreshState: true,
+				Check: func(s *terraform.State) error {
+					if s.RootModule().Resources[appAddr] != nil {
+						return fmt.Errorf("the application is still in state")
+					}
+
+					return nil
+				},
+				// The plan the step makes after the refresh.
+				ExpectError: regexp.MustCompile(spaced(fmt.Sprintf(`lists no application %q`, audioStation))),
+			},
+		},
+	})
 }
 
 func TestApplicationAliasRefused(t *testing.T) {

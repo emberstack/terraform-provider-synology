@@ -1,14 +1,11 @@
 package region_test
 
 import (
-	"fmt"
 	"regexp"
-	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
-	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
@@ -21,26 +18,6 @@ const (
 	serverAPI   = "SYNO.Core.Region.NTP.Server"
 )
 
-func holds(f *dsmfake.Fake, api, key string, want any) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if got := f.Settings(api)[key]; fmt.Sprint(got) != fmt.Sprint(want) {
-			return fmt.Errorf("DSM %s %s = %v, want %v", api, key, got, want)
-		}
-
-		return nil
-	}
-}
-
-func sent(f *dsmfake.Fake, apiMethod string, want ...string) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if got := f.LastKeys(apiMethod); !slices.Equal(got, want) {
-			return fmt.Errorf("the last %s sent %v, want %v", apiMethod, got, want)
-		}
-
-		return nil
-	}
-}
-
 func TestTime(t *testing.T) {
 	t.Parallel()
 
@@ -48,7 +25,7 @@ func TestTime(t *testing.T) {
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		CheckDestroy:             holds(f, ntpAPI, "timezone", "Helsinki"),
+		CheckDestroy:             acctest.FakeHolds(f, ntpAPI, "timezone", "Helsinki"),
 		Steps: []resource.TestStep{
 			{
 				// The whole form travels, with DSM's formats; never the clock.
@@ -57,9 +34,9 @@ func TestTime(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_time.test", "id", "time"),
 					resource.TestCheckResourceAttr("synology_time.test", "ntp_server", "time.google.com"),
-					holds(f, ntpAPI, "timezone", "Helsinki"),
-					holds(f, ntpAPI, "date_format", "Y-m-d"),
-					sent(f, ntpAPI+".set", "date_format", "enable_ntp", "server", "time_format", "timezone"),
+					acctest.FakeHolds(f, ntpAPI, "timezone", "Helsinki"),
+					acctest.FakeHolds(f, ntpAPI, "date_format", "Y-m-d"),
+					acctest.FakeSent(f, ntpAPI+".set", "date_format", "enable_ntp", "server", "time_format", "timezone"),
 				),
 			},
 			{
@@ -69,7 +46,7 @@ resource "synology_time" "test" {
   ntp_server = "pool.ntp.org"
 }
 `),
-				Check: holds(f, ntpAPI, "server", "pool.ntp.org"),
+				Check: acctest.FakeHolds(f, ntpAPI, "server", "pool.ntp.org"),
 			},
 			{ResourceName: "synology_time.test", ImportState: true, ImportStateId: "time", ImportStateVerify: true},
 			{ResourceName: "synology_time.test", ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity},
@@ -107,7 +84,7 @@ resource "synology_time" "test" {
   ntp_server = "pool.ntp.org"
 }
 `),
-				Check: holds(f, ntpAPI, "enable_ntp", "ntp"),
+				Check: acctest.FakeHolds(f, ntpAPI, "enable_ntp", "ntp"),
 			},
 		},
 	})
@@ -144,10 +121,10 @@ resource "synology_region" "test" {
 `),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_region.test", "language", "def"),
-					holds(f, languageAPI, "maillang", "fre"),
-					holds(f, ntpAPI, "date_format", "Y/m/d"),
-					sent(f, languageAPI+".set", "codepage", "language", "maillang"),
-					sent(f, formatAPI+".set", "date_format", "time_format"),
+					acctest.FakeHolds(f, languageAPI, "maillang", "fre"),
+					acctest.FakeHolds(f, ntpAPI, "date_format", "Y/m/d"),
+					acctest.FakeSent(f, languageAPI+".set", "codepage", "language", "maillang"),
+					acctest.FakeSent(f, formatAPI+".set", "date_format", "time_format"),
 				),
 			},
 			{ResourceName: "synology_region.test", ImportState: true, ImportStateId: "region", ImportStateVerify: true},
@@ -180,7 +157,7 @@ func TestTimeServer(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: acctest.FakeConfig(f, `resource "synology_time_server" "test" { enabled = true }`),
-				Check:  holds(f, serverAPI, "enable", true),
+				Check:  acctest.FakeHolds(f, serverAPI, "enable", true),
 			},
 			{ResourceName: "synology_time_server.test", ImportState: true, ImportStateId: "time_server", ImportStateVerify: true},
 			{ResourceName: "synology_time_server.test", ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity},
@@ -227,7 +204,7 @@ resource "synology_time" "test" {
 		Steps: []resource.TestStep{
 			{
 				Config: config,
-				Check:  holds(f, ntpAPI, "enable_ntp", "ntp"),
+				Check:  acctest.FakeHolds(f, ntpAPI, "enable_ntp", "ntp"),
 			},
 			{
 				// Switched to manual in DSM later: the next plan shows it.
@@ -236,16 +213,15 @@ resource "synology_time" "test" {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("synology_time.test", plancheck.ResourceActionUpdate)},
 				},
-				Check: holds(f, ntpAPI, "enable_ntp", "ntp"),
+				Check: acctest.FakeHolds(f, ntpAPI, "enable_ntp", "ntp"),
 			},
 		},
 	})
 }
 
-// A manual-mode DSM whose zone already matches: nothing needs writing, but
-// the resource keeps DSM on NTP, so the check's refusal is an error, not
-// "the change took effect".
-func TestTimeManualModeMatchingZoneRefused(t *testing.T) {
+// A manual-mode DSM whose zone already matches needs no write, so nothing
+// would switch it to NTP and the resource applies.
+func TestTimeManualModeMatchingZone(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -254,12 +230,128 @@ func TestTimeManualModeMatchingZoneRefused(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
-			Config:      acctest.FakeConfig(f, `resource "synology_time" "test" { timezone = "Athens" }`),
-			ExpectError: regexp.MustCompile(`DSM keeps time manually`),
+			Config: acctest.FakeConfig(f, `resource "synology_time" "test" { timezone = "Athens" }`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr("synology_time.test", "ntp_server"),
+				acctest.FakeCalls(f, ntpAPI+".set", 0),
+				acctest.FakeHolds(f, ntpAPI, "enable_ntp", "manual"),
+			),
 		}},
 	})
+}
 
-	if n := f.Calls(ntpAPI + ".set"); n != 0 {
-		t.Errorf("%d set calls; a refused configuration writes nothing", n)
+// A reply without part of the time form reads, and a configuration it still
+// shows plans nothing. A change is refused before anything is sent, because
+// the form travels whole, until DSM answers the field again.
+func TestTimeIncompleteReply(t *testing.T) {
+	t.Parallel()
+
+	for key, had := range map[string]string{
+		"enable_ntp": "ntp", "server": "time.google.com", "date_format": "m/d/Y", "time_format": "H:i",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			zone := func(name string) string {
+				return acctest.FakeConfig(f, `resource "synology_time" "test" { timezone = "`+name+`" }`)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: zone("Helsinki"), Check: acctest.FakeCalls(f, ntpAPI+".set", 1)},
+					{
+						PreConfig: func() { f.ChangeSetting(ntpAPI, key, nil) },
+						Config:    zone("Helsinki"),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+						},
+					},
+					{
+						Config:      zone("Athens"),
+						ExpectError: regexp.MustCompile(`its\s+reply\s+lacks\s+` + key + `;\s+nothing\s+was\s+sent`),
+					},
+					{
+						// The refused write left the fake as it was.
+						PreConfig: func() {
+							if n := f.Calls(ntpAPI + ".set"); n != 1 {
+								t.Errorf("%d set calls, want the first step's only", n)
+							}
+
+							f.ChangeSetting(ntpAPI, key, had)
+						},
+						Config: zone("Athens"),
+						Check: resource.ComposeAggregateTestCheckFunc(
+							acctest.FakeHolds(f, ntpAPI, "timezone", "Athens"),
+							acctest.FakeHolds(f, ntpAPI, key, had),
+							acctest.FakeCalls(f, ntpAPI+".set", 2),
+						),
+					},
+				},
+			})
+		})
 	}
+}
+
+// The languages and the formats travel each as a whole group. A setting DSM's
+// reply lacks reads as null and stops only a write of its own group, but a
+// change of both groups sends neither.
+func TestRegionIncompleteReply(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	config := func(language, dateFormat string) string {
+		return acctest.FakeConfig(f, `
+resource "synology_region" "test" {
+  notification_language = "`+language+`"
+  date_format           = "`+dateFormat+`"
+}
+`)
+	}
+	calls := func(languages, formats int) resource.TestCheckFunc {
+		return resource.ComposeAggregateTestCheckFunc(
+			acctest.FakeCalls(f, languageAPI+".set", languages),
+			acctest.FakeCalls(f, formatAPI+".set", formats),
+		)
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config("fre", "Y/m/d"), Check: calls(1, 1)},
+			{
+				PreConfig:   func() { f.ChangeSetting(languageAPI, "codepage", nil) },
+				Config:      config("ger", "Y/m/d"),
+				ExpectError: regexp.MustCompile(`its\s+reply\s+lacks\s+codepage`),
+			},
+			{
+				// The formats are whole.
+				Config: config("fre", "Y-m-d"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("synology_region.test", "codepage"),
+					calls(1, 2),
+				),
+			},
+			{
+				PreConfig: func() {
+					f.ChangeSetting(languageAPI, "codepage", "enu")
+					f.ChangeSetting(ntpAPI, "time_format", nil)
+				},
+				Config:      config("ger", "m/d/Y"),
+				ExpectError: regexp.MustCompile(`its\s+reply\s+lacks\s+time_format`),
+			},
+			{
+				// The languages, sent first, were whole and not sent either.
+				Config: config("fre", "Y-m-d"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("synology_region.test", "time_format"),
+					calls(1, 2),
+				),
+			},
+		},
+	})
 }

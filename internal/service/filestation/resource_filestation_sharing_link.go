@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -70,12 +69,11 @@ func (r *fileStationSharingLinkResource) Metadata(_ context.Context, req resourc
 
 func (r *fileStationSharingLinkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A File Station sharing link to a file or folder. DSM makes the link's URL from a random id, and anyone who " +
-			"has the URL can open a link that has no other protection: the id is a bearer secret. So a link must be protected, " +
-			"by a password or by DSM accounts, unless `public` is set to true deliberately; `id` and `url` are sensitive, and " +
-			"the resource is identified and imported by `path`, so the id never appears in an identity, an import block or a " +
-			"diagnostic. Terraform still keeps `id` and `url` in state, which must be protected like any secret store. One managed " +
-			"link per path: creating refuses a path that already has a File Station link (import it instead). Any change but the " +
+		Description: "A File Station sharing link to a file or folder. A password or DSM accounts protect it; a link with neither is " +
+			"public. DSM makes the link's URL from a random id, and anyone who has the URL can open a public link: the id is a " +
+			"bearer secret. So `id` and `url` are sensitive, and the resource is identified and imported by `path`: the id never " +
+			"appears in an identity, an import block or a diagnostic. Terraform still keeps `id` and `url` in state, which must be " +
+			"protected like any secret store. One managed link per path: creating refuses a path that already has a File Station link (import it instead). Any change but the " +
 			"path is made in place; a new path makes a new link, with a new URL, and so does account protection that leaves out every " +
 			"user or every group DSM's link lists, since DSM keeps an account list an edit sends empty. Deleting removes the link; " +
 			"the file or folder stays. A link whose file or folder is renamed or moved outside Terraform keeps its path and reads as `broken`.",
@@ -93,7 +91,8 @@ func (r *fileStationSharingLinkResource) Schema(_ context.Context, _ resource.Sc
 			},
 			"password_wo": schema.StringAttribute{
 				Description: "Password to open the link, write-only: Terraform never stores it in plan or state, and DSM never shows " +
-					"it again. Sent on create, whenever `password_wo_version` changes, and when the link becomes password-protected.",
+					"it again. Sent on create, whenever `password_wo_version` changes, and when the link becomes password-protected. " +
+					"Not to be combined with `allowed_users`, `allowed_groups` or `public = true`.",
 				Optional:  true,
 				Sensitive: true,
 				WriteOnly: true,
@@ -103,21 +102,22 @@ func (r *fileStationSharingLinkResource) Schema(_ context.Context, _ resource.Sc
 				Optional:    true,
 			},
 			"allowed_users": schema.SetAttribute{
-				Description: "DSM users who may open the link after signing in. With `allowed_groups`, protects the link by account.",
+				Description: "DSM users who may open the link after signing in. With `allowed_groups`, protects the link by account. " +
+					"With neither list and no `password_wo`, the link is public.",
 				ElementType: types.StringType,
 				Optional:    true,
 			},
 			"allowed_groups": schema.SetAttribute{
-				Description: "DSM groups whose members may open the link after signing in.",
+				Description: "DSM groups whose members may open the link after signing in. See `allowed_users`.",
 				ElementType: types.StringType,
 				Optional:    true,
 			},
 			"public": schema.BoolAttribute{
-				Description: "Set to true to share without a password or account: anyone with the URL opens the link. Defaults to false. " +
-					"Set exactly one protection: `password_wo`, `allowed_users` and `allowed_groups`, or `public = true`.",
+				Description: "Whether the link has no protection, so that anyone with the URL opens it. Left out, it is true when neither " +
+					"`password_wo` nor `allowed_users` or `allowed_groups` is set, and false otherwise. When set, it has to agree " +
+					"with them: true without any of them, false with one.",
 				Optional: true,
 				Computed: true,
-				Default:  booldefault.StaticBool(false),
 			},
 			"available_from": schema.StringAttribute{
 				Description: "When the link starts working, as `YYYY-MM-DD HH:MM:SS` in DSM's time zone. Unset, it works at once.",
@@ -174,51 +174,68 @@ func (r *fileStationSharingLinkResource) ValidateConfig(ctx context.Context, req
 		return
 	}
 
-	if !config.Path.IsNull() && !config.Path.IsUnknown() {
+	if kit.Known(config.Path) {
 		if why := client.CheckNASPath(config.Path.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(path.Root("path"), "Invalid path", "path "+why+".")
 		}
 	}
 
-	password, accounts := !config.PasswordWO.IsNull(), !config.AllowedUsers.IsNull() || !config.AllowedGroups.IsNull()
-	public := config.Public.ValueBool()
+	// A value that is not known yet can still turn out null: it conflicts with
+	// nothing, and may be the protection that is set. Terraform validates again
+	// at apply, when every value is known.
+	undecided := config.PasswordWO.IsUnknown() || config.AllowedUsers.IsUnknown() || config.AllowedGroups.IsUnknown()
 
-	switch n := countTrue(password, accounts, public); {
+	switch n := countTrue(kit.Known(config.PasswordWO), kit.Known(config.AllowedUsers) || kit.Known(config.AllowedGroups), config.Public.ValueBool()); {
 	case n > 1:
-		resp.Diagnostics.AddError("Conflicting protection", "Set exactly one protection: password_wo, allowed_users and allowed_groups, or public = true.")
-	case n == 0 && !config.Public.IsUnknown() && !config.PasswordWO.IsUnknown():
-		resp.Diagnostics.AddError("Missing protection",
-			"A sharing link's URL opens it for anyone who has it, so protect it with password_wo, or with allowed_users or allowed_groups. "+
-				"Set public = true to share without protection deliberately.")
+		resp.Diagnostics.AddError("Conflicting protection", "Set at most one of password_wo, allowed_users and allowed_groups, or public = true.")
+	case n == 0 && !undecided && kit.Known(config.Public):
+		// DSM has no such link: it would read back as public.
+		resp.Diagnostics.AddAttributeError(path.Root("public"), "Conflicting protection",
+			"public = false needs password_wo, allowed_users or allowed_groups: a link without any of them is public. Set one, or leave public out.")
 	}
 
-	switch {
-	case password && config.PasswordWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo_version"), "Missing password_wo_version",
-			"password_wo is never stored, so the provider sends it only when password_wo_version changes. Set it, for example to 1.")
-	case !password && !config.PasswordWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo_version"), "password_wo_version without password_wo", "password_wo_version only applies to password_wo.")
-	}
+	// Without a password DSM answers success, and makes no link on a create and
+	// keeps the link as it was on an edit.
+	kit.CheckSecretVersion("password_wo", config.PasswordWO, config.PasswordWOVersion, &resp.Diagnostics)
 
 	for name, set := range map[string]types.Set{"allowed_users": config.AllowedUsers, "allowed_groups": config.AllowedGroups} {
-		if !set.IsNull() && !set.IsUnknown() && len(set.Elements()) == 0 {
+		if kit.Known(set) && len(set.Elements()) == 0 {
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Empty list", name+" must name at least one account, or be left out.")
 		}
 	}
 
 	for name, v := range map[string]types.String{"available_from": config.AvailableFrom, "expires_at": config.ExpiresAt} {
-		if v.IsNull() || v.IsUnknown() {
+		if !kit.Known(v) {
 			continue
 		}
 
-		if _, err := time.Parse(linkTimeLayout, v.ValueString()); err != nil {
+		// time.Parse also takes a one-digit hour and fractional seconds, which
+		// DSM's list never shows back.
+		if t, err := time.Parse(linkTimeLayout, v.ValueString()); err != nil || t.Format(linkTimeLayout) != v.ValueString() {
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Invalid date", name+" must be YYYY-MM-DD HH:MM:SS, such as 2030-12-31 23:59:59.")
 		}
 	}
 
-	if v := config.AccessLimit; !v.IsNull() && !v.IsUnknown() && (v.ValueInt64() < 1 || v.ValueInt64() > maxAccessLimit) {
+	// DSM turns a larger limit into 0, which is no limit at all.
+	if v := config.AccessLimit; kit.Known(v) && (v.ValueInt64() < 1 || v.ValueInt64() > maxAccessLimit) {
 		resp.Diagnostics.AddAttributeError(path.Root("access_limit"), "Invalid access limit", fmt.Sprintf("access_limit must be 1 to %d; leave it out for no limit.", maxAccessLimit))
 	}
+}
+
+// impliedPublic is what public is when the configuration leaves it out: true
+// for a link without a protection, by the same attributes settings goes by,
+// and unknown while one of them can still turn out set. It goes by
+// password_wo_version because password_wo can be unknown in every plan, as one
+// from an ephemeral resource is.
+func impliedPublic(config fileStationSharingLinkResourceModel) types.Bool {
+	switch {
+	case kit.Known(config.PasswordWOVersion), kit.Known(config.AllowedUsers), kit.Known(config.AllowedGroups):
+		return types.BoolValue(false)
+	case config.PasswordWOVersion.IsUnknown(), config.AllowedUsers.IsUnknown(), config.AllowedGroups.IsUnknown():
+		return types.BoolUnknown()
+	}
+
+	return types.BoolValue(true)
 }
 
 func countTrue(bs ...bool) int {
@@ -234,12 +251,27 @@ func countTrue(bs ...bool) int {
 }
 
 func (r *fileStationSharingLinkResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
 		return
 	}
 
-	var plan, state fileStationSharingLinkResourceModel
+	var plan, config, state fileStationSharingLinkResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if config.Public.IsNull() {
+		plan.Public = impliedPublic(config)
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("public"), plan.Public)...)
+	}
+
+	if req.State.Raw.IsNull() {
+		return
+	}
+
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
 	if resp.Diagnostics.HasError() {
@@ -264,7 +296,7 @@ func (r *fileStationSharingLinkResource) ModifyPlan(ctx context.Context, req res
 // accounts state does not show: DSM's link is read, not state.
 func (r *fileStationSharingLinkResource) replaceForEmptyList(ctx context.Context, plan, state fileStationSharingLinkResourceModel, resp *resource.ModifyPlanResponse) {
 	if r.data == nil || plan.AllowedUsers.IsUnknown() || plan.AllowedGroups.IsUnknown() || plan.PasswordWOVersion.IsUnknown() ||
-		!plan.PasswordWOVersion.IsNull() || (plan.AllowedUsers.IsNull() && plan.AllowedGroups.IsNull()) || !known(state.ID) {
+		!plan.PasswordWOVersion.IsNull() || (plan.AllowedUsers.IsNull() && plan.AllowedGroups.IsNull()) || !kit.Known(state.ID) {
 		return
 	}
 
@@ -285,14 +317,6 @@ func (r *fileStationSharingLinkResource) replaceForEmptyList(ctx context.Context
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root(name))
 		}
 	}
-}
-
-func known(v interface {
-	IsNull() bool
-	IsUnknown() bool
-},
-) bool {
-	return !v.IsNull() && !v.IsUnknown()
 }
 
 func linkSettingsEqual(a, b fileStationSharingLinkResourceModel) bool {
@@ -323,49 +347,28 @@ func (r *fileStationSharingLinkResource) settings(ctx context.Context, m fileSta
 	return s
 }
 
-// shows reports whether DSM's link l holds settings s.
-func shows(l dsmfilestation.Link, s dsmfilestation.LinkSettings) bool {
+// linkHolds reports whether DSM's link l holds settings s.
+func linkHolds(l dsmfilestation.Link, s dsmfilestation.LinkSettings) bool {
 	users, groups := slices.Clone(l.Users), slices.Clone(l.Groups)
 	slices.Sort(users)
 	slices.Sort(groups)
 
-	ok := ptrString(l.Protect) == s.Protect && ptrString(l.DateAvailable) == s.DateAvailable && ptrString(l.DateExpired) == s.DateExpired &&
+	ok := dsm.Deref(l.Protect) == s.Protect && dsm.Deref(l.DateAvailable) == s.DateAvailable && dsm.Deref(l.DateExpired) == s.DateExpired &&
 		l.ExpireTimes != nil && *l.ExpireTimes == s.ExpireTimes
 
 	switch s.Protect {
 	case dsmfilestation.ProtectPassword:
 		return ok && l.HasPassword != nil && *l.HasPassword
 	case dsmfilestation.ProtectUser:
-		return ok && slices.Equal(users, nonNil(s.Users)) && slices.Equal(groups, nonNil(s.Groups))
+		return ok && slices.Equal(users, s.Users) && slices.Equal(groups, s.Groups)
 	}
 
 	return ok
 }
 
-func ptrString(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
-}
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-
-	return s
-}
-
-// password returns password_wo from the configuration.
-func password(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) client.Secret {
-	v := writeOnlyValue(ctx, config, "password_wo", diags)
-	if v.IsNull() || v.IsUnknown() || v.ValueString() == "" {
-		return client.Secret{}
-	}
-
-	return client.NewSecret(v.ValueString())
+// linkPassword returns password_wo from the configuration, or the zero Secret.
+func linkPassword(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) client.Secret {
+	return client.NewSecret(writeOnlyValue(ctx, config, "password_wo", diags).ValueString())
 }
 
 // pathLinks returns DSM's File Station links on p.
@@ -373,7 +376,7 @@ func pathLinks(links []dsmfilestation.Link, p string) []dsmfilestation.Link {
 	var out []dsmfilestation.Link
 
 	for _, l := range links {
-		if l.Path == p && (l.Project == nil || *l.Project == dsmfilestation.FileStationLinks) {
+		if l.Path == p && (l.Project == nil || *l.Project == dsmfilestation.ProjectFileStation) {
 			out = append(out, l)
 		}
 	}
@@ -385,7 +388,7 @@ func (r *fileStationSharingLinkResource) Create(ctx context.Context, req resourc
 	var plan fileStationSharingLinkResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	settings := r.settings(ctx, plan, &resp.Diagnostics)
-	secret := password(ctx, req.Config, &resp.Diagnostics)
+	secret := linkPassword(ctx, req.Config, &resp.Diagnostics)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -448,23 +451,30 @@ func (r *fileStationSharingLinkResource) Create(ctx context.Context, req resourc
 		l, found, err := dsmfilestation.FindLink(ctx, c, created.ID)
 		shown = l
 
-		return found && shows(l, settings), err
+		return found && linkHolds(l, settings), err
 	})
 
-	switch {
-	case readErr != nil:
-		kit.CreatedUnread(&resp.Diagnostics, "sharing link", p, readErr)
-		return
-	case shown.ID == "":
-		resp.Diagnostics.AddError("DSM accepted the link, but did not show it", fmt.Sprintf("DSM lists no new link to %q.", p))
-		return
+	// DSM made the link: a read-back that failed or does not show it leaves the
+	// link DSM answered the create with, so that state holds its id and the
+	// next apply can delete it.
+	listed := readErr == nil && shown.ID != ""
+	if !listed {
+		shown = created
 	}
 
 	r.setState(ctx, &resp.State, resp.Identity, plan, shown, &resp.Diagnostics)
 
+	if readErr != nil {
+		kit.AddError(&resp.Diagnostics, "Reading DSM sharing link after create", readErr)
+	}
+
 	switch {
 	case writeErr != nil:
 		kit.LostReply(&resp.Diagnostics, "sharing link", p, false)
+	case !listed:
+		resp.Diagnostics.AddError("DSM accepted the link, but did not show it",
+			fmt.Sprintf("DSM answered the create with a link to %q, but its list of links could not confirm it. It is saved as tainted: "+
+				"the next apply deletes it, if it is there, and creates it again.", p))
 	case !done:
 		kit.NotStored(&resp.Diagnostics, "sharing link", "protection, dates or access limit", false)
 	}
@@ -494,7 +504,7 @@ func (r *fileStationSharingLinkResource) Read(ctx context.Context, req resource.
 		found bool
 	)
 
-	if state.ID.IsNull() || state.ID.IsUnknown() {
+	if !kit.Known(state.ID) {
 		// An import knows the path only: exactly one link must be there.
 		onPath := pathLinks(links, state.Path.ValueString())
 		if len(onPath) > 1 {
@@ -521,10 +531,10 @@ func (r *fileStationSharingLinkResource) Read(ctx context.Context, req resource.
 
 	// DSM's protection becomes the attributes that ask for it; a password
 	// keeps its version, which nothing on DSM shows.
-	state.Public = types.BoolValue(ptrString(l.Protect) == dsmfilestation.ProtectNone)
+	state.Public = types.BoolValue(dsm.Deref(l.Protect) == dsmfilestation.ProtectNone)
 	state.AllowedUsers, state.AllowedGroups = types.SetNull(types.StringType), types.SetNull(types.StringType)
 
-	switch ptrString(l.Protect) {
+	switch dsm.Deref(l.Protect) {
 	case dsmfilestation.ProtectUser:
 		state.AllowedUsers = nonEmptySet(l.Users, &resp.Diagnostics)
 		state.AllowedGroups = nonEmptySet(l.Groups, &resp.Diagnostics)
@@ -598,8 +608,8 @@ func (r *fileStationSharingLinkResource) Update(ctx context.Context, req resourc
 	// password-protected.
 	var secret client.Secret
 	if settings.Protect == dsmfilestation.ProtectPassword &&
-		(!plan.PasswordWOVersion.Equal(state.PasswordWOVersion) || ptrString(l.Protect) != dsmfilestation.ProtectPassword || l.HasPassword == nil || !*l.HasPassword) {
-		secret = password(ctx, req.Config, &resp.Diagnostics)
+		(!plan.PasswordWOVersion.Equal(state.PasswordWOVersion) || dsm.Deref(l.Protect) != dsmfilestation.ProtectPassword || l.HasPassword == nil || !*l.HasPassword) {
+		secret = linkPassword(ctx, req.Config, &resp.Diagnostics)
 	}
 
 	writeErr := dsmfilestation.EditLink(ctx, c, l.ID, settings, secret)
@@ -626,7 +636,7 @@ func (r *fileStationSharingLinkResource) Update(ctx context.Context, req resourc
 			l, found, err := dsmfilestation.FindLink(ctx, c, l.ID)
 			shown = l
 
-			return found && shows(l, settings), err
+			return found && linkHolds(l, settings), err
 		},
 		NotStored: fmt.Sprintf("The link to %q does not show the configured protection, dates or access limit.", p),
 	})
@@ -673,19 +683,8 @@ func (r *fileStationSharingLinkResource) Delete(ctx context.Context, req resourc
 }
 
 func (r *fileStationSharingLinkResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	p := req.ID
-	if p == "" && req.Identity != nil {
-		var identity pathIdentityModel
-		resp.Diagnostics.Append(req.Identity.Get(ctx, &identity)...)
-		p = identity.Path.ValueString()
-	}
-
-	if why := client.CheckNASPath(p); why != "" {
-		resp.Diagnostics.AddError("Invalid import path", "Import a sharing link by the path it shares, starting with its shared folder; it "+why+".")
-		return
-	}
-
-	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("path"), path.Root("path"), req, resp)
+	// Unlike a file or folder, a shared folder itself can be shared.
+	importBy(ctx, "path", client.CheckNASPath, req, resp)
 }
 
 // setState writes m with DSM's id, URL, status and kind of l.
@@ -697,8 +696,8 @@ func (r *fileStationSharingLinkResource) setState(ctx context.Context, state *tf
 	m.Status = types.StringPointerValue(l.Status)
 	m.IsFolder = types.BoolPointerValue(l.IsFolder)
 
-	if m.Public.IsNull() || m.Public.IsUnknown() {
-		m.Public = types.BoolValue(false)
+	if !kit.Known(m.Public) {
+		m.Public = types.BoolValue(dsm.Deref(l.Protect) == dsmfilestation.ProtectNone)
 	}
 
 	diags.Append(state.Set(ctx, m)...)

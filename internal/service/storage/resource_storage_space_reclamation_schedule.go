@@ -36,7 +36,7 @@ type storageSpaceReclamationScheduleResource struct {
 	data *kit.ProviderData
 }
 
-type reclaimModel struct {
+type storageSpaceReclamationScheduleResourceModel struct {
 	ID           types.String `tfsdk:"id"`
 	LimitRunTime types.Bool   `tfsdk:"limit_run_time"`
 	RunWindow    types.Map    `tfsdk:"run_window"`
@@ -74,20 +74,13 @@ func (r *storageSpaceReclamationScheduleResource) Configure(_ context.Context, r
 }
 
 func (r *storageSpaceReclamationScheduleResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config reclaimModel
+	var config storageSpaceReclamationScheduleResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	validateWindow(ctx, path.Root("run_window"), config.RunWindow, &resp.Diagnostics)
-
-	// DSM takes an empty window, but space would then never be reclaimed;
-	// Storage Manager refuses it too.
-	if emptyWindow(config.RunWindow) && !config.LimitRunTime.IsUnknown() && config.LimitRunTime.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("run_window"), "Empty run window",
-			"With limit_run_time = true, space would never be reclaimed: give run_window at least one hour.")
-	}
 }
 
 // ModifyPlan plans the setting the configuration leaves unset as unknown when
@@ -98,7 +91,7 @@ func (r *storageSpaceReclamationScheduleResource) ModifyPlan(ctx context.Context
 		return
 	}
 
-	var plan, config reclaimModel
+	var plan, config storageSpaceReclamationScheduleResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 
@@ -111,20 +104,24 @@ func (r *storageSpaceReclamationScheduleResource) ModifyPlan(ctx context.Context
 	}
 
 	if config.RunWindow.IsNull() {
-		plan.RunWindow = types.MapUnknown(types.SetType{ElemType: types.Int64Type})
+		plan.RunWindow = types.MapUnknown(hoursSetType)
 	}
 
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 }
 
-func (r *storageSpaceReclamationScheduleResource) toModel(rc dsmstorage.Reclaim, diags *diag.Diagnostics) reclaimModel {
-	window, ds := weekValue(rc.Plan)
+func (r *storageSpaceReclamationScheduleResource) toModel(rc dsmstorage.Reclaim, diags *diag.Diagnostics) storageSpaceReclamationScheduleResourceModel {
+	window, ds := weekValue(rc.Hours)
 	diags.Append(ds...)
 
-	return reclaimModel{ID: types.StringValue(reclaimGroup), LimitRunTime: types.BoolValue(rc.RunTimeOption == dsmstorage.RunSettingTime), RunWindow: window}
+	return storageSpaceReclamationScheduleResourceModel{
+		ID:           types.StringValue(reclaimGroup),
+		LimitRunTime: types.BoolValue(rc.RunTimeOption == dsmstorage.RunSettingTime),
+		RunWindow:    window,
+	}
 }
 
-func (r *storageSpaceReclamationScheduleResource) apply(ctx context.Context, config reclaimModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+func (r *storageSpaceReclamationScheduleResource) apply(ctx context.Context, config storageSpaceReclamationScheduleResourceModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
 	c := r.data.Client
 
 	var want dsmstorage.Reclaim
@@ -145,9 +142,9 @@ func (r *storageSpaceReclamationScheduleResource) apply(ctx context.Context, con
 			}
 
 			if !config.RunWindow.IsNull() {
-				w, ds := weekFrom(ctx, config.RunWindow)
+				hours, ds := weekFrom(ctx, config.RunWindow)
 				diags.Append(ds...)
-				want.Plan = w
+				want.Hours = hours
 			}
 
 			if diags.HasError() || want == current {
@@ -159,8 +156,8 @@ func (r *storageSpaceReclamationScheduleResource) apply(ctx context.Context, con
 		Shows: func(rc dsmstorage.Reclaim) bool { return rc == want },
 	})
 
-	// After an error, state stays as it was (nothing, on create): DSM's read
-	// would contradict the plan. The next refresh shows what DSM has.
+	// After an error, state stays as it was (nothing, on create). The next
+	// refresh shows what DSM has.
 	if !ok || diags.HasError() {
 		return
 	}
@@ -170,7 +167,7 @@ func (r *storageSpaceReclamationScheduleResource) apply(ctx context.Context, con
 }
 
 func (r *storageSpaceReclamationScheduleResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var config reclaimModel
+	var config storageSpaceReclamationScheduleResourceModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
@@ -192,7 +189,7 @@ func (r *storageSpaceReclamationScheduleResource) Read(ctx context.Context, _ re
 }
 
 func (r *storageSpaceReclamationScheduleResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var config reclaimModel
+	var config storageSpaceReclamationScheduleResourceModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, req.State.Raw)...)

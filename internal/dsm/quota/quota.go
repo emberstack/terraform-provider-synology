@@ -44,7 +44,7 @@ type Row struct {
 }
 
 // Get returns every shared-folder quota row of a user or group, in DSM's
-// order. A principal DSM does not have answers CodeNoPrincipal.
+// order. A principal DSM does not have answers CodeNotFound.
 func Get(ctx context.Context, c *client.Client, kind Kind, name string) ([]Row, error) {
 	params := client.Params{"name": name, "support_share_quota": true}
 	if kind == Group {
@@ -93,7 +93,7 @@ func Get(ctx context.Context, c *client.Client, kind Kind, name string) ([]Row, 
 				Share:        item.String("name"),
 				LimitMB:      item.Int("quota"),
 				GroupLimitMB: item.Int("group_limit"),
-				UsedMB:       float(item, "used"),
+				UsedMB:       item.Float("used"),
 				QuotaStatus:  v.String("quota_status"),
 			})
 		}
@@ -117,20 +117,6 @@ func Find(ctx context.Context, c *client.Client, kind Kind, name, share string) 
 	}
 
 	return Row{}, false, nil
-}
-
-func float(o dsm.Object, key string) *float64 {
-	raw, ok := o[key]
-	if !ok || string(raw) == "null" {
-		return nil
-	}
-
-	var f float64
-	if json.Unmarshal(raw, &f) != nil {
-		return nil
-	}
-
-	return &f
 }
 
 // Set sets a principal's quota on one shared folder, in MB; 0 removes it.

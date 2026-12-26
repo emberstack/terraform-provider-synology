@@ -28,10 +28,10 @@ resource "synology_media_indexing" "this" {
 
 ### Optional
 
-- `schedule_days` (Set of Number) In `schedule` mode, the days indexing runs: 0 (Sunday) to 6 (Saturday). Setting it while `schedule_mode` is, or stays, `always` is refused: DSM takes it only with schedule mode.
-- `schedule_hours` (Number) In `schedule` mode, how many hours indexing runs, 1-24. Setting it while `schedule_mode` is, or stays, `always` is refused: DSM takes it only with schedule mode.
+- `schedule_days` (Set of Number) In `schedule` mode, the days indexing runs: 0 (Sunday) to 6 (Saturday). DSM keeps it while `schedule_mode` is `always`; a change is then refused.
+- `schedule_hours` (Number) In `schedule` mode, how many hours indexing runs, 1-24. DSM keeps it while `schedule_mode` is `always`; a change is then refused.
 - `schedule_mode` (String) `always` indexes whenever files change; `schedule` only within the hours below.
-- `schedule_start_hour` (Number) In `schedule` mode, the hour indexing starts, 0-23. Setting it while `schedule_mode` is, or stays, `always` is refused: DSM takes it only with schedule mode.
+- `schedule_start_hour` (Number) In `schedule` mode, the hour indexing starts, 0-23. DSM keeps it while `schedule_mode` is `always`; a change is then refused.
 - `thumbnail_quality` (String) The quality of the thumbnails DSM makes: `normal` or `high`.
 
 ### Read-Only

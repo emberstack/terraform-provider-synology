@@ -110,6 +110,22 @@ func (f *Fake) serveSettings(w http.ResponseWriter, api, method string, form url
 	}
 }
 
+// settingsHandler serves the setting groups of apis with serveSettings.
+func settingsHandler(apis map[string]API) func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
+	return func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
+		api := key[:len(key)-len(method)-1]
+		if _, ok := apis[api]; !ok {
+			return false
+		}
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.serveSettings(w, api, method, form)
+
+		return true
+	}
+}
+
 // Settings returns a copy of the fake's setting group api, such as
 // "SYNO.ResourceMonitor.Setting", as get would answer it.
 func (f *Fake) Settings(api string) map[string]any {

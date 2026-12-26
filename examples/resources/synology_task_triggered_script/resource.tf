@@ -1,5 +1,4 @@
-# Needs allow_script_tasks in the provider block; root-owned tasks also
-# allow_root_tasks.
+# Runs at every boot, as root.
 resource "synology_task_triggered_script" "mount_remote" {
   name   = "mount-remote"
   owner  = "root"

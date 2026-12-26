@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -233,38 +234,83 @@ func TestACLTaintedIsReplaced(t *testing.T) {
 	}
 }
 
-// A path whose inheritance differs from the planned inherit_parent, such as
-// one an administrator locked down in DSM, is refused: the create would
-// switch inheritance without the plan showing it.
-func TestACLCreateRefusesInheritanceChange(t *testing.T) {
+// While inherit_parent is not set, a path that does not inherit, such as one an
+// administrator locked down in DSM, is refused: the default would switch
+// inheritance on without the plan showing it. One that inherits is written.
+func TestACLCreateWithDefaultInheritance(t *testing.T) {
 	t.Parallel()
 
-	for name, c := range map[string]struct {
-		dsm, planned bool
-	}{
-		"switched on":  {dsm: false, planned: true},
-		"switched off": {dsm: true, planned: false},
-	} {
+	for name, inheritParent := range map[string]string{"left out": "", "null": "inherit_parent = null"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFake(t)
-			f.SetACL("/media/films", c.dsm, nil)
+			f.SetACL("/media/films", false, nil)
+
+			config := acctest.FakeConfig(f, fmt.Sprintf(`
+resource "synology_acl" "test" {
+  path    = "/media/films"
+  entries = [%s]
+  %s
+}
+`, aliceRead, inheritParent))
 
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: acctest.FakeFactories(f),
-				Steps: []resource.TestStep{{
-					Config:      aclConfig(f, c.planned, aliceRead),
-					ExpectError: regexp.MustCompile(`(?s)inherit_parent.*import block`),
-				}},
-			})
+				Steps: []resource.TestStep{
+					{
+						Config:      config,
+						ExpectError: regexp.MustCompile(`(?s)Path inherits differently.*inherit_parent.*import[[:space:]]+block`),
+					},
+					{
+						PreConfig: func() {
+							if _, inherited := f.ACLExplicit("/media/films"); inherited || f.ACLSets() != 0 {
+								t.Errorf("after the refused create, DSM inherits %t with %d ACL writes; want false and none", inherited, f.ACLSets())
+							}
 
-			if _, inherited := f.ACLExplicit("/media/films"); inherited != c.dsm {
-				t.Errorf("inheritance was switched to %t by a create the plan showed as new", inherited)
+							f.SetACL("/media/films", true, nil)
+						},
+						Config: config,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							dsmACL(f, true, "user:tfacc-alice:allow"),
+							resource.TestCheckResourceAttr("synology_acl.test", "inherit_parent", "true"),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+// An inherit_parent the configuration sets is written whatever DSM has, by the
+// create and by an update that changes nothing else.
+func TestACLWritesConfiguredInheritance(t *testing.T) {
+	t.Parallel()
+
+	for name, before := range map[string]bool{"switched on": false, "switched off": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t)
+			f.SetACL("/media/films", before, nil)
+
+			step := func(inherit bool) resource.TestStep {
+				return resource.TestStep{
+					Config: aclConfig(f, inherit, aliceRead),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						dsmACL(f, inherit, "user:tfacc-alice:allow"),
+						resource.TestCheckResourceAttr("synology_acl.test", "inherit_parent", fmt.Sprint(inherit)),
+					),
+				}
 			}
 
-			if f.ACLSets() != 0 {
-				t.Errorf("%d ACL writes, want none", f.ACLSets())
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps:                    []resource.TestStep{step(!before), step(before)},
+			})
+
+			if n := f.ACLSets(); n != 2 {
+				t.Errorf("%d ACL writes, want 2 (the create and the update)", n)
 			}
 		})
 	}
@@ -313,7 +359,6 @@ func TestACLRefusals(t *testing.T) {
 	t.Parallel()
 
 	for _, c := range []struct{ path, entries, want string }{
-		{"/media", aliceRead, `names a shared folder's root`},
 		{"media/films", aliceRead, `Invalid path`},
 		{"/media/films", `{ principal_type = "user", type = "allow", permissions = ["read_data"] }`, `Missing principal`},
 		{"/media/films", `{ principal_type = "owner", principal = "x", type = "allow", permissions = ["read_data"] }`, `Unexpected principal`},
@@ -322,6 +367,8 @@ func TestACLRefusals(t *testing.T) {
 		{"/media/films", `{ principal_type = "user", principal = "tfacc-alice", type = "allow", permissions = ["fly"] }`, `Invalid permissions`},
 		{"/media/films", `{ principal_type = "user", principal = "tfacc-alice", type = "allow", permissions = [] }`, `Empty permissions`},
 		{"/media/films", `{ principal_type = "user", principal = "tfacc-alice", type = "allow", permissions = ["read_data"], applies_to = ["x"] }`, `Invalid applies_to`},
+		{"/media/films", `{ principal_type = "user", principal = "tfacc-alice", type = "allow", permissions = ["read_data"], applies_to = [] }`, `Empty applies_to`},
+		{"/media/films", strings.Repeat(`{ principal_type = "everyone", type = "allow", permissions = ["read_data"] },`, 201), `Too many entries`},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			t.Parallel()
@@ -351,8 +398,6 @@ func TestACLApplyRefusals(t *testing.T) {
 	for _, c := range []struct{ path, entries, want string }{
 		{"/media/none", aliceRead, `No such path`},
 		{"/nothere/films", aliceRead, `No such shared folder`},
-		{"/media/films", `{ principal_type = "everyone", type = "deny", permissions = ["read_data", "write_data"] }`, `would deny the provider.s account`},
-		{"/media/films", `{ principal_type = "user", principal = "tfacc-nobody", type = "allow", permissions = ["read_data"] }`, `no such user or[[:space:]]+group`},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			t.Parallel()
@@ -376,6 +421,96 @@ resource "synology_acl" "test" {
 				t.Fatal("a refused ACL was written")
 			}
 		})
+	}
+}
+
+// An entry naming a user DSM does not have fails the task that applies the ACL,
+// which is the write's error, and nothing is stored.
+func TestACLUnknownPrincipal(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      aclConfig(f, true, `{ principal_type = "user", principal = "tfacc-nobody", type = "allow", permissions = ["read_data"] }`),
+			ExpectError: regexp.MustCompile(`(?s)Writing DSM ACL.*no[[:space:]]+such[[:space:]]+user[[:space:]]+or[[:space:]]+group`),
+		}},
+	})
+
+	if entries, _ := f.ACLExplicit("/media/films"); len(entries) != 0 {
+		t.Errorf("DSM holds %v, want no explicit entry", entries)
+	}
+
+	if f.ACLSets() != 1 || !f.ACLTasksStopped() {
+		t.Errorf("%d ACL writes, tasks all stopped %t; want 1, its failed task ended", f.ACLSets(), f.ACLTasksStopped())
+	}
+}
+
+// Entries that deny the account the provider signs in with are written like any
+// others.
+func TestACLDeniesSignInAccount(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		principal func(*dsmfake.Fake) string
+		want      func(*dsmfake.Fake) string
+	}{
+		"as everyone": {
+			func(*dsmfake.Fake) string { return `principal_type = "everyone"` },
+			func(*dsmfake.Fake) string { return "everyone:Everyone:deny" },
+		},
+		"by name": {
+			func(f *dsmfake.Fake) string {
+				return fmt.Sprintf("principal_type = \"user\"\n      principal = %q", f.Username)
+			},
+			func(f *dsmfake.Fake) string { return "user:" + f.Username + ":deny" },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t)
+			f.Users = append(f.Users, map[string]any{"name": f.Username, "uid": 1026})
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config: aclConfig(f, true, fmt.Sprintf(`
+    {
+      %s
+      type        = "deny"
+      permissions = ["read_data", "write_data"]
+    },
+`, c.principal(f))),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						dsmACL(f, true, c.want(f)),
+						resource.TestCheckResourceAttr("synology_acl.test", "entries.0.type", "deny"),
+					),
+				}},
+			})
+		})
+	}
+}
+
+// A path whose ACL DSM reports as not editable is refused before any write.
+func TestACLNotEditable(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+	f.LockACL("/media/films")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      aclConfig(f, true, aliceRead),
+			ExpectError: regexp.MustCompile(`ACL cannot be changed`),
+		}},
+	})
+
+	if n := f.ACLSets(); n != 0 {
+		t.Errorf("%d ACL writes, want none", n)
 	}
 }
 
@@ -529,9 +664,9 @@ func TestACLUncertainWrites(t *testing.T) {
 	}
 }
 
-// An explicit entry for a principal DSM no longer recognises cannot be
-// written back, so the provider refuses to change the ACL.
-func TestACLUnrecognisedPrincipalIsRefused(t *testing.T) {
+// An update sends only the planned entries, so an explicit entry whose user or
+// group was deleted leaves the ACL when the configuration does not hold it.
+func TestACLUpdateDropsUnrecognisedPrincipal(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(t)
@@ -544,8 +679,34 @@ func TestACLUnrecognisedPrincipalIsRefused(t *testing.T) {
 				PreConfig: func() {
 					f.SetACL("/media/films", true, []map[string]any{entry("user", "tfacc-alice", "allow", "read_data", "exe_file", "read_attr", "read_ext_attr", "read_perm"), entry("user", "", "allow", "read_data")})
 				},
-				Config:      aclConfig(f, false, twoEntries),
-				ExpectError: regexp.MustCompile(`ACL names an unrecognised principal`),
+				Config: aclConfig(f, false, twoEntries),
+				Check:  dsmACL(f, false, "group:tfacc-team:deny", "everyone:Everyone:allow"),
+			},
+		},
+	})
+
+	if n := f.ACLSets(); n != 2 {
+		t.Errorf("set sent %d times, want 2 (the create and the update)", n)
+	}
+}
+
+// A shared folder recreated between the plan and the apply keeps its ACL: the
+// update is refused, naming the path.
+func TestACLShareReplacedAfterPlan(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: aclConfig(f, true, aliceRead)},
+			{
+				Config: aclConfig(f, false, twoEntries),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { f.ReplaceShare("media") })},
+				},
+				ExpectError: regexp.MustCompile(`Shared folder is gone or was replaced(?s).*folder[[:space:]]+of[[:space:]]+"/media/films"`),
 			},
 		},
 	})
@@ -589,6 +750,7 @@ func TestACLValidationWithUnknownValues(t *testing.T) {
 
 	for name, entries := range map[string]string{
 		"unknown permission": `[for p in [terraform_data.x.output] : { principal_type = "everyone", type = "allow", permissions = [p] }]`,
+		"unknown principal":  `[{ principal_type = "everyone", principal = terraform_data.x.output, type = "allow", permissions = ["read_data"] }]`,
 		"unknown list":       `[for i in range(length(terraform_data.x.output)) : { principal_type = "everyone", type = "allow", permissions = ["read_data"] }]`,
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -1,7 +1,6 @@
 package container_test
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -370,25 +369,6 @@ func TestContainerNetworkReplaceKeepsOutsideContainer(t *testing.T) {
 	})
 }
 
-// connectAfterPlan connects a container between the plan and the apply, as
-// a compose project starting meanwhile would.
-type connectAfterPlan struct {
-	f                  *dsmfake.Fake
-	network, container string
-}
-
-func (c connectAfterPlan) CheckPlan(context.Context, plancheck.CheckPlanRequest, *plancheck.CheckPlanResponse) {
-	c.f.ConnectDockerNetwork(c.network, c.container)
-}
-
-// atApply runs fn between the plan and the apply, such as to queue a fake
-// hook for the apply's calls only.
-type atApply func()
-
-func (fn atApply) CheckPlan(context.Context, plancheck.CheckPlanRequest, *plancheck.CheckPlanResponse) {
-	fn()
-}
-
 // Destroy decides on the members DSM lists when it runs, not on those the
 // plan read: a container connected after the plan is not managed, so the
 // destroy is refused, naming it, and nothing is disconnected.
@@ -405,14 +385,10 @@ func TestContainerNetworkDestroyRefusesContainerConnectedAfterPlan(t *testing.T)
 		Steps: []resource.TestStep{
 			{Config: networkConfig(f, docSubnet+`  containers = ["tfacc-managed"]`)},
 			{
-				// The first network list after the plan is the read Delete
-				// starts with.
 				Config: acctest.FakeConfig(f, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(netAddr, plancheck.ResourceActionDestroy),
-					atApply(func() {
-						f.BeforeDockerCall("SYNO.Docker.Network.list", func() { f.ConnectDockerNetwork(netName, "tfacc-late") })
-					}),
+					acctest.BetweenPlanAndApply(func() { f.ConnectDockerNetwork(netName, "tfacc-late") }),
 				}},
 				ExpectError: regexp.MustCompile(`(?s)Containers are connected to the Docker network.*1\s+connected\s+container\s+that\s+the\s+resource\s+does\s+not\s+manage:\s+tfacc-late`),
 			},
@@ -448,7 +424,7 @@ func TestContainerNetworkConnectedAfterPlan(t *testing.T) {
 			{
 				Config: networkConfig(f, docSubnet+`  containers = ["tfacc-c1"]`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-					connectAfterPlan{f, netName, "tfacc-late"},
+					acctest.BetweenPlanAndApply(func() { f.ConnectDockerNetwork(netName, "tfacc-late") }),
 				}},
 				ExpectError: regexp.MustCompile(`(?s)Containers were connected after the plan.*tfacc-late`),
 			},
@@ -466,89 +442,26 @@ func TestContainerNetworkConnectedAfterPlan(t *testing.T) {
 	})
 }
 
-// A subnet that overlaps the network of one of DSM's own interfaces (the
-// fake's eth0 is 192.0.2.10/24) is refused at plan time, whether it holds
-// DSM's address or only part of its network; one known only at apply is
-// refused there, before the create is sent.
-func TestContainerNetworkLockoutGuard(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-
-	for _, body := range []string{
-		"  subnet = \"192.0.2.0/24\"\n  gateway = \"192.0.2.1\"",
-		"  subnet = \"192.0.0.0/16\"\n  gateway = \"192.0.0.1\"",
-		"  subnet = \"192.0.2.128/25\"\n  gateway = \"192.0.2.129\"",
-	} {
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: acctest.FakeFactories(f),
-			Steps: []resource.TestStep{{
-				Config:      networkConfig(f, body),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)Subnet overlaps a network of DSM.*192\.0\.2\.0/24.*eth0`),
-			}},
-		})
-	}
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			Config: acctest.FakeConfig(f, `
-resource "terraform_data" "subnet" {
-  input = "192.0.2.0/24"
-}
-
-resource "synology_container_network" "test" {
-  name    = "`+netName+`"
-  subnet  = terraform_data.subnet.output
-  gateway = "192.0.2.1"
-}
-`),
-			ExpectError: regexp.MustCompile(`Subnet overlaps a network of DSM`),
-		}},
-	})
-
-	if n := f.Calls("SYNO.Docker.Network.create"); n != 0 {
-		t.Fatalf("create sent %d times", n)
-	}
-
-	// The documentation ranges the tests use are clear of it.
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps:                    []resource.TestStep{{Config: networkConfig(f, docSubnet), Check: networkIs(f, "198.51.100.0/24")}},
-	})
-}
-
-// Create checks the subnet again just before it creates the network: an
-// address DSM took after the plan, here an IPv6 address on eth0 that only the
-// read before the create sees, is refused there.
-func TestContainerNetworkLockoutAtCreate(t *testing.T) {
+// A network removed between the plan and the apply is reported, not created
+// again under a plan that showed an update.
+func TestContainerNetworkRemovedAfterPlan(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			PreConfig: func() {
-				f.BeforeDockerCall("SYNO.Docker.Network.list", func() {
-					f.SetEthernet("eth0", map[string]any{"ipv6": []any{"2001:db8:1::10/64"}})
-				})
+		Steps: []resource.TestStep{
+			{Config: networkConfig(f, docSubnet)},
+			{
+				Config: networkConfig(f, docSubnet+`  containers = []`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					acctest.BetweenPlanAndApply(func() { f.RemoveDockerNetwork(netName) }),
+				}},
+				ExpectError: regexp.MustCompile(`Docker network is missing on DSM`),
 			},
-			Config: networkConfig(f, `
-  subnet        = "203.0.113.0/24"
-  gateway       = "203.0.113.1"
-  enable_ipv6   = true
-  ipv6_subnet   = "2001:db8:1::/64"
-  ipv6_gateway  = "2001:db8:1::1"
-`),
-			ExpectError: regexp.MustCompile(`(?s)Subnet overlaps a network of DSM.*2001:db8:1::/64.*eth0`),
-		}},
+		},
 	})
-
-	if n := f.Calls("SYNO.Docker.Network.create"); n != 0 {
-		t.Fatalf("create sent %d times", n)
-	}
 }
 
 func TestContainerNetworkMembershipFailure(t *testing.T) {
@@ -562,7 +475,7 @@ func TestContainerNetworkMembershipFailure(t *testing.T) {
 			{Config: networkConfig(f, docSubnet)},
 			{
 				Config:      networkConfig(f, docSubnet+`  containers = ["tfacc-none"]`),
-				ExpectError: regexp.MustCompile(`DSM error 1801`),
+				ExpectError: regexp.MustCompile(`(?s)DSM error 1801.*did\s+not\s+connect\s+tfacc-none`),
 			},
 			{
 				// State holds what DSM lists, so the change is planned again.
@@ -598,7 +511,7 @@ func TestContainerNetworkFailedSetKeepsOutsideUnmanaged(t *testing.T) {
 					f.FailOnce("SYNO.Docker.Network.set", dsmcontainer.CodeNetworkMembership)
 				},
 				Config:      cfg,
-				ExpectError: regexp.MustCompile(`Connecting containers to DSM Docker network`),
+				ExpectError: regexp.MustCompile(`(?s)Changing the containers of DSM Docker network.*did\s+not\s+disconnect\s+tfacc-outside`),
 			},
 			{
 				PreConfig: func() {
@@ -647,10 +560,11 @@ func TestContainerNetworkCreateKeepsContainerConnectedMeanwhile(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				PreConfig: func() {
-					// The first list is the check before the create, the
-					// second the read after it.
-					f.BeforeDockerCall("SYNO.Docker.Network.list", func() {})
-					f.BeforeDockerCall("SYNO.Docker.Network.list", func() { f.ConnectDockerNetwork(netName, "tfacc-outside") })
+					// The container is connected before the read that follows
+					// the create.
+					f.BeforeDockerCall("SYNO.Docker.Network.create", func() {
+						f.BeforeDockerCall("SYNO.Docker.Network.list", func() { f.ConnectDockerNetwork(netName, "tfacc-outside") })
+					})
 				},
 				Config: cfg,
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -682,11 +596,11 @@ func TestContainerNetworkValidation(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{`  subnet = "198.51.100.0/24"`, `Set subnet and gateway together`},
 		{`  gateway = "198.51.100.1"`, `Set subnet and gateway together`},
-		{"  subnet = \"198.51.100.1/24\"\n  gateway = \"198.51.100.1\"", `no host bits set`},
+		{"  subnet = \"198.51.100.0\"\n  gateway = \"198.51.100.1\"", `must be an IPv4 network`},
 		{"  subnet = \"198.51.100.0/24\"\n  gateway = \"203.0.113.1\"", `does not lie in`},
 		{"  subnet = \"198.51.100.0/24\"\n  gateway = \"198.51.100.1\"\n  ip_range = \"198.51.0.0/16\"", `does not lie in`},
 		{`  ip_range = "198.51.100.0/25"`, `ip_range needs a subnet`},
-		{`  enable_ipv6 = true`, `IPv6 needs a subnet and gateway`},
+		{`  enable_ipv6 = true`, `IPv6 needs a subnet`},
 		{`  ipv6_subnet = "2001:db8:1::/64"`, `IPv6 settings without IPv6`},
 		{"  enable_ipv6 = true\n  ipv6_subnet = \"198.51.100.0/24\"\n  ipv6_gateway = \"2001:db8:1::1\"", `must be an IPv6 network`},
 	} {
@@ -696,28 +610,49 @@ func TestContainerNetworkValidation(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"bridge", "-net", "a b"} {
+	for _, name := range []string{"-net", "a b"} {
 		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: acctest.FakeFactories(f),
 			Steps: []resource.TestStep{{
 				Config:      acctest.FakeConfig(f, fmt.Sprintf("resource \"synology_container_network\" \"test\" {\n  name = %q\n}\n", name)),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`Invalid network name|Docker's own network`),
+				ExpectError: regexp.MustCompile(`Invalid network name`),
 			}},
 		})
 	}
+}
 
-	// Docker's own networks are never imported.
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			Config:        acctest.FakeConfig(f, "resource \"synology_container_network\" \"test\" {\n  name = \"tfacc-x\"\n}\n"),
-			ResourceName:  netAddr,
-			ImportState:   true,
-			ImportStateId: "bridge",
-			ExpectError:   regexp.MustCompile(`Docker's own network`),
-		}},
-	})
+// A rule about several attributes waits until their values are known: an
+// unknown one may turn out null.
+func TestContainerNetworkValidationUnknown(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	for _, tc := range []struct{ attribute, value string }{
+		{"subnet", "198.51.100.0/24"},
+		{"gateway", "198.51.100.1"},
+		{"ip_range", "198.51.100.128/25"},
+		{"ipv6_subnet", "2001:db8:1::/64"},
+	} {
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: acctest.FakeFactories(f),
+			Steps: []resource.TestStep{{
+				Config: acctest.FakeConfig(f, fmt.Sprintf(`
+resource "terraform_data" "value" {
+  input = %q
+}
+
+resource "synology_container_network" "test" {
+  name = "`+netName+`"
+  %s = terraform_data.value.output
+}
+`, tc.value, tc.attribute)),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			}},
+		})
+	}
 }
 
 func TestContainerNetworksDataSource(t *testing.T) {

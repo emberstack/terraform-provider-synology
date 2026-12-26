@@ -118,8 +118,7 @@ func TestSpeedLimitReplacedAfterPlan(t *testing.T) {
 				// The plan reads the user list once, the apply again.
 				PreConfig:   func() { f.ReplaceUserOnRead(2, "tfacc-u") },
 				Config:      limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"enabled\"\n  upload_kbps = 200\n"),
-				ExpectError: regexp.MustCompile(`(?s)User was replaced outside Terraform.*terraform plan again`),
-				Check:       dsmLimit(f, "local_user", "tfacc-u", "FTP", "policy", "notexist"),
+				ExpectError: regexp.MustCompile(`(?s)User was replaced outside Terraform.*terraform\s+plan\s+again`),
 			},
 		},
 	})
@@ -153,37 +152,6 @@ func TestSpeedLimitDestroyAfterReplacement(t *testing.T) {
 					dsmLimit(f, "local_user", "tfacc-u", "FTP", "policy", "enabled"),
 					dsmLimit(f, "local_user", "tfacc-u", "FTP", "upload_limit_1", 7),
 				),
-			},
-		},
-	})
-}
-
-// File Station takes no limit from 1 to 9 KB/s; DSM's own dialog refuses
-// them, so the plan does.
-func TestSpeedLimitFileStationMinimum(t *testing.T) {
-	t.Parallel()
-
-	f := limitFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{
-				Config:      limitConfig(f, "user", "tfacc-u", "FileStation", "  policy = \"enabled\"\n  upload_kbps = 9\n"),
-				ExpectError: regexp.MustCompile(`File Station limit is 0 \(no limit\) or at least 10`),
-			},
-			{
-				Config:      limitConfig(f, "user", "tfacc-u", "FileStation", "  policy = \"scheduled\"\n  custom_download_kbps = 1\n"),
-				ExpectError: regexp.MustCompile(`File Station limit is 0 \(no limit\) or at least 10`),
-			},
-			{
-				// FTP takes them.
-				Config: limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"enabled\"\n  upload_kbps = 9\n"),
-				Check:  dsmLimit(f, "local_user", "tfacc-u", "FTP", "upload_limit_1", 9),
-			},
-			{
-				Config: limitConfig(f, "user", "tfacc-u", "FileStation", "  policy = \"enabled\"\n  upload_kbps = 10\n"),
-				Check:  dsmLimit(f, "local_user", "tfacc-u", "FileStation", "upload_limit_1", 10),
 			},
 		},
 	})

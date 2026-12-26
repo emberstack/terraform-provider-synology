@@ -61,6 +61,15 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		}
 	}
 
+	// write sends settings with the group's required keys, as the provider does.
+	write := func(g fileservice.Group, changed map[string]any) {
+		t.Helper()
+
+		if err := fileservice.Write(ctx, c, g, current[g.Get.API+"."+g.Get.Name], changed); err != nil {
+			t.Errorf("%s.%s answered %v", g.Set.API, g.Set.Name, err)
+		}
+	}
+
 	smb := current[fileservice.APISMB+".get"]
 	nfs := current[fileservice.APINFS+".get"]
 	afp := current[fileservice.APIAFP+".get"]
@@ -74,8 +83,8 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 	set(fileservice.FTP, keep(t, ftp, "timeout"), fileservice.CodeFTPBadRequest)
 
 	// With them, any subset is taken.
-	set(fileservice.SMB, keep(t, smb, "enable_samba", "enable_dirsort", "smb3_directory_leasing_scope"), 0)
-	set(fileservice.NFS, keep(t, nfs, "enable_nfs", "enable_nfs_v4", "enabled_minor_ver"), 0)
+	write(fileservice.SMB, keep(t, smb, "enable_dirsort", "smb3_directory_leasing_scope"))
+	write(fileservice.NFS, keep(t, nfs, "enable_nfs_v4", "enabled_minor_ver"))
 	// NFS advanced settings want the whole dialog, else 2301; NFS's own
 	// enable_nfs, which DSM's page adds, is not needed. DSM reads
 	// custom_port_enable as 0 or 1 and refuses it back as a number; the
@@ -87,24 +96,55 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 	advanced := keep(t, nfsAdvanced, "read_size", "write_size", "nfs_v4_domain", "unix_pri_enable", "statd_port", "nlm_port", "custom_port_enable")
 	set(fileservice.NFSAdvanced, advanced, fileservice.CodeNFSBadRequest)
 
-	advanced["custom_port_enable"] = dsmtest.True(nfsAdvanced.Bool("custom_port_enable"))
-	set(fileservice.NFSAdvanced, advanced, 0)
-	set(fileservice.AFP, keep(t, afp, "enable_afp", "enable_umask"), 0)
-	set(fileservice.FTP, keep(t, ftp, "enable_ftp", "enable_ftps", "timeout", "custom_port"), 0)
+	write(fileservice.NFSAdvanced, keep(t, nfsAdvanced, "read_size"))
+	write(fileservice.AFP, keep(t, afp, "enable_umask"))
+	write(fileservice.FTP, keep(t, ftp, "timeout", "custom_port"))
+	// Values DSM refuses, each with the service's own code.
+	refused := func(g fileservice.Group, changed map[string]any, code int) {
+		t.Helper()
+
+		if err := fileservice.Write(ctx, c, g, current[g.Get.API+"."+g.Get.Name], changed); client.ErrorCode(err) != code {
+			t.Errorf("%s.%s of %v answered %v, want code %d", g.Set.API, g.Set.Name, changed, err, code)
+		}
+	}
+	refused(fileservice.SMB, map[string]any{"workgroup": "TFACCWORKGROUP16"}, fileservice.CodeSMBBadRequest)
+	refused(fileservice.SMB, map[string]any{"wins": "wins.example.com"}, fileservice.CodeSMBBadRequest)
+	refused(fileservice.SMB, keep(t, smb, "smb_min_protocol"), fileservice.CodeSMBProtocols)
+	refused(fileservice.FTP, map[string]any{"timeout": 7201}, fileservice.CodeFTPBadTimeout)
+	// What a run killed at the refusal below left: DSM refuses every other
+	// change until it is turned off.
+	if root := tftp.String("root_path"); (root == nil || *root == "") && dsmtest.True(tftp.Bool("enable")) {
+		tftp["enable"] = json.RawMessage("false")
+		set(fileservice.TFTP, map[string]any{"enable": false}, 0)
+	}
+
+	set(fileservice.TFTP, map[string]any{"startip": "tfacc"}, fileservice.CodeTFTPClientRange)
 	// SFTP, as DSM's page does, gets the port with every write: the one DSM
 	// has, so the listener never moves.
-	set(fileservice.SFTP, keep(t, current[fileservice.APISFTP+".get"], "enable", "portnum"), 0)
-	set(fileservice.Rsync, keep(t, current[fileservice.APIRsync+".get"], "enable", "enable_rsync_account"), 0)
+	write(fileservice.SFTP, keep(t, current[fileservice.APISFTP+".get"], "enable"))
+	write(fileservice.Rsync, keep(t, current[fileservice.APIRsync+".get"], "enable"))
 	set(fileservice.WSDiscovery, keep(t, current[fileservice.APIWSDiscovery+".get"], "enable_wstransfer"), 0)
 	set(fileservice.TimeMachine, keep(t, current[fileservice.APIServiceDiscovery+".get"], "enable_smb_time_machine"), 0)
+	set(fileservice.TimeMachine, map[string]any{"time_machine_shares": []string{dsmtest.Prefix + token + "-none"}}, fileservice.CodeTimeMachineNoShare)
 	set(fileservice.TransferLog, keep(t, current[fileservice.APITransferLog+".get"], "ftp"), 0)
 	set(fileservice.TFTP, keep(t, tftp, "timeout"), 0)
 
-	// TFTP does not start without a root folder.
+	// TFTP does not start without a root folder. DSM stores the flag all the
+	// same, and then refuses every other change until it is turned off.
 	if root := tftp.String("root_path"); root != nil && *root == "" && !dsmtest.True(tftp.Bool("enable")) {
 		if err := fileservice.Set(ctx, c, fileservice.TFTP, map[string]any{"enable": true}); client.ErrorCode(err) != fileservice.CodeTFTPNoRoot {
 			t.Errorf("enabling TFTP without a root folder answered %v, want code %d", err, fileservice.CodeTFTPNoRoot)
-			set(fileservice.TFTP, keep(t, tftp, "enable"), 0)
+		}
+
+		if o, err := fileservice.Get(ctx, c, fileservice.TFTP); err != nil || !dsmtest.True(o.Bool("enable")) {
+			t.Errorf("after the refusal TFTP is on %v, %v; want the flag stored", dsmtest.True(o.Bool("enable")), err)
+		}
+
+		set(fileservice.TFTP, keep(t, tftp, "timeout"), fileservice.CodeTFTPNoRoot)
+		set(fileservice.TFTP, keep(t, tftp, "enable"), 0)
+
+		if o, err := fileservice.Get(ctx, c, fileservice.TFTP); err != nil || dsmtest.True(o.Bool("enable")) {
+			t.Errorf("TFTP is still on after turning it off: %v", err)
 		}
 	}
 	set(fileservice.ReflinkCopy, keep(t, current[fileservice.APIReflinkCopy+".get"], "reflink_copy_enable"), 0)
@@ -135,7 +175,7 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		t.Fatalf("create shared folder: %v", err)
 	}
 
-	if err := user.Create(ctx, c, userName, client.NewSecret("Tf#"+token+"-contract"), "", ""); err != nil {
+	if err := user.Create(ctx, c, userName, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

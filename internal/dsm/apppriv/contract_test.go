@@ -19,7 +19,8 @@ import (
 const app = "SYNO.FTP"
 
 // contract is how SYNO.Core.AppPriv answers the calls the provider makes,
-// including the refusals it relies on. It never touches the everyone rule.
+// including the refusals it relies on. It never touches the everyone rule:
+// TestAccAppPrivilegesEveryone, of the resource, writes that one.
 func contract(t *testing.T, c *client.Client, token string) {
 	t.Helper()
 
@@ -31,7 +32,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 		t.Fatalf("apps = %+v, %v; want %s for local accounts, with addresses", apps, err, app)
 	}
 
-	if err := user.Create(ctx, c, u, client.NewSecret("Tf#9Aa"+token+token), "", ""); err != nil {
+	if err := user.Create(ctx, c, u, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
@@ -97,8 +98,12 @@ func contract(t *testing.T, c *client.Client, token string) {
 		t.Error("the group's rule is still there after delete")
 	}
 
-	if err := apppriv.SetRules(ctx, c, []apppriv.Rule{{Type: apppriv.TypeUser, Name: missing, AppID: app, AllowIP: []string{apppriv.AnyAddress}}}); client.ErrorCode(err) != apppriv.CodeSystem {
-		t.Errorf("a set for a missing user answered %v, want code %d", err, apppriv.CodeSystem)
+	if err := apppriv.SetRules(ctx, c, []apppriv.Rule{{Type: apppriv.TypeUser, Name: missing, AppID: app, AllowIP: []string{apppriv.AnyAddress}}}); client.ErrorCode(err) != apppriv.CodeUnknownPrincipal {
+		t.Errorf("a set for a missing user answered %v, want code %d", err, apppriv.CodeUnknownPrincipal)
+	}
+
+	if err := apppriv.SetRules(ctx, c, []apppriv.Rule{{Type: apppriv.TypeUser, Name: u, AppID: app}}); client.ErrorCode(err) != apppriv.CodeNoAddress {
+		t.Errorf("a rule without addresses answered %v, want code %d", err, apppriv.CodeNoAddress)
 	}
 
 	// DSM drops a principal's rules with the principal.

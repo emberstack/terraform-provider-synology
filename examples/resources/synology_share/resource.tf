@@ -6,7 +6,7 @@ resource "synology_share" "docker" {
 
   # Managed only when set; left out, DSM's values are kept and shown.
   hide_unreadable = true
-  copy_on_write   = true # set at creation only
+  copy_on_write   = true
   compression     = true
   quota_mb        = 512000 # 500 GB
 

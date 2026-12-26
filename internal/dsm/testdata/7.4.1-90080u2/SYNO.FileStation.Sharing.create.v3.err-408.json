@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.FileStation.Sharing",
+  "error_code": 408,
+  "http_status": 200,
+  "method": "create",
+  "request_keys": [
+    "_sid",
+    "api",
+    "date_available",
+    "date_expired",
+    "expire_times",
+    "method",
+    "path",
+    "protect_groups",
+    "protect_type",
+    "protect_users",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

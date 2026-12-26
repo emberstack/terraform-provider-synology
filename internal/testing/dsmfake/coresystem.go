@@ -10,7 +10,7 @@ import (
 // as the Info Center reads it. The fake reports a DSM of the tested release;
 // SetSystemInfo changes a field. A call with parameters, such as a type,
 // asks for another part of the information and is left to the family that
-// serves it; this file is named so that it registers first.
+// serves it.
 
 func init() {
 	register(map[string]API{

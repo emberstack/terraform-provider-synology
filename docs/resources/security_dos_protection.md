@@ -3,12 +3,12 @@
 page_title: "synology_security_dos_protection Resource - Synology DSM"
 subcategory: ""
 description: |-
-  DSM's DoS protection (Control Panel > Security > Protection), per network interface. DoS protection rate-limits new connections on the interface; turning it on for the interface Terraform reaches DSM through can slow or drop Terraform's own requests, and the plan warns whenever it turns it on. An interface the map leaves out is not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID dos_protection. Destroying the resource leaves DSM's settings as they are.
+  DSM's DoS protection (Control Panel > Security > Protection), per network interface. DoS protection rate-limits new connections on the interface; turning it on for the interface Terraform reaches DSM through can slow or drop Terraform's own requests. An interface the map leaves out is not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID dos_protection. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_security_dos_protection (Resource)
 
-DSM's DoS protection (Control Panel > Security > Protection), per network interface. DoS protection rate-limits new connections on the interface; turning it on for the interface Terraform reaches DSM through can slow or drop Terraform's own requests, and the plan warns whenever it turns it on. An interface the map leaves out is not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `dos_protection`. Destroying the resource leaves DSM's settings as they are.
+DSM's DoS protection (Control Panel > Security > Protection), per network interface. DoS protection rate-limits new connections on the interface; turning it on for the interface Terraform reaches DSM through can slow or drop Terraform's own requests. An interface the map leaves out is not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `dos_protection`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 

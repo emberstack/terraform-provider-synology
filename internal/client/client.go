@@ -4,7 +4,10 @@
 // describe each method it calls.
 //
 // Every request is a POST to /webapi/<cgi> with no query string, so nothing
-// secret lands in a URL or a proxy log, and redirects are never followed.
+// secret lands in a URL or a proxy's request log, and redirects are never
+// followed. Over an http endpoint nothing encrypts a request: the password and
+// the session travel in clear text, and a forward proxy the environment names
+// (HTTP_PROXY) receives every request whole, body and headers.
 package client
 
 import (
@@ -25,7 +28,8 @@ const maxResponseBytes = 32 << 20
 
 // Config holds everything needed to build a Client.
 type Config struct {
-	// Endpoint is the DSM HTTPS origin, for example https://nas.example.com:5001.
+	// Endpoint is the DSM origin, for example https://nas.example.com:5001.
+	// The TLS settings below are not used for the connection to an http origin.
 	Endpoint string
 
 	Username string
@@ -44,7 +48,8 @@ type Config struct {
 	// and then both checks apply. Conflicts with InsecureSkipVerify.
 	TLSSPKISHA256 []string
 
-	// Timeout bounds one request attempt. Defaults to DefaultTimeout.
+	// Timeout bounds one request attempt. Defaults to DefaultTimeout. A method
+	// with a longer timeout of its own (Method.Timeout) keeps that one.
 	Timeout time.Duration
 
 	UserAgent string
@@ -74,8 +79,9 @@ type Config struct {
 	// error for a call that needs a session when none are set.
 	CredentialsHint string
 
-	// Log, when set, receives one debug line per request with fields that
-	// never carry a parameter, header or reply body.
+	// Log, when set, receives one debug line per request, and one when reply
+	// shapes cannot be written to ShapeDir. The fields never carry a parameter,
+	// header or reply body.
 	Log func(ctx context.Context, msg string, fields map[string]any)
 }
 
@@ -87,17 +93,18 @@ type Client struct {
 	userAgent   string
 	timeout     time.Duration
 	username    string
-	password    Secret
 	shapeDir    string
 	writePrefix string
 
 	writeSettings bool
 	writeAllow    map[string][]string
 
-	// confirmMu guards confirmLatched: a password confirmation DSM refused,
-	// which every later confirmation returns without asking DSM again.
-	confirmMu      sync.Mutex
-	confirmLatched error
+	// confirmMu guards confirmRefusal: the confirmation DSM refused for the
+	// password numbered confirmRefusedGen, which every later confirmation of
+	// that password returns without asking DSM again.
+	confirmMu         sync.Mutex
+	confirmRefusal    error
+	confirmRefusedGen uint64
 
 	// seenMu guards seen: ids of objects whose name the client has read and
 	// found to start with writePrefix, by scope. The write guard admits
@@ -105,10 +112,10 @@ type Client struct {
 	seenMu sync.Mutex
 	seen   map[string]map[string]string
 
-	catalogMu sync.Mutex
-	catalog   map[string]APIInfo
+	apis apiList
 
-	shapeMu sync.Mutex
+	// shapeFailure reports the first recording that could not be written.
+	shapeFailure sync.Once
 
 	sess session
 
@@ -177,12 +184,13 @@ func New(cfg Config) (*Client, error) {
 		userAgent:   userAgent,
 		timeout:     timeout,
 		username:    cfg.Username,
-		password:    cfg.Password,
 		shapeDir:    cfg.ShapeDir,
 		writePrefix: cfg.WritePrefix,
 
 		writeSettings: cfg.WriteSettings,
 		writeAllow:    cloneAllow(cfg.WriteAllow),
+
+		sess: session{password: cfg.Password},
 
 		credentialsHint: hint,
 

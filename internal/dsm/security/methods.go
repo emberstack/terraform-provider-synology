@@ -24,7 +24,6 @@ const (
 	apiAdvisorConf     = "SYNO.SecurityAdvisor.Conf"
 	apiChecklist       = "SYNO.SecurityAdvisor.Conf.Checklist"
 	apiChecklistAlert  = "SYNO.SecurityAdvisor.Conf.Checklist.Alert"
-	apiConnection      = "SYNO.Core.CurrentConnection"
 )
 
 // Codes DSM answers on these APIs.
@@ -49,9 +48,9 @@ func read(api, name string, version int) client.Method {
 	return client.Method{API: api, Name: name, Versions: []int{version}, Format: client.FormatJSON, Kind: client.KindRead}
 }
 
-func settingsWrite(api, name string, version int, codes map[int]string, checks ...client.Check) client.Method {
+func settingsWrite(api string, version int, codes map[int]string, checks ...client.Check) client.Method {
 	return client.Method{
-		API: api, Name: name, Versions: []int{version}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true,
+		API: api, Name: "set", Versions: []int{version}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true,
 		Codes: codes, Checks: checks,
 	}
 }
@@ -90,14 +89,16 @@ var (
 // "allow"|"deny", offset, limit} and answers {ip_info: [{ip, record_date,
 // expire_date, is_public_ip, country}], offset, total}, total counting the
 // whole list; the dates are epoch seconds and expire_date 0 means never.
-// Rules get {ip} answers {type}: "allow", "deny" or "NA" when neither list
-// holds the address. Rules create takes {type, ip: [...], block_days,
-// overwrite}; with overwrite false an address already listed stays where it
-// is, and DSM answers success. Rules delete takes {type, ip: [...]} and
-// answers CodeNotListed for an address the list does not hold.
+// Rules get {ip} answers {type, record_date, expire_date}, type "allow",
+// "deny" or "NA" when neither list holds the address; what it answers for a
+// subnet, or for an address a listed subnet covers, was not recorded. Rules
+// create takes {type, ip: [...], block_days, overwrite}; with overwrite false
+// an address already listed stays where it is, and DSM answers success. Rules
+// delete takes {type, ip: [...]} and answers CodeNotListed for an address the
+// list does not hold.
 var (
 	MethodAutoBlockGet = read(apiAutoBlock, "get", 1)
-	MethodAutoBlockSet = settingsWrite(apiAutoBlock, "set", 1, map[int]string{
+	MethodAutoBlockSet = settingsWrite(apiAutoBlock, 1, map[int]string{
 		CodeAutoBlockIncomplete: "DSM wants every Auto Block setting in one write",
 	})
 
@@ -112,20 +113,12 @@ var (
 	}
 )
 
-// The current connections, which an Auto Block entry checks the provider's
-// own address against. get takes {offset, limit}, limit -1 for every entry,
-// and answers {items: [{who, from, protocol, type, descr, did, pid, time,
-// first_login_time, location, user_agent, can_be_kicked, is_current_connected,
-// ...}], total, systime}: one entry per account and address, from the
-// address for a web session (protocol "HTTP/HTTPS").
-var MethodConnectionsGet = read(apiConnection, "get", 1)
-
 // Account Protection: get answers {enabled, untrust_try, untrust_minute,
 // untrust_lock, trust_try, trust_minute, trust_lock}; set takes the same
 // keys and keeps a key left out.
 var (
 	MethodSmartBlockGet = read(apiSmartBlock, "get", 1)
-	MethodSmartBlockSet = settingsWrite(apiSmartBlock, "set", 1, nil)
+	MethodSmartBlockSet = settingsWrite(apiSmartBlock, 1, nil)
 )
 
 // DoS protection, at version 2: get takes {configs: [{adapter}]} and answers
@@ -137,7 +130,7 @@ var (
 		API: apiDoS, Name: "get", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead,
 		Codes: map[int]string{CodeBadParameter: "an adapter DSM does not have"},
 	}
-	MethodDoSSet = settingsWrite(apiDoS, "set", 2, map[int]string{CodeBadParameter: "an adapter DSM does not have"})
+	MethodDoSSet = settingsWrite(apiDoS, 2, map[int]string{CodeBadParameter: "an adapter DSM does not have"})
 )
 
 // Security Advisor. SecurityScan.Conf get answers {defaultGroup,
@@ -152,19 +145,19 @@ var (
 // Checklist.Alert set takes {analyzer, label, config}.
 var (
 	MethodScanConfGet    = read(apiScanConf, "get", 1)
-	MethodScanConfSet    = settingsWrite(apiScanConf, "set", 1, nil)
+	MethodScanConfSet    = settingsWrite(apiScanConf, 1, nil)
 	MethodAdvisorConfGet = read(apiAdvisorConf, "get", 1)
-	MethodAdvisorConfSet = settingsWrite(apiAdvisorConf, "set", 1, nil,
+	MethodAdvisorConfSet = settingsWrite(apiAdvisorConf, 1, nil,
 		client.Check{Param: "location", Is: client.IsNASPath, Optional: true})
 	MethodChecklistList = read(apiChecklist, "list", 1)
-	MethodAlertSet      = settingsWrite(apiChecklistAlert, "set", 1, nil)
+	MethodAlertSet      = settingsWrite(apiChecklistAlert, 1, nil)
 )
 
 // Methods lists every method the family calls.
 var Methods = []client.Method{
 	MethodFirewallGet, MethodFirewallConfGet, MethodProfileList, MethodProfileGet, MethodAdapterList, MethodGeoipList,
 	MethodServiceGet, MethodPortInfoLoad,
-	MethodAutoBlockGet, MethodAutoBlockSet, MethodRulesList, MethodRulesGet, MethodRulesCreate, MethodRulesDelete, MethodConnectionsGet,
+	MethodAutoBlockGet, MethodAutoBlockSet, MethodRulesList, MethodRulesGet, MethodRulesCreate, MethodRulesDelete,
 	MethodSmartBlockGet, MethodSmartBlockSet, MethodDoSGet, MethodDoSSet,
 	MethodScanConfGet, MethodScanConfSet, MethodAdvisorConfGet, MethodAdvisorConfSet, MethodChecklistList, MethodAlertSet,
 }

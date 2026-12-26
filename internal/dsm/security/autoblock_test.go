@@ -27,7 +27,7 @@ func TestEntriesWhileTheListChanges(t *testing.T) {
 
 			f := dsmfake.New(t)
 			for i := range 600 {
-				f.AddAutoBlockEntry("deny", fmt.Sprintf("198.51.%d.%d", 100+i/250, i%250))
+				f.AddAutoBlockEntry("deny", fmt.Sprintf("2001:db8::%x", i+1))
 			}
 
 			c, _ := dsmtest.FakeClient(t, f)
@@ -40,7 +40,7 @@ func TestEntriesWhileTheListChanges(t *testing.T) {
 				t.Errorf("a list that kept changing read as %d entries, %v", len(got), err)
 			case tc.want != 0 && (err != nil || len(got) != tc.want):
 				t.Errorf("read %d entries, %v; want %d", len(got), err, tc.want)
-			case tc.want != 0 && !slices.ContainsFunc(got, func(e security.Entry) bool { return e.Address == "198.51.102.0" }):
+			case tc.want != 0 && !slices.ContainsFunc(got, func(e security.Entry) bool { return e.Address == "2001:db8::1f5" }):
 				// The 501st entry, which moved onto the first page.
 				t.Errorf("the entry that moved between pages is missing")
 			}

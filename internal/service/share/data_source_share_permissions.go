@@ -25,11 +25,11 @@ type sharePermissionsDataSource struct {
 
 type sharePermissionsDataSourceModel struct {
 	Share  types.String           `tfsdk:"share"`
-	Users  []permissionGrantModel `tfsdk:"users"`
-	Groups []permissionGrantModel `tfsdk:"groups"`
+	Users  []principalAccessModel `tfsdk:"users"`
+	Groups []principalAccessModel `tfsdk:"groups"`
 }
 
-type permissionGrantModel struct {
+type principalAccessModel struct {
 	Name      types.String `tfsdk:"name"`
 	Access    types.String `tfsdk:"access"`
 	Effective types.String `tfsdk:"effective"`
@@ -42,7 +42,7 @@ func (d *sharePermissionsDataSource) Metadata(_ context.Context, req datasource.
 }
 
 func (d *sharePermissionsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
-	grant := schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+	principal := schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 		"name": schema.StringAttribute{Description: "User or group name.", Computed: true},
 		"access": schema.StringAttribute{
 			Description: "Explicit permission on the shared folder: `none`, `read_only`, `read_write` or `deny`.",
@@ -66,8 +66,8 @@ func (d *sharePermissionsDataSource) Schema(_ context.Context, _ datasource.Sche
 			"Unlike the `synology_share_permissions` resource, it reports custom permissions instead of refusing them.",
 		Attributes: map[string]schema.Attribute{
 			"share":  schema.StringAttribute{Description: "Shared folder name.", Required: true},
-			"users":  schema.ListNestedAttribute{Description: "Every local user, sorted as DSM lists them.", Computed: true, NestedObject: grant},
-			"groups": schema.ListNestedAttribute{Description: "Every local group, sorted as DSM lists them.", Computed: true, NestedObject: grant},
+			"users":  schema.ListNestedAttribute{Description: "Every local user, sorted as DSM lists them.", Computed: true, NestedObject: principal},
+			"groups": schema.ListNestedAttribute{Description: "Every local group, sorted as DSM lists them.", Computed: true, NestedObject: principal},
 		},
 	}
 }
@@ -85,21 +85,21 @@ func (d *sharePermissionsDataSource) Read(ctx context.Context, req datasource.Re
 		return
 	}
 
-	for _, t := range []dsmshare.PrincipalType{dsmshare.LocalUser, dsmshare.LocalGroup} {
-		grants, err := dsmshare.ReadGrants(ctx, d.data.Client, state.Share.ValueString(), t)
+	for _, t := range dsmshare.PrincipalTypes {
+		principals, err := dsmshare.ReadPrincipalAccess(ctx, d.data.Client, state.Share.ValueString(), t)
 		if err != nil {
 			kit.AddError(&resp.Diagnostics, "Reading DSM shared-folder permissions", err)
 			return
 		}
 
-		out := make([]permissionGrantModel, 0, len(grants))
-		for _, g := range grants {
-			out = append(out, permissionGrantModel{
-				Name:      types.StringValue(g.Name),
-				Access:    types.StringValue(accessName(g.Access)),
-				Effective: effective(t, g.Effective),
-				Custom:    types.BoolValue(g.Custom),
-				Admin:     types.BoolPointerValue(g.Admin),
+		out := make([]principalAccessModel, 0, len(principals))
+		for _, p := range principals {
+			out = append(out, principalAccessModel{
+				Name:      types.StringValue(p.Name),
+				Access:    types.StringValue(accessName(p.Access)),
+				Effective: effective(t, p.Effective),
+				Custom:    types.BoolValue(p.Custom),
+				Admin:     types.BoolPointerValue(p.Admin),
 			})
 		}
 
@@ -111,14 +111,6 @@ func (d *sharePermissionsDataSource) Read(ctx context.Context, req datasource.Re
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func accessName(a string) string {
-	if a == dsmshare.AccessNone {
-		return "none"
-	}
-
-	return a
 }
 
 // effective maps DSM's inherit value to the provider's access names. DSM

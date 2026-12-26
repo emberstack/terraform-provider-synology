@@ -82,6 +82,7 @@ func TestNetworkBondsDataSource(t *testing.T) {
 				Check:  resource.TestCheckResourceAttr(ds, "bonds.#", "0"),
 			},
 			{
+				// An assumed item: no bond was recorded.
 				PreConfig: func() {
 					f.AddBond(map[string]any{
 						"ifname": "bond0", "status": "connected", "mode": 4, "ip": "192.0.2.20", "mask": "255.255.255.0", "use_dhcp": false,

@@ -11,7 +11,6 @@ import (
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmacl "github.com/emberstack/terraform-provider-synology/internal/dsm/acl"
-	dsmshare "github.com/emberstack/terraform-provider-synology/internal/dsm/share"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
@@ -92,22 +91,19 @@ func (d *aclDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 		return
 	}
 
-	share := client.NASPathSegments(nasPath)[0]
-
-	sh, found, err := dsmshare.Find(ctx, d.data.Client, share)
+	t, found, err := resolve(ctx, d.data.Client, nasPath)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM shared folder", err)
 		return
 	}
 
-	if !found || sh.Volume == nil {
-		resp.Diagnostics.AddAttributeError(path.Root("path"), "No such shared folder", fmt.Sprintf("DSM lists no shared folder %q.", share))
+	if !found {
+		resp.Diagnostics.AddAttributeError(path.Root("path"), "No such shared folder",
+			fmt.Sprintf("DSM lists no shared folder %q.", client.NASPathSegments(nasPath)[0]))
 		return
 	}
 
-	real := *sh.Volume + nasPath
-
-	got, err := dsmacl.Get(ctx, d.data.Client, real)
+	got, err := dsmacl.Get(ctx, d.data.Client, t.real)
 	if code := client.ErrorCode(err); code == dsmacl.CodeBadPath || code == dsmacl.CodeNoPath {
 		resp.Diagnostics.AddAttributeError(path.Root("path"), "No such path", fmt.Sprintf("DSM has no folder or file %q.", nasPath))
 		return
@@ -116,7 +112,7 @@ func (d *aclDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 		return
 	}
 
-	state.RealPath = types.StringValue(real)
+	state.RealPath = types.StringValue(t.real)
 	state.InheritParent = types.BoolValue(got.Inherited)
 	state.ACLMode = types.BoolValue(got.IsACL)
 	state.Entries = make([]aclEntryRecord, 0, len(got.Entries))

@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.Core.FileServ.SMB",
+  "error_code": 2002,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable_samba",
+    "method",
+    "smb_min_protocol",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 3
+}

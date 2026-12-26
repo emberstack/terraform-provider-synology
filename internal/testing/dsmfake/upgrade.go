@@ -57,7 +57,7 @@ func init() {
 		defer f.mu.Unlock()
 
 		if api != upgradeAPI {
-			f.t.Errorf("dsmfake: %s; the provider never checks for, downloads, installs or cancels an update", key)
+			f.neverSent("%s; the provider never checks for, downloads, installs or cancels an update", key)
 			replyFail(w, 103)
 
 			return true

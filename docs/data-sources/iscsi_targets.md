@@ -3,12 +3,12 @@
 page_title: "synology_iscsi_targets Data Source - Synology DSM"
 subcategory: ""
 description: |-
-  Lists every iSCSI target (SAN Manager > iSCSI) with its authentication mode and the LUNs it presents. Read only. CHAP passwords, which DSM returns, are left out. A field DSM does not return is null.
+  Lists every iSCSI target (SAN Manager > iSCSI) with its authentication mode and the LUNs it presents. Read only. CHAP passwords, which DSM returns, are left out. A field DSM does not return is null, except lun_uuids (then empty) and connected_sessions (then 0).
 ---
 
 # synology_iscsi_targets (Data Source)
 
-Lists every iSCSI target (SAN Manager > iSCSI) with its authentication mode and the LUNs it presents. Read only. CHAP passwords, which DSM returns, are left out. A field DSM does not return is null.
+Lists every iSCSI target (SAN Manager > iSCSI) with its authentication mode and the LUNs it presents. Read only. CHAP passwords, which DSM returns, are left out. A field DSM does not return is null, except `lun_uuids` (then empty) and `connected_sessions` (then 0).
 
 ## Example Usage
 

@@ -21,8 +21,7 @@ func TestTasksDataSource(t *testing.T) {
 	const all = "data.synology_tasks.all"
 
 	resource.UnitTest(t, resource.TestCase{
-		// Data sources need no opt-in.
-		ProtoV6ProviderFactories: factories(f),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config: acctest.FakeConfig(f, `data "synology_tasks" "all" {}`),
 			Check: resource.ComposeAggregateTestCheckFunc(
@@ -63,7 +62,7 @@ func TestTaskScriptDataSources(t *testing.T) {
 	)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{
 				Config: acctest.FakeConfig(f, fmt.Sprintf(`

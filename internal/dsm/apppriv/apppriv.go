@@ -9,7 +9,8 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 )
 
-// The entity types of the rules the provider manages.
+// The entity types of the rules the provider manages. The everyone rule, whose
+// entity name is "everyone" too, is an application's default privilege.
 const (
 	TypeUser     = "user"
 	TypeGroup    = "group"
@@ -19,12 +20,27 @@ const (
 // AnyAddress is the address entry that stands for every client.
 const AnyAddress = "0.0.0.0"
 
+// A rule's effect: allow or deny for every client, or custom for a rule that
+// lists addresses.
+const (
+	AccessAllow  = "allow"
+	AccessDeny   = "deny"
+	AccessCustom = "custom"
+)
+
 // App is one application whose privileges DSM manages.
 type App struct {
-	ID        string
-	Name      string
-	Local     bool
+	ID string
+	// Local is whether local accounts can have the application's privileges.
+	Local bool
+	// SupportIP is whether its rules take addresses.
 	SupportIP bool
+}
+
+// LockApp serialises changes to one application's rules, from the read that
+// decides them to the read-back, until the returned function is called.
+func LockApp(c *client.Client, appID string) (unlock func()) {
+	return dsm.Serialize(c, ruleAPI+":"+appID)
 }
 
 // Apps returns every application, from a complete list.
@@ -47,10 +63,6 @@ func Apps(ctx context.Context, c *client.Client) ([]App, error) {
 		}
 
 		app := App{ID: *id}
-		if name := item.String("name"); name != nil {
-			app.Name = *name
-		}
-
 		if ip := item.Bool("supportIP"); ip != nil {
 			app.SupportIP = *ip
 		}
@@ -75,16 +87,15 @@ type Rule struct {
 	DenyIP  []string
 }
 
-// Access names a rule's effect: "allow" or "deny" for every client, or
-// "custom" for rules that list addresses.
+// Access returns the rule's effect.
 func (r Rule) Access() string {
 	switch {
 	case slices.Equal(r.AllowIP, []string{AnyAddress}) && len(r.DenyIP) == 0:
-		return "allow"
+		return AccessAllow
 	case slices.Equal(r.DenyIP, []string{AnyAddress}) && len(r.AllowIP) == 0:
-		return "deny"
+		return AccessDeny
 	default:
-		return "custom"
+		return AccessCustom
 	}
 }
 
@@ -147,8 +158,20 @@ func decodeRule(item dsm.Object) (Rule, bool) {
 	return r, true
 }
 
-// SetRules writes rules; DSM keeps every rule they do not name.
+// SetRules writes rules of users and groups; DSM keeps every rule they do not
+// name. The everyone rule is SetEveryone's.
 func SetRules(ctx context.Context, c *client.Client, rules []Rule) error {
+	return setRules(ctx, c, MethodRuleSet, rules)
+}
+
+// SetEveryone writes an application's everyone rule, its default privilege; DSM
+// keeps every other rule. The write guard checks the application only, so the
+// rule's type and name are fixed here.
+func SetEveryone(ctx context.Context, c *client.Client, appID string, allow, deny []string) error {
+	return setRules(ctx, c, MethodEveryoneSet, []Rule{{Type: TypeEveryone, Name: TypeEveryone, AppID: appID, AllowIP: allow, DenyIP: deny}})
+}
+
+func setRules(ctx context.Context, c *client.Client, m client.Method, rules []Rule) error {
 	out := make([]map[string]any, 0, len(rules))
 	for _, r := range rules {
 		allow, deny := r.AllowIP, r.DenyIP
@@ -165,7 +188,7 @@ func SetRules(ctx context.Context, c *client.Client, rules []Rule) error {
 
 	defer dsm.Serialize(c, ruleAPI)()
 
-	return c.Call(ctx, MethodRuleSet, client.Params{"rules": out}, nil)
+	return c.Call(ctx, m, client.Params{"rules": out}, nil)
 }
 
 // DeleteRules removes the rules of these principals for their applications.

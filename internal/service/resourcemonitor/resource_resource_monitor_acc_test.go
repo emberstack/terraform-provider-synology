@@ -70,7 +70,7 @@ func TestAccResourceMonitor(t *testing.T) {
 func TestAccResourceMonitorAlarm(t *testing.T) {
 	acctest.PreCheckSettings(t)
 
-	acctest.Setup(t, acctest.ResourceMonitorAlarms)
+	c, _ := acctest.Setup(t, acctest.ResourceMonitorAlarms)
 
 	if !slices.Contains(acctest.AlarmMarkers, 96) || !slices.Contains(acctest.AlarmMarkers, 97) {
 		t.Fatal("the test's thresholds, 96 and 97, must be alarm markers, or the sweep cannot find a rule it leaves")
@@ -78,6 +78,8 @@ func TestAccResourceMonitorAlarm(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		// The rules of both steps, by the names the sweep gives them.
+		CheckDestroy: acctest.CheckGone(c, acctest.ResourceMonitorAlarms, acctest.Prefix+"alarm-0_general_0_0", acctest.Prefix+"alarm-0_general_0_1"),
 		Steps: []resource.TestStep{
 			{
 				Config: acctest.LiveConfig("resource \"synology_resource_monitor_alarm\" \"test\" {\n  metric    = \"cpu\"\n  threshold = 97\n}\n"),

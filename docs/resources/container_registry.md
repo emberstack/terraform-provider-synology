@@ -3,12 +3,12 @@
 page_title: "synology_container_registry Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A registry entry of Container Manager (Container Manager > Registry > Settings): a registry's URL and the credentials DSM signs in to it with. The password is write-only: it never enters state or plan, and is sent on create and whenever password_wo_version changes; DSM never returns it. DSM does not contact the registry when the entry is saved. Creating refuses an entry that already exists (import it instead). The built-in Docker Hub entry, its mirrors, and which registry is active are not managed, because changing them restarts Docker or affects every pull; deleting the active entry is refused.
+  A registry entry of Container Manager (Container Manager > Registry > Settings): a registry's URL and the credentials DSM signs in to it with. The password is write-only: it never enters state or plan, and is sent on create and whenever password_wo_version changes; DSM never returns it. DSM does not contact the registry when the entry is saved. Creating refuses an entry that already exists (import it instead). Mirrors and which registry is active are not managed, and the provider does not change an entry DSM ships, such as Docker Hub, whose mirrors the write would turn off.
 ---
 
 # synology_container_registry (Resource)
 
-A registry entry of Container Manager (Container Manager > Registry > Settings): a registry's URL and the credentials DSM signs in to it with. The password is write-only: it never enters state or plan, and is sent on create and whenever `password_wo_version` changes; DSM never returns it. DSM does not contact the registry when the entry is saved. Creating refuses an entry that already exists (import it instead). The built-in Docker Hub entry, its mirrors, and which registry is active are not managed, because changing them restarts Docker or affects every pull; deleting the active entry is refused.
+A registry entry of Container Manager (Container Manager > Registry > Settings): a registry's URL and the credentials DSM signs in to it with. The password is write-only: it never enters state or plan, and is sent on create and whenever `password_wo_version` changes; DSM never returns it. DSM does not contact the registry when the entry is saved. Creating refuses an entry that already exists (import it instead). Mirrors and which registry is active are not managed, and the provider does not change an entry DSM ships, such as Docker Hub, whose mirrors the write would turn off.
 
 ## Example Usage
 
@@ -35,7 +35,7 @@ resource "synology_container_registry" "private" {
 ### Required
 
 - `name` (String) Entry name, unique on DSM; names differing only in case are distinct. Changing it replaces the entry.
-- `url` (String) Registry URL, such as `https://registry.example.com`: `https://` or `http://`, a host and an optional port and path, without credentials, query, fragment or trailing slash.
+- `url` (String) Registry URL, such as `https://registry.example.com`: `https://` or `http://`, a host and an optional port, path, query and fragment. DSM keeps a trailing slash. It is not sensitive: credentials in it show in plans and state.
 
 ### Optional
 

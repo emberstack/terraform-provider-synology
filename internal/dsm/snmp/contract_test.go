@@ -2,6 +2,7 @@ package snmp_test
 
 import (
 	"context"
+	"crypto/rand"
 	"testing"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
@@ -14,7 +15,8 @@ import (
 func str(s string) *string { return &s }
 
 // contract is how SYNO.Core.SNMP answers the calls the provider makes,
-// starting from SNMP off, as on the test DSM.
+// starting from SNMP off, as on the test DSM. The secrets are random: a killed
+// run leaves SNMP on with them until the next run's SNMPSnapshot.
 func contract(t *testing.T, c *client.Client) {
 	t.Helper()
 
@@ -42,7 +44,7 @@ func contract(t *testing.T, c *client.Client) {
 
 	user := dsmtest.Prefix + "snmp"
 	if err := snmp.Set(ctx, c, snmp.Write{
-		Enabled: true, V3Enabled: true, V3User: &user, V3AuthProtocol: str("SHA"), V3AuthPassword: client.NewSecret(dsmtest.Prefix + "pass-1"),
+		Enabled: true, V3Enabled: true, V3User: &user, V3AuthProtocol: str("SHA"), V3AuthPassword: client.NewSecret(rand.Text()),
 		Location: str(dsmtest.Prefix + "lab"),
 	}); err != nil {
 		t.Fatalf("SNMPv3 on: %v", err)
@@ -71,6 +73,19 @@ func contract(t *testing.T, c *client.Client) {
 		t.Errorf("after SNMP off = %+v, %v; want off with the user kept", s, err)
 	}
 
+	// On again with the kept user, without its password: DSM kept that too.
+	if err := snmp.Set(ctx, c, snmp.Write{Enabled: true, V3Enabled: true, V3User: &user, V3AuthProtocol: str("SHA")}); err != nil {
+		t.Errorf("SNMPv3 on again without the password: %v", err)
+	}
+
+	if s, err := snmp.Get(ctx, c); err != nil || !s.V3On() || dsmtest.Str(s.V3User) != user {
+		t.Errorf("after SNMPv3 on again = %+v, %v", s, err)
+	}
+
+	if err := snmp.Set(ctx, c, snmp.Write{}); err != nil {
+		t.Errorf("SNMP off again: %v", err)
+	}
+
 	// While off, DSM ignores the descriptive fields.
 	if err := snmp.Set(ctx, c, snmp.Write{Location: str(dsmtest.Prefix + "ignored")}); err != nil {
 		t.Errorf("set of a location while off: %v", err)
@@ -78,6 +93,26 @@ func contract(t *testing.T, c *client.Client) {
 
 	if s, err := snmp.Get(ctx, c); err != nil || dsmtest.Str(s.Location) != dsmtest.Prefix+"lab" {
 		t.Errorf("location while off = %s, %v; want it unchanged", dsmtest.Str(s.Location), err)
+	}
+
+	// v1/v2c with its community, and SNMPv3 with privacy, all at once. The
+	// SNMPv3 user goes with the community, because SNMPSnapshot knows a killed
+	// run's leftover by it.
+	private := true
+	if err := snmp.Set(ctx, c, snmp.Write{
+		Enabled: true, V1V2CEnabled: true, Community: client.NewSecret(rand.Text()),
+		V3Enabled: true, V3User: &user, V3AuthProtocol: str("SHA"), V3AuthPassword: client.NewSecret(rand.Text()),
+		V3Privacy: &private, V3PrivacyType: str("AES"), V3PrivacyPassword: client.NewSecret(rand.Text()),
+	}); err != nil {
+		t.Fatalf("v1/v2c and SNMPv3 with privacy on: %v", err)
+	}
+
+	if s, err := snmp.Get(ctx, c); err != nil || !s.V1V2COn() || !s.HasCommunity || !s.PrivacyOn() || dsmtest.Str(s.V3PrivacyType) != "AES" {
+		t.Errorf("after v1/v2c and SNMPv3 with privacy on = %+v, %v", s, err)
+	}
+
+	if err := snmp.Set(ctx, c, snmp.Write{}); err != nil {
+		t.Errorf("SNMP off after v1/v2c and privacy: %v", err)
 	}
 }
 

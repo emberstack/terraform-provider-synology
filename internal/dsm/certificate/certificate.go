@@ -11,23 +11,13 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 )
 
-// DSM's own web service: the one that serves DSM's interface and Web API on
-// its HTTPS port.
-const (
-	DSMWebSubscriber = "system"
-	DSMWebService    = "default"
-)
-
 // ReverseProxySubscriber is the subscriber of reverse proxy rules' services;
 // the service is the rule's UUID.
 const ReverseProxySubscriber = "ReverseProxy"
 
 // Name is a certificate's subject or issuer.
 type Name struct {
-	CommonName   string
-	Organization string
-	Country      string
-	City         string
+	CommonName string
 }
 
 // Service is one service a certificate serves.
@@ -35,7 +25,6 @@ type Service struct {
 	Subscriber  string
 	Service     string
 	DisplayName string
-	IsPackage   bool
 	// UserSettable is DSM's user_setable flag; nil when DSM leaves it out.
 	UserSettable *bool
 
@@ -54,12 +43,13 @@ func (s Service) Key() string {
 type Certificate struct {
 	ID          string
 	Description string
-	IsDefault   bool
-	IsBroken    bool
-	Renewable   bool
+	// IsDefault marks the one default certificate: new services start on it,
+	// and those of a deleted certificate move to it.
+	IsDefault bool
+	IsBroken  bool
+	Renewable bool
 	// UserDeletable is false for certificates DSM keeps itself.
 	UserDeletable      bool
-	KeyTypes           string
 	SignatureAlgorithm string
 	Subject            Name
 	// SubjectAltNames are the subject alternative names, as DSM lists them.
@@ -71,32 +61,24 @@ type Certificate struct {
 	Services  []Service
 }
 
-// validityLayout is OpenSSL's text form, "Dec  5 15:18:48 2026 GMT".
-const validityLayout = "Jan _2 15:04:05 2006 MST"
+// validityLayout is OpenSSL's text form, "Dec  5 15:18:48 2026 GMT", with one
+// space before the day.
+const validityLayout = "Jan 2 15:04:05 2006 MST"
 
 // ParseValidity reads DSM's validity text; the zero time when it does not
 // parse.
 func ParseValidity(s string) time.Time {
 	t, err := time.Parse(validityLayout, strings.Join(strings.Fields(s), " "))
 	if err != nil {
-		if t, err = time.Parse("Jan 2 15:04:05 2006 MST", strings.Join(strings.Fields(s), " ")); err != nil {
-			return time.Time{}
-		}
+		return time.Time{}
 	}
 
 	return t.UTC()
 }
 
 type wireName struct {
-	CommonName   string   `json:"common_name"`
-	Organization string   `json:"organization"`
-	Country      string   `json:"country"`
-	City         string   `json:"city"`
-	SubAltName   []string `json:"sub_alt_name"`
-}
-
-func (n wireName) name() Name {
-	return Name{CommonName: n.CommonName, Organization: n.Organization, Country: n.Country, City: n.City}
+	CommonName string   `json:"common_name"`
+	SubAltName []string `json:"sub_alt_name"`
 }
 
 type wireCertificate struct {
@@ -106,7 +88,6 @@ type wireCertificate struct {
 	IsBroken           bool              `json:"is_broken"`
 	Renewable          bool              `json:"renewable"`
 	UserDeletable      bool              `json:"user_deletable"`
-	KeyTypes           string            `json:"key_types"`
 	SignatureAlgorithm string            `json:"signature_algorithm"`
 	ValidFrom          string            `json:"valid_from"`
 	ValidTill          string            `json:"valid_till"`
@@ -127,9 +108,8 @@ func decodeService(raw json.RawMessage) (Service, bool) {
 	subscriber, ok1 := o["subscriber"].(string)
 	service, ok2 := o["service"].(string)
 	name, _ := o["display_name"].(string)
-	pkg, _ := o["isPkg"].(bool)
 
-	s := Service{Subscriber: subscriber, Service: service, DisplayName: name, IsPackage: pkg, raw: o}
+	s := Service{Subscriber: subscriber, Service: service, DisplayName: name, raw: o}
 	if v, ok := o["user_setable"].(bool); ok {
 		s.UserSettable = &v
 	}
@@ -171,11 +151,10 @@ func List(ctx context.Context, c *client.Client) ([]Certificate, error) {
 			IsBroken:           w.IsBroken,
 			Renewable:          w.Renewable,
 			UserDeletable:      w.UserDeletable,
-			KeyTypes:           w.KeyTypes,
 			SignatureAlgorithm: w.SignatureAlgorithm,
-			Subject:            w.Subject.name(),
+			Subject:            Name{CommonName: w.Subject.CommonName},
 			SubjectAltNames:    w.Subject.SubAltName,
-			Issuer:             w.Issuer.name(),
+			Issuer:             Name{CommonName: w.Issuer.CommonName},
 			NotBefore:          ParseValidity(w.ValidFrom),
 			NotAfter:           ParseValidity(w.ValidTill),
 			Services:           []Service{},
@@ -217,13 +196,20 @@ func Find(ctx context.Context, c *client.Client, id string) (Certificate, bool, 
 		return Certificate{}, false, err
 	}
 
+	cert, found := ByID(certs, id)
+
+	return cert, found, nil
+}
+
+// ByID returns the certificate id among certs, or found=false.
+func ByID(certs []Certificate, id string) (Certificate, bool) {
 	for _, cert := range certs {
 		if cert.ID == id {
-			return cert, true, nil
+			return cert, true
 		}
 	}
 
-	return Certificate{}, false, nil
+	return Certificate{}, false
 }
 
 // FindService returns the service subscriber/service and the certificate it

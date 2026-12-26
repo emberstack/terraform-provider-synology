@@ -10,8 +10,9 @@ import (
 // Account policy: SYNO.Core.User.PasswordPolicy (password strength rules) and
 // SYNO.Core.User.UsernamePolicy (the user names DSM's UI advises against).
 // strong_password starts as a DSM that never had its two exclude_ keys
-// written: without them. set wants it empty or with all nine keys, and fails
-// the test on set_all_mustchgpwd.
+// written: without them. set wants it empty or with all nine keys. It fails the
+// test on set_all_mustchgpwd, inside strong_password or beside it, and on any
+// other key beside it that DSM's get does not answer.
 
 var strongPasswordKeys = []string{
 	"exclude_username", "mixed_case", "included_numeric_char", "included_special_char", "exclude_common_password",
@@ -69,6 +70,16 @@ func (f *Fake) passwordPolicy(w http.ResponseWriter, method string, form url.Val
 		return
 	}
 
+	for key := range form {
+		switch key {
+		case "api", "version", "method", "_sid", "strong_password", "enable_reset_passwd_by_email", "password_must_change":
+		case "set_all_mustchgpwd":
+			f.neverSent("SYNO.Core.User.PasswordPolicy.set asks every account to change its password")
+		default:
+			f.t.Errorf("dsmfake: SYNO.Core.User.PasswordPolicy.set carries the unknown key %s", key)
+		}
+	}
+
 	if raw, ok := form["strong_password"]; ok {
 		var sp map[string]any
 		if err := json.Unmarshal([]byte(raw[0]), &sp); err != nil || sp == nil {
@@ -78,7 +89,7 @@ func (f *Fake) passwordPolicy(w http.ResponseWriter, method string, form url.Val
 		}
 
 		if _, ok := sp["set_all_mustchgpwd"]; ok {
-			f.t.Errorf("dsmfake: SYNO.Core.User.PasswordPolicy.set asks every account to change its password")
+			f.neverSent("SYNO.Core.User.PasswordPolicy.set asks every account to change its password")
 		}
 
 		if len(sp) > 0 {

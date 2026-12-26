@@ -34,6 +34,8 @@ const (
 	// enable flags (enable_ftp and enable_ftps, or enable), and an FTP set
 	// with an empty ext_ip.
 	CodeFTPBadRequest = 1901
+	// CodeFTPBadTimeout answers an FTP set whose timeout is not 1 to 7200.
+	CodeFTPBadTimeout = 1902
 	// CodeFTPPort answers an FTP set whose port is invalid or in use.
 	CodeFTPPort = 1903
 	// CodeFTPPassivePorts answers an FTP set whose passive port range is
@@ -44,8 +46,12 @@ const (
 	CodeFTPAnonymousShare = 1905
 	// CodeSFTPPort answers an SFTP set whose port is invalid or in use.
 	CodeSFTPPort = 1951
-	// CodeSMBBadRequest answers an SMB set without enable_samba.
+	// CodeSMBBadRequest answers an SMB set without enable_samba, or with a
+	// workgroup or WINS server DSM does not take.
 	CodeSMBBadRequest = 2001
+	// CodeSMBProtocols answers an SMB set of the lowest protocol without the
+	// highest, and a DFS link name DSM does not take.
+	CodeSMBProtocols = 2002
 	// CodeAFPBadRequest answers an AFP set without enable_afp.
 	CodeAFPBadRequest = 2101
 	// CodeNFSBadRequest answers an NFS set without enable_nfs, and an NFS
@@ -55,6 +61,9 @@ const (
 	// CodeTFTPNoRoot answers a TFTP set that turns TFTP on while it has no
 	// root folder.
 	CodeTFTPNoRoot = 6006
+	// CodeTFTPClientRange answers a TFTP set whose client range is not IPv4
+	// addresses.
+	CodeTFTPClientRange = 6012
 	// CodeTFTPRootPath answers a TFTP set whose root_path is empty, starts
 	// with a slash, or names a folder that does not exist.
 	CodeTFTPRootPath = 6013
@@ -67,19 +76,26 @@ const (
 	// CodeTransferLogProtocol answers get_level and set_level for a protocol
 	// other than cifs.
 	CodeTransferLogProtocol = 5001
+	// CodeTimeMachineNoShare answers a Time Machine set that names a shared
+	// folder DSM does not have.
+	CodeTimeMachineNoShare = 402
 )
 
 var (
-	smbCodes  = map[int]string{CodeSMBBadRequest: "the request is missing a parameter DSM needs, such as enable_samba"}
+	smbCodes = map[int]string{
+		CodeSMBBadRequest: "the request is missing a parameter DSM needs, such as enable_samba, or has a workgroup or WINS server DSM does not take",
+		CodeSMBProtocols:  "the lowest protocol is sent without the highest",
+	}
 	nfsCodes  = map[int]string{CodeNFSBadRequest: "the request is missing a parameter DSM needs, such as enable_nfs"}
 	advCodes  = map[int]string{CodeNFSBadRequest: "DSM wants every NFS advanced setting in one request, custom_port_enable as a boolean"}
 	afpCodes  = map[int]string{CodeAFPBadRequest: "the request is missing a parameter DSM needs, such as enable_afp"}
-	ftpCodes  = map[int]string{CodeFTPBadRequest: "the request is missing a parameter DSM needs, such as enable_ftp, or has an empty ext_ip", CodeFTPPort: "the FTP port is invalid or in use", CodeFTPPassivePorts: "the passive port range is invalid or in use"}
+	ftpCodes  = map[int]string{CodeFTPBadRequest: "the request is missing a parameter DSM needs, such as enable_ftp, or has an empty ext_ip", CodeFTPBadTimeout: "the idle timeout is not 1 to 7200 seconds", CodeFTPPort: "the FTP port is invalid or in use", CodeFTPPassivePorts: "the passive port range is invalid or in use"}
 	sftpCodes = map[int]string{CodeFTPBadRequest: "the request is missing a parameter DSM needs, such as enable", CodeSFTPPort: "the SFTP port is invalid or in use"}
 	secCodes  = map[int]string{CodeFTPAnonymousShare: "the anonymous root shared folder is not one anonymous FTP may use"}
 	tftpCodes = map[int]string{
-		CodeTFTPNoRoot:   "TFTP cannot run without a root folder",
-		CodeTFTPRootPath: "the TFTP root folder is empty, starts with a slash, or does not exist",
+		CodeTFTPNoRoot:      "TFTP cannot run without a root folder",
+		CodeTFTPClientRange: "the client range is not two IPv4 addresses",
+		CodeTFTPRootPath:    "the TFTP root folder is empty, starts with a slash, or does not exist",
 	}
 	rsyncCodes = map[int]string{CodeRsyncNoUser: "no such user or rsync account", CodeRsyncAccountExists: "the user already has an rsync account"}
 	logCodes   = map[int]string{CodeTransferLogProtocol: "DSM keeps per-operation levels for SMB (cifs) only"}
@@ -90,6 +106,11 @@ var (
 type Group struct {
 	Get, Set client.Method
 	Fixed    client.Params
+	// Required are the keys every set carries besides the ones it changes:
+	// DSM refuses a set without them, or reads their absence as a change.
+	Required []string
+	// Flags are the keys DSM answers as 0 or 1 and takes only as a boolean.
+	Flags []string
 }
 
 func read(api, name string, versions ...int) client.Method {
@@ -104,23 +125,31 @@ func write(api, name string, codes map[int]string, checks []client.Check, versio
 }
 
 // The setting groups. Every get answers a flat object; a set takes a subset
-// of its keys and keeps the others, with these exceptions: SMB, NFS, AFP, FTP
-// and SFTP refuse a set without their service's enable flag (see the codes);
-// NFS advanced wants the whole dialog, custom_port_enable as a boolean;
-// NetworkBackup reads a set without enable as enable: false; set_level keeps
-// exactly the levels it is sent; FTP refuses an empty ext_ip, SMB ignores an
-// empty vetofile and TFTP refuses an empty root_path, so none of the three can
-// be cleared. The UI uses v1 for AFP, so the provider does too; SMB, NFS and
-// FTP use v3, whose keys the provider maps.
+// of its keys and keeps the others, with these exceptions. Required and Flags
+// describe the first three: SMB, NFS, AFP, FTP and SFTP refuse a set without
+// their service's enable flag (see the codes); NFS advanced wants the whole
+// dialog, custom_port_enable as a boolean; NetworkBackup reads a set without
+// enable as enable: false. set_level keeps exactly the levels it is sent; FTP
+// refuses an empty ext_ip, SMB ignores an empty vetofile and TFTP refuses an
+// empty root_path, so none of the three can be cleared. The UI uses v1 for
+// AFP, so the provider does too; SMB, NFS and FTP use v3, whose keys the
+// provider maps.
 var (
-	SMB = Group{Get: read(APISMB, "get", 3), Set: write(APISMB, "set", smbCodes, nil, 3)}
-	NFS = Group{Get: read(APINFS, "get", 3), Set: write(APINFS, "set", nfsCodes, nil, 3)}
+	SMB = Group{Get: read(APISMB, "get", 3), Set: write(APISMB, "set", smbCodes, nil, 3), Required: []string{"enable_samba"}}
+	NFS = Group{Get: read(APINFS, "get", 3), Set: write(APINFS, "set", nfsCodes, nil, 3), Required: []string{"enable_nfs"}}
 	// NFSAdvanced shares nfs_v4_domain, read_size, write_size and
-	// unix_pri_enable with NFS get.
-	NFSAdvanced = Group{Get: read(APINFSAdvanced, "get", 1), Set: write(APINFSAdvanced, "set", advCodes, nil, 1)}
-	AFP         = Group{Get: read(APIAFP, "get", 1), Set: write(APIAFP, "set", afpCodes, nil, 1)}
-	FTP         = Group{Get: read(APIFTP, "get", 3), Set: write(APIFTP, "set", ftpCodes, nil, 3)}
-	SFTP        = Group{Get: read(APISFTP, "get", 1), Set: write(APISFTP, "set", sftpCodes, nil, 1)}
+	// unix_pri_enable with NFS get. It does not need NFS's enable_nfs, which
+	// DSM's own page adds.
+	NFSAdvanced = Group{
+		Get: read(APINFSAdvanced, "get", 1), Set: write(APINFSAdvanced, "set", advCodes, nil, 1),
+		Required: []string{"custom_port_enable", "statd_port", "nlm_port", "read_size", "write_size", "nfs_v4_domain", "unix_pri_enable"},
+		Flags:    []string{"custom_port_enable"},
+	}
+	AFP = Group{Get: read(APIAFP, "get", 1), Set: write(APIAFP, "set", afpCodes, nil, 1), Required: []string{"enable_afp"}}
+	FTP = Group{Get: read(APIFTP, "get", 3), Set: write(APIFTP, "set", ftpCodes, nil, 3), Required: []string{"enable_ftp", "enable_ftps"}}
+	// SFTP's page sends the port with every write. The one DSM has goes
+	// back, so a write never moves the listener of DSM's SSH server.
+	SFTP = Group{Get: read(APISFTP, "get", 1), Set: write(APISFTP, "set", sftpCodes, nil, 1), Required: []string{"enable", "portnum"}}
 	// FTPSecurity's anonymous_chroot_share names a shared folder.
 	FTPSecurity = Group{Get: read(APIFTPSecurity, "get", 1), Set: write(APIFTPSecurity, "set", secCodes,
 		[]client.Check{{Param: "anonymous_chroot_share", Is: client.IsName, Optional: true}}, 1)}
@@ -130,7 +159,7 @@ var (
 		{Param: "rules", At: "[].name", Is: client.IsName, Optional: true},
 		{Param: "rules", At: "[].path", Is: client.IsNASPath, Optional: true},
 	}, 2)}
-	Rsync       = Group{Get: read(APIRsync, "get", 1), Set: write(APIRsync, "set", nil, nil, 1)}
+	Rsync       = Group{Get: read(APIRsync, "get", 1), Set: write(APIRsync, "set", nil, nil, 1), Required: []string{"enable", "enable_rsync_account"}}
 	WSDiscovery = Group{Get: read(APIWSDiscovery, "get", 1), Set: write(APIWSDiscovery, "set", nil, nil, 1)}
 	// TimeMachine's time_machine_shares names shared folders.
 	TimeMachine = Group{Get: read(APIServiceDiscovery, "get", 1), Set: write(APIServiceDiscovery, "set", nil,

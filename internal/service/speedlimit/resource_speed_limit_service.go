@@ -16,7 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmspeedlimit "github.com/emberstack/terraform-provider-synology/internal/dsm/speedlimit"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -106,16 +105,14 @@ func (r *speedLimitServiceResource) ValidateConfig(ctx context.Context, req reso
 		return
 	}
 
-	if v := config.Service; !v.IsNull() && !v.IsUnknown() && !slices.Contains(dsmspeedlimit.Protocols, v.ValueString()) {
-		resp.Diagnostics.AddAttributeError(path.Root("service"), "Invalid service",
-			fmt.Sprintf("service must be one of %s; got %q.", strings.Join(dsmspeedlimit.Protocols, ", "), v.ValueString()))
-	}
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("service"), kit.StringPtr(config.Service), dsmspeedlimit.Protocols...)
 
-	if v := config.Policy; !v.IsNull() && !v.IsUnknown() && !slices.Contains([]string{dsmspeedlimit.PolicyEnabled, dsmspeedlimit.PolicyScheduled, dsmspeedlimit.PolicyDisabled}, v.ValueString()) {
+	// DSM refuses another policy, and a schedule of any other shape (5300).
+	if v := config.Policy; kit.Known(v) && !slices.Contains([]string{dsmspeedlimit.PolicyEnabled, dsmspeedlimit.PolicyScheduled, dsmspeedlimit.PolicyDisabled}, v.ValueString()) {
 		resp.Diagnostics.AddAttributeError(path.Root("policy"), "Invalid policy", fmt.Sprintf("policy must be enabled, scheduled or disabled; got %q.", v.ValueString()))
 	}
 
-	if v := config.Schedule; !v.IsNull() && !v.IsUnknown() && !schedulePattern.MatchString(v.ValueString()) {
+	if v := config.Schedule; kit.Known(v) && !schedulePattern.MatchString(v.ValueString()) {
 		resp.Diagnostics.AddAttributeError(path.Root("schedule"), "Invalid schedule", "schedule must be 168 digits from 0 to 2, one per hour of the week.")
 	}
 }
@@ -131,7 +128,7 @@ func (r *speedLimitServiceResource) apply(ctx context.Context, config speedLimit
 	got, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[dsmspeedlimit.Service]{
 		Kind:   service + " speed-limit switch",
 		Budget: r.data.Budget(readBackBudget),
-		Lock:   func() func() { return dsm.Serialize(c, "SYNO.Core.BandwidthControl.Protocol:"+service) },
+		Lock:   func() func() { return dsmspeedlimit.LockProtocol(c, service) },
 		Read: func(ctx context.Context) (dsmspeedlimit.Service, error) {
 			return dsmspeedlimit.ProtocolGet(ctx, c, service)
 		},
@@ -189,9 +186,6 @@ func (r *speedLimitServiceResource) Read(ctx context.Context, req resource.ReadR
 	}
 
 	service := state.Service.ValueString()
-	if service == "" {
-		service = state.ID.ValueString()
-	}
 
 	s, err := dsmspeedlimit.ProtocolGet(ctx, r.data.Client, service)
 	if err != nil {

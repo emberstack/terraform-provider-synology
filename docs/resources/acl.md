@@ -3,12 +3,12 @@
 page_title: "synology_acl Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The explicit Windows ACL entries of one folder or file inside a shared folder (File Station > Properties > Permission), and whether it inherits its parent's. It is authoritative for the explicit entries: DSM's become exactly these, in any order; inherited entries are not managed. A shared folder's own root is refused: its permissions are synology_share_permissions. Creating refuses a path that already has other explicit entries, or whose inheritance differs from inherit_parent (import it instead), and an entry that would deny the account the provider signs in with. Descendants are not rewritten. Destroying forgets the ACL and leaves DSM as it is, because removing the entries could leave a folder nobody can open.
+  The explicit Windows ACL entries of one folder or file inside a shared folder (File Station > Properties > Permission), and whether it inherits its parent's. It is authoritative for the explicit entries: DSM's become exactly these, in any order; inherited entries are not managed. Creating refuses a path that already has other explicit entries, and, while inherit_parent is not set, one that does not inherit (import it instead). DSM gives the root of a shared folder an explicit entry for administrators and no inheritance: import a root, with inherit_parent = false. A root's entries are also what synology_share_permissions manages, and that resource cannot read a shared folder with an entry it cannot express: manage a root with one of the two. Descendants are not rewritten. Destroying forgets the ACL and leaves DSM as it is, because removing the entries could leave a folder nobody can open.
 ---
 
 # synology_acl (Resource)
 
-The explicit Windows ACL entries of one folder or file inside a shared folder (File Station > Properties > Permission), and whether it inherits its parent's. It is authoritative for the explicit entries: DSM's become exactly these, in any order; inherited entries are not managed. A shared folder's own root is refused: its permissions are `synology_share_permissions`. Creating refuses a path that already has other explicit entries, or whose inheritance differs from `inherit_parent` (import it instead), and an entry that would deny the account the provider signs in with. Descendants are not rewritten. Destroying forgets the ACL and leaves DSM as it is, because removing the entries could leave a folder nobody can open.
+The explicit Windows ACL entries of one folder or file inside a shared folder (File Station > Properties > Permission), and whether it inherits its parent's. It is authoritative for the explicit entries: DSM's become exactly these, in any order; inherited entries are not managed. Creating refuses a path that already has other explicit entries, and, while `inherit_parent` is not set, one that does not inherit (import it instead). DSM gives the root of a shared folder an explicit entry for `administrators` and no inheritance: import a root, with `inherit_parent = false`. A root's entries are also what `synology_share_permissions` manages, and that resource cannot read a shared folder with an entry it cannot express: manage a root with one of the two. Descendants are not rewritten. Destroying forgets the ACL and leaves DSM as it is, because removing the entries could leave a folder nobody can open.
 
 ## Example Usage
 
@@ -42,11 +42,11 @@ resource "synology_acl" "films" {
 ### Required
 
 - `entries` (Attributes List) Explicit entries. An empty list leaves only what the path inherits. DSM keeps at most 200. (see [below for nested schema](#nestedatt--entries))
-- `path` (String) Folder or file, as a path that starts with its shared folder, such as `/media/films`. Changing it forgets the ACL on the old path and writes it to the new one.
+- `path` (String) Folder or file, as a path that starts with its shared folder, such as `/media/films`; `/media` is the shared folder's root. Changing it forgets the ACL on the old path and writes it to the new one.
 
 ### Optional
 
-- `inherit_parent` (Boolean) Inherit the parent folder's entries in addition to the explicit ones. Defaults to true, as DSM creates folders.
+- `inherit_parent` (Boolean) Inherit the parent folder's entries in addition to the explicit ones. Defaults to true, as DSM creates folders. Creating switches a path's inheritance only to a value set here, never to the default.
 
 ### Read-Only
 
@@ -67,7 +67,7 @@ Optional:
 
 - `applies_to` (Set of String) Where the entry applies: `this_folder`, `child_folders`, `child_files`. Defaults to all three.
 - `no_propagate` (Boolean) Apply to the direct children only, not to everything below. Defaults to false.
-- `principal` (String) Local user or group name; required for `user` and `group`, and left out for `owner` and `everyone`.
+- `principal` (String) Local user or group name; required for `user` and `group`, and left out for `owner` and `everyone`. Empty in state for an entry whose user or group DSM no longer recognises.
 
 ## Import
 

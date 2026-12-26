@@ -26,14 +26,10 @@ func GetSettings(ctx context.Context, c *client.Client) (Settings, error) {
 	return Settings{HistoryEnabled: o.Bool("enable_history")}, nil
 }
 
-// The rule types DSM knows. The provider manages system rules only.
-const (
-	TypeSystem   = 0
-	TypeService  = 1
-	TypeISCSILUN = 2
-	TypeVolume   = 3
-	TypeInternal = 4
-)
+// TypeSystem is the type of a rule on a system resource, the only one the
+// provider manages. DSM's others are 1 (service), 2 (iSCSI LUN), 3 (volume) and
+// 4 (internal).
+const TypeSystem = 0
 
 // ServiceGeneral is the service of every system rule.
 const ServiceGeneral = "general"
@@ -49,7 +45,6 @@ type Rule struct {
 	ID        string
 	Type      *int64
 	Service   *string
-	Name      *string
 	Resource  *int64
 	Threshold *int64
 	Severity  *int64
@@ -89,7 +84,6 @@ func ListRules(ctx context.Context, c *client.Client) ([]Rule, error) {
 			ID:        *id,
 			Type:      o.Int("type"),
 			Service:   o.String("service"),
-			Name:      o.String("name"),
 			Resource:  o.Int("resource"),
 			Threshold: o.Int("threshold"),
 			Severity:  o.Int("severity"),

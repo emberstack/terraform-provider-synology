@@ -63,10 +63,60 @@ func (e *TaskTimeoutError) Error() string {
 // SafeError marks the message as free of secrets.
 func (e *TaskTimeoutError) SafeError() {}
 
+// WaitStoppedError reports a wait for a task that its context ended, such as
+// an interrupted run. DSM keeps running the task.
+type WaitStoppedError struct {
+	API string
+	// Err is the context's error.
+	Err error
+}
+
+func (e *WaitStoppedError) Error() string {
+	return fmt.Sprintf("%s: stopped waiting for the task: %s; DSM keeps running it", e.API, e.Err)
+}
+
+func (e *WaitStoppedError) Unwrap() error { return e.Err }
+
+// SafeError marks the message as free of secrets: Err is a context's error.
+func (e *WaitStoppedError) SafeError() {}
+
+// runTask starts a task with params and waits up to budget for it to finish.
+// It returns the task's last status; its errors are the call's and WaitTask's.
+func runTask(ctx context.Context, c *client.Client, start, status client.Method, params client.Params, budget time.Duration) (dsm.Object, error) {
+	var started struct {
+		TaskID *string `json:"taskid"`
+	}
+
+	if err := c.Call(ctx, start, params, &started); err != nil {
+		return nil, err
+	}
+
+	if started.TaskID == nil {
+		return nil, &client.UnexpectedReplyError{API: start.API, Method: start.Name, What: "the reply has no taskid"}
+	}
+
+	return WaitTask(ctx, c, status, *started.TaskID, budget)
+}
+
+// runReadTask is runTask for a task that changes nothing: one DSM drops
+// before reporting it (its status reply lost) is started once more within the
+// budget.
+func runReadTask(ctx context.Context, c *client.Client, start, status client.Method, params client.Params, budget time.Duration) (dsm.Object, error) {
+	deadline := time.Now().Add(budget)
+
+	o, err := runTask(ctx, c, start, status, params, budget)
+	if left := time.Until(deadline); IsTaskGone(err) && left > 0 {
+		return runTask(ctx, c, start, status, params, left)
+	}
+
+	return o, err
+}
+
 // WaitTask polls status for taskid until DSM reports it finished, and returns
 // that last status. A task that finished with errors, a FAIL status or
 // progress -1 is a TaskFailedError; CodeNoSuchTask is a TaskGoneError; a task
-// still running after budget is a TaskTimeoutError.
+// still running after budget is a TaskTimeoutError, and one still running when
+// ctx ends a WaitStoppedError.
 func WaitTask(ctx context.Context, c *client.Client, status client.Method, taskid string, budget time.Duration) (dsm.Object, error) {
 	start := time.Now()
 	deadline := start.Add(budget)
@@ -112,7 +162,7 @@ func WaitTask(ctx context.Context, c *client.Client, status client.Method, taski
 
 		select {
 		case <-ctx.Done():
-			return nil, &TaskTimeoutError{API: status.API, Wait: time.Since(start)}
+			return nil, &WaitStoppedError{API: status.API, Err: ctx.Err()}
 		case <-time.After(wait):
 		}
 	}

@@ -30,12 +30,15 @@ const confirmLock = "password-confirmation"
 // script.
 const TypeScript = "script"
 
-// MaxScript is the longest script, in bytes, the provider writes: DSM's UI
-// allows 8192 characters, and DSM lost a task whose script was 20000 bytes
-// long.
+// MaxScript is the longest script, in bytes, of a scheduled task. DSM stores
+// scripts up to this length whole. It acknowledges a longer one and keeps the
+// task without its script, or loses the task: with 8193 bytes in 8192
+// characters it kept no script, so it counts bytes, though its UI counts
+// characters. A triggered task has no such limit.
 const MaxScript = 8192
 
-// checkScript refuses a script longer than MaxScript before it is sent.
+// checkScript refuses a scheduled task's script longer than MaxScript before
+// it is sent.
 func checkScript(m client.Method, script string) error {
 	if len(script) > MaxScript {
 		return &client.RequestError{API: m.API, Method: m.Name, What: fmt.Sprintf("the script is %d bytes long; at most %d are written", len(script), MaxScript)}
@@ -62,14 +65,13 @@ type Listed struct {
 	Enabled         *bool
 	NextTriggerTime *string
 	Action          *string
-	AppName         *string
 	CanRun          *bool
 	CanEdit         *bool
 	CanDelete       *bool
 }
 
-// Event reports whether the task is triggered by an event, not a schedule.
-func (l Listed) Event() bool {
+// Triggered reports whether the task is triggered by an event, not a schedule.
+func (l Listed) Triggered() bool {
 	return strings.HasPrefix(l.Type, "event")
 }
 
@@ -111,7 +113,6 @@ func List(ctx context.Context, c *client.Client) ([]Listed, error) {
 			Enabled:         o.Bool("enable"),
 			NextTriggerTime: o.String("next_trigger_time"),
 			Action:          o.String("action"),
-			AppName:         o.String("app_name"),
 			CanRun:          o.Bool("can_run"),
 			CanEdit:         o.Bool("can_edit"),
 			CanDelete:       o.Bool("can_delete"),
@@ -119,7 +120,7 @@ func List(ctx context.Context, c *client.Client) ([]Listed, error) {
 
 		// Triggered tasks are listed with ids DSM numbers anew on every
 		// list; only scheduled tasks' ids name them.
-		if t.ID != nil && !t.Event() {
+		if t.ID != nil && !t.Triggered() {
 			c.SeeID(scheduledAPI, strconv.FormatInt(*t.ID, 10), t.Name)
 		}
 
@@ -167,7 +168,7 @@ func FindScheduled(ctx context.Context, c *client.Client, id int64) (Listed, boo
 	}
 
 	for _, t := range tasks {
-		if t.ID != nil && *t.ID == id && !t.Event() {
+		if t.ID != nil && *t.ID == id && !t.Triggered() {
 			return t, true, nil
 		}
 	}
@@ -206,7 +207,7 @@ func ScheduledNamed(ctx context.Context, c *client.Client, name string) ([]Liste
 	var out []Listed
 
 	for _, t := range tasks {
-		if t.Name == name && !t.Event() && t.ID != nil {
+		if t.Name == name && !t.Triggered() && t.ID != nil {
 			out = append(out, t)
 		}
 	}
@@ -340,7 +341,7 @@ func CreateScheduled(ctx context.Context, c *client.Client, spec ScheduledSpec) 
 	p["type"] = TypeScript
 
 	var data dsm.Object
-	if err := writeScheduled(ctx, c, m, p, &data); err != nil {
+	if err := write(ctx, c, m, p, &data); err != nil {
 		return 0, err
 	}
 
@@ -366,11 +367,13 @@ func SetScheduled(ctx context.Context, c *client.Client, id int64, realOwner str
 	withRealOwner(p, realOwner)
 
 	// DSM answers {id}; the caller reads the task back anyway.
-	return writeScheduled(ctx, c, m, p, nil)
+	return write(ctx, c, m, p, nil)
 }
 
-func writeScheduled(ctx context.Context, c *client.Client, m client.Method, p client.Params, out *dsm.Object) error {
-	if m.API == scheduledRootAPI {
+// write sends the create or set m of a scheduled or triggered task. One
+// through a .Root API is confirmed first and carries the token.
+func write(ctx context.Context, c *client.Client, m client.Method, p client.Params, out any) error {
+	if m.API == scheduledRootAPI || m.API == eventRootAPI {
 		defer dsm.Serialize(c, confirmLock)()
 
 		token, err := confirm(ctx, c, m)
@@ -379,10 +382,6 @@ func writeScheduled(ctx context.Context, c *client.Client, m client.Method, p cl
 		}
 
 		p[client.ConfirmParam] = token
-	}
-
-	if out == nil {
-		return c.Call(ctx, m, p, nil)
 	}
 
 	return c.Call(ctx, m, p, out)
@@ -476,9 +475,9 @@ func (r Run) String() string {
 	return fmt.Sprintf("started %s, ended %s, exit type %s, exit code %d", r.Start, r.Stop, r.ExitType, r.ExitCode)
 }
 
-// ScheduledHistory returns the task's runs, newest first. An id DSM does not
+// ScheduledRuns returns the task's runs, newest first. An id DSM does not
 // have reads as no runs.
-func ScheduledHistory(ctx context.Context, c *client.Client, id int64) ([]Run, error) {
+func ScheduledRuns(ctx context.Context, c *client.Client, id int64) ([]Run, error) {
 	var data json.RawMessage
 
 	if err := c.Call(ctx, MethodScheduledHistory, client.Params{"id": id}, &data); err != nil {
@@ -498,16 +497,8 @@ func ScheduledHistory(ctx context.Context, c *client.Client, id int64) ([]Run, e
 			return nil, &client.UnexpectedReplyError{API: MethodScheduledHistory.API, Method: MethodScheduledHistory.Name, What: "a run lacks its timestamp, exit_type or exit_code"}
 		}
 
-		runs = append(runs, Run{ID: *ts, ExitType: *kind, ExitCode: *code, Start: deref(o.String("start_time")), Stop: deref(o.String("stop_time"))})
+		runs = append(runs, Run{ID: *ts, ExitType: *kind, ExitCode: *code, Start: dsm.Deref(o.String("start_time")), Stop: dsm.Deref(o.String("stop_time"))})
 	}
 
 	return runs, nil
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmtask "github.com/emberstack/terraform-provider-synology/internal/dsm/task"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -119,7 +120,7 @@ func (d *taskScheduledScriptDataSource) Read(ctx context.Context, req datasource
 	schedule, diags := scheduleValue(*t.Schedule)
 	resp.Diagnostics.Append(diags...)
 
-	notify, diags := notificationValue(t.Notify != nil && *t.Notify, deref(t.NotifyMail), t.NotifyOnError != nil && *t.NotifyOnError)
+	notify, diags := notificationValue(t.Notify != nil && *t.Notify, dsm.Deref(t.NotifyMail), t.NotifyOnError != nil && *t.NotifyOnError)
 	resp.Diagnostics.Append(diags...)
 
 	if resp.Diagnostics.HasError() {

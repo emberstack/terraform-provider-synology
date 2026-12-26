@@ -69,11 +69,11 @@ func TestModifyPlanKeepsNullIDsUnknown(t *testing.T) {
 
 	noGroups := types.MapValueMust(ruleType, map[string]attr.Value{})
 	state := appPrivilegesResourceModel{
-		ID: types.StringValue("SYNO.FTP"), AppID: types.StringValue("SYNO.FTP"), Users: denyUser("deny"), Groups: noGroups,
+		ID: types.StringValue("SYNO.FTP"), AppID: types.StringValue("SYNO.FTP"), Users: denyUser("deny"), Groups: noGroups, Everyone: types.ObjectNull(ruleType.AttrTypes),
 		UserIDs: types.MapNull(types.Int64Type), GroupIDs: types.MapNull(types.Int64Type),
 	}
 	plan := appPrivilegesResourceModel{
-		ID: types.StringValue("SYNO.FTP"), AppID: types.StringValue("SYNO.FTP"), Users: denyUser("allow"), Groups: noGroups,
+		ID: types.StringValue("SYNO.FTP"), AppID: types.StringValue("SYNO.FTP"), Users: denyUser("allow"), Groups: noGroups, Everyone: types.ObjectNull(ruleType.AttrTypes),
 		UserIDs: types.MapUnknown(types.Int64Type), GroupIDs: types.MapUnknown(types.Int64Type),
 	}
 

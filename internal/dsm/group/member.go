@@ -7,6 +7,7 @@ import (
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/user"
 )
 
 // busyWaits are the pauses before a members list DSM answered with CodeBusy
@@ -68,7 +69,7 @@ func ChangeMembers(ctx context.Context, c *client.Client, name string, add, remo
 		remove = []string{}
 	}
 
-	defer dsm.Serialize(c, accountsLock)()
+	defer dsm.Serialize(c, user.AccountsLock)()
 
 	return c.Call(ctx, MethodMemberChange, client.Params{"group": name, "add_member": add, "remove_member": remove}, nil)
 }

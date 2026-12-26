@@ -4,8 +4,6 @@ package webdsm
 
 import (
 	"context"
-	"net/netip"
-	"regexp"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -28,22 +26,23 @@ const readBackBudget = 30 * time.Second
 // group is the resource's import ID.
 const group = "dsm_external_access"
 
-var hostPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+// externalHost is a host name as the external access address takes it.
+var externalHost = kit.HostName{MaxLength: 255, Underscore: true}
 
 var (
-	_ resource.ResourceWithConfigure      = (*externalAccessResource)(nil)
-	_ resource.ResourceWithImportState    = (*externalAccessResource)(nil)
-	_ resource.ResourceWithIdentity       = (*externalAccessResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*externalAccessResource)(nil)
+	_ resource.ResourceWithConfigure      = (*webDSMExternalAccessResource)(nil)
+	_ resource.ResourceWithImportState    = (*webDSMExternalAccessResource)(nil)
+	_ resource.ResourceWithIdentity       = (*webDSMExternalAccessResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*webDSMExternalAccessResource)(nil)
 )
 
 // NewWebDSMExternalAccessResource returns the synology_webdsm_external_access
 // resource.
 func NewWebDSMExternalAccessResource() resource.Resource {
-	return &externalAccessResource{}
+	return &webDSMExternalAccessResource{}
 }
 
-type externalAccessResource struct {
+type webDSMExternalAccessResource struct {
 	data *kit.ProviderData
 }
 
@@ -54,11 +53,11 @@ type externalAccessModel struct {
 	HTTPSPort types.Int64  `tfsdk:"https_port"`
 }
 
-func (r *externalAccessResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *webDSMExternalAccessResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_webdsm_external_access"
 }
 
-func (r *externalAccessResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *webDSMExternalAccessResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The address DSM puts in the links it generates, such as sharing links and notification e-mails (Control Panel > " +
 			"External Access > Advanced). It changes only those links: it opens no port, changes no port DSM listens on, and restarts " +
@@ -87,47 +86,36 @@ func (r *externalAccessResource) Schema(_ context.Context, _ resource.SchemaRequ
 	}
 }
 
-func (r *externalAccessResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *webDSMExternalAccessResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = kit.SettingsIdentitySchema(group)
 }
 
-func (r *externalAccessResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *webDSMExternalAccessResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func known(v interface {
-	IsNull() bool
-	IsUnknown() bool
-},
-) bool {
-	return !v.IsNull() && !v.IsUnknown()
-}
-
-func (r *externalAccessResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *webDSMExternalAccessResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config externalAccessModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if v := config.Hostname; known(v) && v.ValueString() != "" {
-		host := v.ValueString()
-		if _, err := netip.ParseAddr(host); err != nil && (len(host) > 255 || !hostPattern.MatchString(host)) {
-			resp.Diagnostics.AddAttributeError(path.Root("hostname"), "Invalid host name",
-				"Set hostname to a host name or IP address of up to 255 characters, or to \"\" to clear it.")
-		}
+	if v := config.Hostname; kit.Known(v) && v.ValueString() != "" && externalHost.Problem(v.ValueString()) != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("hostname"), "Invalid host name",
+			"Set hostname to a host name or IP address of up to 255 characters, or to \"\" to clear it.")
 	}
 
 	for name, v := range map[string]types.Int64{"http_port": config.HTTPPort, "https_port": config.HTTPSPort} {
-		if known(v) && (v.ValueInt64() < 0 || v.ValueInt64() > 65535) {
+		if kit.Known(v) && (v.ValueInt64() < 0 || v.ValueInt64() > 65535) {
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Invalid port", name+" must be 1-65535, or 0 to clear it.")
 		}
 	}
 
-	if known(config.HTTPPort) && known(config.HTTPSPort) && config.HTTPPort.ValueInt64() != 0 && config.HTTPPort.Equal(config.HTTPSPort) {
-		resp.Diagnostics.AddAttributeError(path.Root("https_port"), "Ports are equal", "DSM refuses the same port for HTTP and HTTPS.")
+	if kit.Known(config.HTTPPort) && kit.Known(config.HTTPSPort) && config.HTTPPort.ValueInt64() != 0 && config.HTTPPort.Equal(config.HTTPSPort) {
+		resp.Diagnostics.AddAttributeError(path.Root("https_port"), "Ports are equal", "DSM refuses the same port for HTTP and HTTPS (3511).")
 	}
 }
 
@@ -177,7 +165,7 @@ func same(a, b dsmwebdsm.External) bool {
 	return a.Hostname == b.Hostname && port(a.HTTPPort) == port(b.HTTPPort) && port(a.HTTPSPort) == port(b.HTTPSPort)
 }
 
-func (r *externalAccessResource) apply(ctx context.Context, config externalAccessModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+func (r *webDSMExternalAccessResource) apply(ctx context.Context, config externalAccessModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
 	c := r.data.Client
 
 	external, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[dsmwebdsm.External]{
@@ -203,7 +191,7 @@ func (r *externalAccessResource) apply(ctx context.Context, config externalAcces
 	kit.SetSettingsIdentity(ctx, identity, group, diags)
 }
 
-func (r *externalAccessResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *webDSMExternalAccessResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var config externalAccessModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
@@ -213,7 +201,7 @@ func (r *externalAccessResource) Create(ctx context.Context, req resource.Create
 	r.apply(ctx, config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
-func (r *externalAccessResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *webDSMExternalAccessResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
 	external, err := dsmwebdsm.GetExternal(ctx, r.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM external access address", err)
@@ -224,7 +212,7 @@ func (r *externalAccessResource) Read(ctx context.Context, _ resource.ReadReques
 	kit.SetSettingsIdentity(ctx, resp.Identity, group, &resp.Diagnostics)
 }
 
-func (r *externalAccessResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *webDSMExternalAccessResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var config externalAccessModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, req.State.Raw)...)
@@ -236,9 +224,9 @@ func (r *externalAccessResource) Update(ctx context.Context, req resource.Update
 }
 
 // Delete leaves DSM's external access address as it is.
-func (r *externalAccessResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
+func (r *webDSMExternalAccessResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
 }
 
-func (r *externalAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *webDSMExternalAccessResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	kit.ImportSettings(ctx, group, req, resp)
 }

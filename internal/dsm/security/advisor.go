@@ -3,9 +3,6 @@ package security
 import (
 	"context"
 	"encoding/json"
-	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -55,7 +52,7 @@ func GetAdvisor(ctx context.Context, c *client.Client) (Advisor, error) {
 	}
 
 	if days := scan.String("weekday"); days != nil {
-		parsed, ok := ParseWeekdays(*days)
+		parsed, ok := dsm.ParseDays(*days)
 		if !ok {
 			return Advisor{}, &client.UnexpectedReplyError{API: MethodScanConfGet.API, Method: MethodScanConfGet.Name, What: "the reply's weekday is not a list of days 0 to 6"}
 		}
@@ -64,43 +61,6 @@ func GetAdvisor(ctx context.Context, c *client.Client) (Advisor, error) {
 	}
 
 	return a, nil
-}
-
-// ParseWeekdays reads DSM's weekday text, days 0 to 6 joined with commas,
-// sorted and without repeats.
-func ParseWeekdays(s string) ([]int64, bool) {
-	out := []int64{}
-
-	if strings.TrimSpace(s) == "" {
-		return out, true
-	}
-
-	for _, part := range strings.Split(s, ",") {
-		n, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-		if err != nil || n < 0 || n > 6 {
-			return nil, false
-		}
-
-		out = append(out, n)
-	}
-
-	slices.Sort(out)
-
-	return slices.Compact(out), true
-}
-
-// FormatWeekdays writes days as DSM's weekday text.
-func FormatWeekdays(days []int64) string {
-	sorted := slices.Clone(days)
-	slices.Sort(sorted)
-	sorted = slices.Compact(sorted)
-
-	parts := make([]string, 0, len(sorted))
-	for _, d := range sorted {
-		parts = append(parts, strconv.FormatInt(d, 10))
-	}
-
-	return strings.Join(parts, ",")
 }
 
 // Schedule is a write of the scan schedule: every field is sent, with the
@@ -114,7 +74,9 @@ type Schedule struct {
 }
 
 // SetScan writes the scan settings: the baseline when not nil, the schedule
-// when not nil.
+// when not nil. DSM keeps the baseline here and in SecurityAdvisor.Conf, so a
+// change of it goes through SetAdvisorConf too. Any write of the baseline,
+// even of the one in force, resets the custom checklist's real-time checks.
 func SetScan(ctx context.Context, c *client.Client, baseline *string, schedule *Schedule) error {
 	input := map[string]any{}
 
@@ -124,7 +86,7 @@ func SetScan(ctx context.Context, c *client.Client, baseline *string, schedule *
 
 	if schedule != nil {
 		input["enableSchedule"] = schedule.Enabled
-		input["weekday"] = FormatWeekdays(schedule.Weekdays)
+		input["weekday"] = dsm.FormatDays(schedule.Weekdays)
 		input["hour"] = schedule.Hour
 		input["minute"] = schedule.Minute
 		input["scheduleTaskId"] = schedule.TaskID
@@ -170,9 +132,6 @@ func SetAdvisorConf(ctx context.Context, c *client.Client, w AdvisorConf) error 
 type CheckItem struct {
 	Analyzer string
 	Label    string
-	Enabled  *bool
-	Severity *string
-	Category *string
 	Config   map[string]int64
 }
 
@@ -211,7 +170,7 @@ func Checklist(ctx context.Context, c *client.Client, baseline string) ([]CheckI
 
 		seen[key] = true
 
-		item := CheckItem{Analyzer: *analyzer, Label: *label, Enabled: o.Bool("enable"), Severity: o.String("severity"), Category: o.String("category")}
+		item := CheckItem{Analyzer: *analyzer, Label: *label}
 
 		var config dsm.Object
 		if raw, ok := o["config"]; ok && json.Unmarshal(raw, &config) == nil && config != nil {
@@ -228,6 +187,22 @@ func Checklist(ctx context.Context, c *client.Client, baseline string) ([]CheckI
 	}
 
 	return out, nil
+}
+
+// CurrentChecklist returns the check list of the baseline in force, or of
+// custom when DSM names none.
+func CurrentChecklist(ctx context.Context, c *client.Client) ([]CheckItem, error) {
+	a, err := GetAdvisor(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+
+	baseline := "custom"
+	if a.Baseline != nil && *a.Baseline != "" {
+		baseline = *a.Baseline
+	}
+
+	return Checklist(ctx, c, baseline)
 }
 
 // SetAlert writes the thresholds of the real-time check analyzer/label; the

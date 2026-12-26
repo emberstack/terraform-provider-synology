@@ -13,15 +13,15 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*externalIPDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*ddnsExternalIPDataSource)(nil)
 
 // NewDDNSExternalIPDataSource returns the synology_ddns_external_ip data
 // source.
 func NewDDNSExternalIPDataSource() datasource.DataSource {
-	return &externalIPDataSource{}
+	return &ddnsExternalIPDataSource{}
 }
 
-type externalIPDataSource struct {
+type ddnsExternalIPDataSource struct {
 	data *kit.ProviderData
 }
 
@@ -35,11 +35,11 @@ type externalAddressModel struct {
 	IPv6 types.String `tfsdk:"ipv6"`
 }
 
-func (d *externalIPDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *ddnsExternalIPDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_ddns_external_ip"
 }
 
-func (d *externalIPDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *ddnsExternalIPDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The external address DSM is seen from on the Internet, as Control Panel > External Access > DDNS shows it. DSM " +
 			"asks a Synology service on the Internet each time, so the value can change between runs, and the read can be slow or " +
@@ -60,13 +60,13 @@ func (d *externalIPDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 	}
 }
 
-func (d *externalIPDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *ddnsExternalIPDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *externalIPDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *ddnsExternalIPDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	addresses, err := dsmddns.ExternalAddresses(ctx, d.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM's external address", err)

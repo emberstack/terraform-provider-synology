@@ -1,8 +1,6 @@
 package fileservice
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -23,42 +21,27 @@ var chrootRuleTypes = map[string]attr.Type{"user": types.StringType, "group": ty
 // homeRoot is the root that confines a user to their home folder.
 const homeRoot = "home"
 
-func decodeChrootRules(o dsm.Object) attr.Value {
-	listType := types.ObjectType{AttrTypes: chrootRuleTypes}
-
-	raw, ok := o["rules"]
-	if !ok {
-		return types.ListNull(listType)
+func decodeChrootRules(o dsm.Object) (attr.Value, error) {
+	rules, err := dsmfileservice.ChrootRules(o)
+	if err != nil {
+		return nil, err
 	}
 
-	var rules []dsm.Object
-	if json.Unmarshal(raw, &rules) != nil {
-		return types.ListNull(listType)
+	if rules == nil {
+		return types.ListNull(types.ObjectType{AttrTypes: chrootRuleTypes}), nil
 	}
 
 	elems := make([]attr.Value, 0, len(rules))
 
 	for _, r := range rules {
-		typ, name, p := r.String("type"), r.String("name"), r.String("path")
-		if typ == nil || name == nil || p == nil {
-			return types.ListNull(listType)
-		}
-
-		vals := map[string]attr.Value{"user": types.StringNull(), "group": types.StringNull(), "root": types.StringValue(strings.TrimPrefix(*p, "/"))}
-
-		switch *typ {
-		case "user":
-			vals["user"] = types.StringValue(*name)
-		case "group":
-			vals["group"] = types.StringValue(*name)
-		default:
-			return types.ListNull(listType)
-		}
+		vals := map[string]attr.Value{"user": types.StringNull(), "group": types.StringNull(), "root": types.StringValue(strings.TrimPrefix(r.Path, "/"))}
+		// The type, "user" or "group", is the attribute that names the rule.
+		vals[r.Type] = types.StringValue(r.Name)
 
 		elems = append(elems, types.ObjectValueMust(chrootRuleTypes, vals))
 	}
 
-	return types.ListValueMust(listType, elems)
+	return types.ListValueMust(types.ObjectType{AttrTypes: chrootRuleTypes}, elems), nil
 }
 
 func encodeChrootRules(v attr.Value, _ values) map[string]any {
@@ -81,18 +64,18 @@ func encodeChrootRules(v attr.Value, _ values) map[string]any {
 
 var ftpChrootSpec = &spec{
 	typeName: "fileservice_ftp_chroot_rules",
-	group:    "ftp_chroot_rules",
+	id:       "ftp_chroot_rules",
 	kind:     "FTP chroot rules",
 	description: "The complete, ordered list of FTP chroot rules (Control Panel > File Services > FTP > General > Advanced " +
-		"Settings > Select users): each confines a user or a group to their home folder or to one shared folder. The rules " +
+		"Settings > Select users): each confines a user or a group to their home folder or to a shared folder or a folder in one. The rules " +
 		"apply while `synology_fileservice_ftp_security`'s `chroot_users` is on. The list is authoritative: a rule it does not " +
 		"hold is removed, creating the resource refuses while DSM has a rule for a user or group it does not list (import " +
 		"instead), and an apply refuses when DSM's rules changed after the plan.",
 	lock:   dsmfileservice.APIFTPChroot,
 	budget: readBackBudget,
-	parts:  []part{{group: dsmfileservice.FTPChroot}},
+	parts:  []dsmfileservice.Group{dsmfileservice.FTPChroot},
 	fields: []field{{
-		name: "rules", part: 0,
+		name: "rules",
 		attr: schema.ListNestedAttribute{
 			Description: "The rules, in order.",
 			Optional:    true,
@@ -104,20 +87,18 @@ var ftpChrootSpec = &spec{
 				"user":  schema.StringAttribute{Description: "The local user the rule confines; set this or `group`.", Optional: true},
 				"group": schema.StringAttribute{Description: "The local group the rule confines; set this or `user`.", Optional: true},
 				"root": schema.StringAttribute{
-					Description: "Where they are confined: `home` for their home folder (needs the user home service), or a shared folder's name.",
+					Description: "Where they are confined: `home` for their home folder (needs the user home service), or a shared folder's name, alone or followed by a folder in it, such as `share/folder`.",
 					Required:    true,
 				},
 			}},
 		},
-		decode:        decodeChrootRules,
-		encode:        encodeChrootRules,
-		authoritative: true,
+		decode:  decodeChrootRules,
+		encode:  encodeChrootRules,
+		entries: chrootRuleEntries,
 		check: func(v attr.Value) string {
-			seen := map[string]bool{}
-
 			for i, e := range v.(types.List).Elements() {
 				obj, ok := e.(types.Object)
-				if !ok || obj.IsNull() || obj.IsUnknown() {
+				if !ok || !kit.Known(obj) {
 					continue
 				}
 
@@ -135,57 +116,31 @@ var ftpChrootSpec = &spec{
 				}
 
 				if r := root.ValueString(); r != homeRoot {
-					if why := shareNameCheck(r); why != "" {
-						return fmt.Sprintf("Rule %d: %s", i+1, why)
+					if client.CheckNASPath("/"+r) != "" {
+						return fmt.Sprintf("Rule %d: the root %q is not home, a shared folder's name or share/folder.", i+1, r)
 					}
 				}
-
-				key := "user:" + user.ValueString()
-				if !group.IsNull() {
-					key = "group:" + group.ValueString()
-				}
-
-				if seen[key] {
-					return fmt.Sprintf("Rule %d repeats %s; each user and group has one rule.", i+1, strings.Replace(key, ":", " ", 1))
-				}
-
-				seen[key] = true
 			}
 
 			return ""
 		},
 	}},
-	prepare: func(_ context.Context, _ *client.Client, want values, cur reading, creating bool) error {
-		if !creating {
-			return nil
-		}
-
-		wanted := map[string]bool{}
-		for _, k := range chrootKeys(want["rules"]) {
-			wanted[k] = true
-		}
-
-		var extra []string
-
-		for _, k := range chrootKeys(cur.vals["rules"]) {
-			if !wanted[k] {
-				extra = append(extra, strings.Replace(k, ":", " ", 1))
-			}
-		}
-
-		if len(extra) > 0 {
-			return problem("DSM already has FTP chroot rules for %s, which the configuration does not list. A new resource cannot "+
-				"show their removal in its plan; import the resource with the ID ftp_chroot_rules instead, or add them.", strings.Join(extra, ", "))
-		}
-
-		return nil
-	},
 }
 
-// chrootKeys returns "user:<name>" or "group:<name>" for each rule.
-func chrootKeys(v attr.Value) []string {
+// chrootRuleEntry names a rule by whom it confines: a user, or a group when
+// one is set.
+func chrootRuleEntry(user, group types.String) string {
+	if !group.IsNull() {
+		return "group " + group.ValueString()
+	}
+
+	return "user " + user.ValueString()
+}
+
+// chrootRuleEntries names each rule.
+func chrootRuleEntries(v attr.Value) []string {
 	l, ok := v.(types.List)
-	if !ok || l.IsNull() || l.IsUnknown() {
+	if !ok {
 		return nil
 	}
 
@@ -193,15 +148,13 @@ func chrootKeys(v attr.Value) []string {
 
 	for _, e := range l.Elements() {
 		a := e.(types.Object).Attributes()
-		if g, ok := a["group"].(types.String); ok && !g.IsNull() {
-			out = append(out, "group:"+g.ValueString())
-		} else if u, ok := a["user"].(types.String); ok {
-			out = append(out, "user:"+u.ValueString())
-		}
+		out = append(out, chrootRuleEntry(a["user"].(types.String), a["group"].(types.String)))
 	}
 
 	return out
 }
 
 // NewFileServiceFTPChrootRulesResource returns the synology_fileservice_ftp_chroot_rules resource.
-func NewFileServiceFTPChrootRulesResource() resource.Resource { return newSettings(ftpChrootSpec)() }
+func NewFileServiceFTPChrootRulesResource() resource.Resource {
+	return &settingsResource{s: ftpChrootSpec}
+}

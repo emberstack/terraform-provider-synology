@@ -48,8 +48,8 @@ Required:
 
 - `enabled` (Boolean) Whether the link is active.
 - `folder` (String) The folder of this DSM the link lives in, as a NAS path such as `/share/folder`.
-- `name` (String) The link's name in that folder: up to 255 characters, without `/` or `:`.
-- `server` (String) The server the link refers to, such as `nas.example.com`; not DSM itself.
+- `name` (String) The link's name in that folder: without `/` or `:`, not `.` or `..`, and not starting with `._`.
+- `server` (String) The server the link refers to, such as `nas.example.com`.
 - `share` (String) The shared folder on that server.
 
 ## Import

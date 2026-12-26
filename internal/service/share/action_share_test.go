@@ -75,7 +75,6 @@ func TestShareRecycleBinEmptyActionRefusals(t *testing.T) {
 	t.Parallel()
 
 	for _, c := range []struct{ share, want string }{
-		{"homes", `homes shared folder is not supported`},
 		{"nothere", `No such shared folder`},
 		{"", `Missing shared folder`},
 	} {
@@ -97,6 +96,28 @@ func TestShareRecycleBinEmptyActionRefusals(t *testing.T) {
 				t.Errorf("start sent %d times for a refused shared folder", n)
 			}
 		})
+	}
+}
+
+// A cleanup DSM still reports when the wait ends fails the action.
+func TestShareRecycleBinEmptyActionTimesOut(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.Shares = []map[string]any{{"name": "media", "vol_path": "/volume1", "uuid": "a1b2"}}
+	f.RecycleBinCleaning(1000)
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   actionVersions,
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      acctest.FakeConfig(f, actionConfig("synology_share_recycle_bin_empty", `    share = "media"`)),
+			ExpectError: regexp.MustCompile(`DSM is still emptying the recycle bin`),
+		}},
+	})
+
+	if got := f.RecycleBinStarts(); !slices.Equal(got, []string{"media"}) {
+		t.Errorf("recycle bins emptied: %v, want [media] once", got)
 	}
 }
 
@@ -269,6 +290,63 @@ func TestSharePermissionReportActionWaitsWithoutStatus(t *testing.T) {
 	}
 }
 
+// A report that does not end within the wait fails the action, which stops the
+// task, or says that it could not; a status DSM does not answer is reported as
+// such, and the task is stopped too.
+func TestSharePermissionReportActionInterrupted(t *testing.T) {
+	t.Parallel()
+
+	const (
+		status = "SYNO.Core.Share.PermissionReport.export_status"
+		stop   = "SYNO.Core.Share.PermissionReport.export_stop"
+	)
+
+	for name, c := range map[string]struct {
+		inject  func(*dsmfake.Fake)
+		want    string
+		stopped bool
+	}{
+		"timeout": {
+			inject:  func(f *dsmfake.Fake) { f.ReportStatusless(1000) },
+			want:    `(?s)DSM did not finish the permission report.*so\s+the\s+provider\s+stopped\s+it`,
+			stopped: true,
+		},
+		"timeout and failed stop": {
+			inject: func(f *dsmfake.Fake) { f.ReportStatusless(1000); f.FailOnce(stop, 105) },
+			want:   `(?s)DSM did not finish the permission report.*the\s+provider\s+could\s+not\s+stop\s+it`,
+		},
+		"failed status read": {
+			inject:  func(f *dsmfake.Fake) { f.FailOnce(status, 105) },
+			want:    `Reading the state of DSM's permission report`,
+			stopped: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			f.Shares = []map[string]any{{"name": "media", "vol_path": "/volume1", "uuid": "a1b2"}}
+			f.AddFolder("/media/reports")
+			c.inject(f)
+
+			resource.UnitTest(t, resource.TestCase{
+				TerraformVersionChecks:   actionVersions,
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config: acctest.FakeConfig(f, actionConfig("synology_share_permission_report", `
+    shares    = ["media"]
+    save_path = "/media/reports"`)),
+					ExpectError: regexp.MustCompile(c.want),
+				}},
+			})
+
+			if got, want := f.PermissionReports(), fmt.Sprintf("/volume1/media/*:%t", c.stopped); !slices.Equal(got, []string{want}) {
+				t.Errorf("reports: %v, want [%s]", got, want)
+			}
+		})
+	}
+}
+
 func TestSharePermissionReportActionRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -280,9 +358,9 @@ func TestSharePermissionReportActionRefusals(t *testing.T) {
 		{`shares = ["a/b"]
     save_path = "/media"`, `Invalid shared folder name`},
 		{`shares = ["nothere"]
-    save_path = "/media"`, `No such shared folder`},
+    save_path = "/media"`, `DSM\s+lists\s+no\s+shared\s+folder\s+named\s+"nothere"`},
 		{`shares = ["media"]
-    save_path = "/nothere/x"`, `No such shared folder`},
+    save_path = "/nothere/x"`, `save_path\s+names\s+shared\s+folder\s+"nothere"`},
 	} {
 		t.Run(c.body, func(t *testing.T) {
 			t.Parallel()

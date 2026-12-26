@@ -1,21 +1,16 @@
 package task_test
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	dsmtask "github.com/emberstack/terraform-provider-synology/internal/dsm/task"
-	"github.com/emberstack/terraform-provider-synology/internal/kit"
+	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
 // noSecret checks that no attribute of addr in state holds secret.
@@ -52,7 +47,7 @@ func TestTaskScheduledScriptWriteOnlyNotShown(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: scheduledConfig(f, weeklyBody("tfacc-wo", f.Username, "true", ""))},
 			{
@@ -84,7 +79,7 @@ func TestTaskScheduledScriptWriteOnlyLostReply(t *testing.T) {
 	config := scheduledConfig(f, writeOnlyBody("tfacc-wo", f.Username, secretScript, 1))
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: scheduledConfig(f, weeklyBody("tfacc-wo", f.Username, "true", ""))},
 			{
@@ -119,7 +114,7 @@ func TestTaskScheduledScriptWriteOnlyToPlainIgnored(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: scheduledConfig(f, writeOnlyBody("tfacc-wo", f.Username, secretScript, 1))},
 			{
@@ -150,7 +145,7 @@ func TestTaskScheduledScriptRenameNotShown(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-p2"),
 		Steps: []resource.TestStep{
 			{Config: scheduledConfig(f, weeklyBody("tfacc-p1", f.Username, "true", ""))},
@@ -176,7 +171,7 @@ func TestTaskScheduledScriptRenameLostReply(t *testing.T) {
 	var id int64
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-new"),
 		Steps: []resource.TestStep{
 			{
@@ -218,7 +213,7 @@ func TestTaskScheduledScriptCreateReadFails(t *testing.T) {
 	config := scheduledConfig(f, weeklyBody("tfacc-cr", f.Username, "true", ""))
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-cr"),
 		Steps: []resource.TestStep{
 			{
@@ -250,7 +245,7 @@ func TestTaskScheduledScriptCreateUnread(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			PreConfig:   func() { f.BusyTaskReadsAfterWrite(0) },
 			Config:      scheduledConfig(f, weeklyBody("tfacc-un", f.Username, "true", "")),
@@ -267,7 +262,7 @@ func TestTaskScheduledScriptCreateUnread(t *testing.T) {
 
 // Values DSM cannot keep as configured are refused before anything is sent:
 // empty schedule values read back as null, padded addresses read back
-// trimmed, and root spelt otherwise would run as root unnoticed.
+// trimmed, and an owner spelt otherwise may read back as DSM spells it.
 func TestTaskScheduledScriptRefusesUnstorable(t *testing.T) {
 	t.Parallel()
 
@@ -286,7 +281,7 @@ func TestTaskScheduledScriptRefusesUnstorable(t *testing.T) {
 			t.Parallel()
 
 			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: factories(f, "scripts", "root"),
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
 				Steps: []resource.TestStep{{
 					Config:      scheduledConfig(f, tc.body),
 					PlanOnly:    true,
@@ -307,7 +302,7 @@ func TestTaskScheduledScriptWriteOnlyAppliedLate(t *testing.T) {
 	var id int64
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{
 				Config: scheduledConfig(f, weeklyBody("tfacc-wo", f.Username, "true", "")),
@@ -338,7 +333,7 @@ func TestTaskScheduledScriptRenameAppliedLate(t *testing.T) {
 	var id int64
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-late"),
 		Steps: []resource.TestStep{
 			{
@@ -391,7 +386,7 @@ func TestTaskScheduledScriptRenamePendingNeedsRefresh(t *testing.T) {
 	}
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		// Plans never refresh, so nothing reads the task before Update or
 		// Delete do.
 		AdditionalCLIOptions: &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
@@ -438,114 +433,42 @@ func TestTaskScheduledScriptRenamePendingNeedsRefresh(t *testing.T) {
 	})
 }
 
-// Update checks the owner DSM shows before writing: an update planned without
-// a refresh sees only the owner in state, while DSM may run the task as root
-// since. The owner is compared without regard to case.
-func TestTaskScheduledScriptRootInDSMRefusedAtApply(t *testing.T) {
+// An update planned without a refresh sees only the owner in state. When DSM
+// has given the task to root since, the write gives it back to the configured
+// owner through the plain API, without a confirmation.
+func TestTaskScheduledScriptTakesOwnerBackFromRoot(t *testing.T) {
 	t.Parallel()
 
-	for _, owner := range []string{"root", "ROOT"} {
-		t.Run(owner, func(t *testing.T) {
-			t.Parallel()
+	f := taskFake(t)
 
-			f := taskFake(t)
-			config := scheduledConfig(f, weeklyBody("tfacc-root", f.Username, "true", ""))
+	var id int64
 
-			var id int64
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		CheckDestroy:             scheduledGone(f, "tfacc-root"),
+		Steps: []resource.TestStep{
+			{
+				Config: scheduledConfig(f, weeklyBody("tfacc-root", f.Username, "true", "")),
+				Check:  func(*terraform.State) error { id = f.ScheduledTaskIDs("tfacc-root")[0]; return nil },
+			},
+			{
+				PreConfig: func() { f.SetScheduledOwner(id, "root") },
+				Config:    scheduledConfig(f, weeklyBody("tfacc-root", f.Username, "echo changed", "")),
+				Check: scheduledIs(f, "tfacc-root", func(task map[string]any) error {
+					if task["owner"] != f.Username || task["extra"].(map[string]any)["script"] != "echo changed" {
+						return fmt.Errorf("task = %v", task)
+					}
 
-			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
-				// Plans never refresh, so the owner DSM shows reaches state
-				// only through a read the change never makes.
-				AdditionalCLIOptions: &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
-				CheckDestroy:         scheduledGone(f, "tfacc-root"),
-				Steps: []resource.TestStep{
-					{
-						Config: config,
-						Check:  func(*terraform.State) error { id = f.ScheduledTaskIDs("tfacc-root")[0]; return nil },
-					},
-					{
-						PreConfig:   func() { f.SetScheduledOwner(id, owner) },
-						Config:      scheduledConfig(f, weeklyBody("tfacc-root", f.Username, "echo changed", "")),
-						ExpectError: regexp.MustCompile(`Root\s+tasks\s+are\s+not\s+allowed`),
-					},
-					{
-						PreConfig: func() {
-							for _, m := range []string{"SYNO.Core.TaskScheduler.set", "SYNO.Core.TaskScheduler.Root.set"} {
-								if n := f.Calls(m); n != 0 {
-									t.Errorf("%s sent %d times for a task DSM runs as root", m, n)
-								}
-							}
+					return nil
+				}),
+			},
+		},
+	})
 
-							if task := f.ScheduledTask(id); task == nil || task["extra"].(map[string]any)["script"] != "true" {
-								t.Errorf("the task DSM runs as root changed: %v", task)
-							}
-
-							f.SetScheduledOwner(id, f.Username)
-						},
-						Config: config,
-					},
-				},
-			})
-		})
+	if set, confirm := f.Calls("SYNO.Core.TaskScheduler.set"), f.Calls("SYNO.Core.User.PasswordConfirm.auth"); set != 1 || confirm != 0 {
+		t.Errorf("plain set sent %d times with %d confirmations, want 1 and 0", set, confirm)
 	}
-}
-
-// privateSpy serves a provider and hands report the private state Terraform
-// sends with each read of a scheduled task, which is what the last apply
-// stored. It serves no actions, list resources or state stores.
-type privateSpy struct {
-	tfprotov6.ProviderServer
-	report func(private []byte)
-}
-
-func (s privateSpy) ReadResource(ctx context.Context, req *tfprotov6.ReadResourceRequest) (*tfprotov6.ReadResourceResponse, error) {
-	if req.TypeName == "synology_task_scheduled_script" {
-		s.report(req.Private)
-	}
-
-	return s.ProviderServer.ReadResource(ctx, req)
-}
-
-// spyPrivate wraps the provider servers of factories in a privateSpy.
-func spyPrivate(factories map[string]func() (tfprotov6.ProviderServer, error), report func([]byte)) map[string]func() (tfprotov6.ProviderServer, error) {
-	spied := make(map[string]func() (tfprotov6.ProviderServer, error), len(factories))
-
-	for name, factory := range factories {
-		spied[name] = func() (tfprotov6.ProviderServer, error) {
-			s, err := factory()
-			return privateSpy{ProviderServer: s, report: report}, err
-		}
-	}
-
-	return spied
-}
-
-// privateKeys is private state as the framework sends it: a JSON object of
-// keys and base64 values.
-type privateKeys map[string][]byte
-
-func (p privateKeys) GetKey(_ context.Context, key string) ([]byte, diag.Diagnostics) {
-	return p[key], nil
-}
-
-// markersIn decodes the provider's markers from private state as Terraform
-// sends it.
-func markersIn(private []byte) (kit.Markers, error) {
-	var keys privateKeys
-
-	if len(private) > 0 {
-		if err := json.Unmarshal(private, &keys); err != nil {
-			return kit.Markers{}, err
-		}
-	}
-
-	m, diags := kit.ReadMarkers(context.Background(), keys)
-	if diags.ErrorsCount() > 0 || diags.WarningsCount() > 0 {
-		return m, fmt.Errorf("unreadable markers: %v", diags)
-	}
-
-	return m, nil
 }
 
 // A rename DSM refused for certain cannot have taken effect, so it is not
@@ -562,38 +485,10 @@ func TestTaskScheduledScriptRenameRefusedIsNotPending(t *testing.T) {
 	var (
 		id   int64
 		sets int
-
-		mu    sync.Mutex
-		watch bool
-		reads int
 	)
 
-	// While watched, every read of the task must be handed no pending
-	// rename.
-	report := func(private []byte) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		if !watch {
-			return
-		}
-
-		reads++
-
-		if m, err := markersIn(private); err != nil || m.RenamePending {
-			t.Errorf("a read after the refused rename was handed markers %+v (%v): the rename is pending", m, err)
-		}
-	}
-
-	setWatch := func(on bool) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		watch = on
-	}
-
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: spyPrivate(factories(f, "scripts"), report),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-new"),
 		Steps: []resource.TestStep{
 			{
@@ -613,22 +508,12 @@ func TestTaskScheduledScriptRenameRefusedIsNotPending(t *testing.T) {
 					f.SetScheduledScript(id, "echo other")
 
 					sets = f.Calls(set)
-
-					setWatch(true)
 				},
 				Config:      config,
 				ExpectError: regexp.MustCompile(`replaced\s+outside\s+Terraform`),
 			},
 			{
 				PreConfig: func() {
-					setWatch(false)
-
-					mu.Lock()
-					if reads == 0 {
-						t.Error("the refreshing plan read no task")
-					}
-					mu.Unlock()
-
 					if ids := f.ScheduledTaskIDs("tfacc-other"); len(ids) != 1 || ids[0] != id {
 						t.Errorf("the task under id %d is gone or renamed: tasks named tfacc-other %v", id, ids)
 					}

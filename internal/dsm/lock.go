@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +24,8 @@ import (
 // which every process of the same user on the same machine sees, and which
 // the kernel releases when the process ends, however it ends.
 
-// lockPoll bounds how long a waiting lock sleeps between attempts.
+// lockPollMin and lockPollMax bound how long a waiting lock sleeps between
+// attempts.
 const (
 	lockPollMin = 25 * time.Millisecond
 	lockPollMax = 500 * time.Millisecond
@@ -35,7 +37,7 @@ type LockError struct {
 	// Path is the lock file, or its directory.
 	Path string
 	What string
-	// unusable is set when the directory could not be created, or the file
+	// unusable is set when the directory could not be created or trusted, or the file
 	// can never be opened there (see openNever), as opposed to a lock that
 	// was not free or an error that may pass.
 	unusable bool
@@ -50,14 +52,27 @@ func (e *LockError) SafeError() {}
 
 // LockDir returns the directory that holds the provider's lock files:
 // terraform-provider-synology/locks in the user's cache directory
-// (os.UserCacheDir), or in the temporary directory when the user has none.
+// (os.UserCacheDir), or the user's own in the temporary directory when the user
+// has no cache directory.
 func LockDir() string {
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
-		base = os.TempDir()
+		return tempLockDir()
 	}
 
 	return filepath.Join(base, "terraform-provider-synology", "locks")
+}
+
+// tempLockDir is the user's lock directory in the temporary directory. Outside
+// Windows every user of the machine shares the temporary directory, so the name
+// carries the user's id; os.Geteuid has none, -1, on Windows.
+func tempLockDir() string {
+	name := "terraform-provider-synology"
+	if uid := os.Geteuid(); uid >= 0 {
+		name += "-" + strconv.Itoa(uid)
+	}
+
+	return filepath.Join(os.TempDir(), name, "locks")
 }
 
 // LockPath returns the lock file for key on c's endpoint: a SHA-256 hash of
@@ -74,9 +89,11 @@ func LockPath(c *client.Client, key string) string {
 // (or on the same name in the temporary directory, when the user's cache
 // directory cannot hold it), which serialises every provider process of this
 // user on this machine that writes to the same endpoint, then the in-process
-// lock Serialize takes. The unlock releases them in reverse order, and may be
-// called more than once. It waits until the lock is free or ctx is done; on
-// an error it holds nothing.
+// lock Serialize takes. The file lock alone keeps callers of SerializeAcross
+// apart, also within one process; the second is for code that takes key with
+// Serialize only. The unlock releases them in reverse order, and may be called
+// more than once. It waits until the lock is free or ctx is done; on an error
+// it holds nothing.
 func SerializeAcross(ctx context.Context, c *client.Client, key, name string) (unlock func(), err error) {
 	path := LockPath(c, key)
 
@@ -101,7 +118,7 @@ func SerializeAcross(ctx context.Context, c *client.Client, key, name string) (u
 // cannot hold it: the same name in the temporary directory. Every process of
 // the user whose cache directory is unusable falls back to the same file.
 func fallbackLockPath(path string) string {
-	return filepath.Join(os.TempDir(), "terraform-provider-synology", "locks", filepath.Base(path))
+	return filepath.Join(tempLockDir(), filepath.Base(path))
 }
 
 // lockFileOrFallback locks path, or fallback when path's directory cannot be
@@ -129,8 +146,31 @@ func lockFileOrFallback(ctx context.Context, path, fallback, name string) (func(
 // different files of the same name.
 func LockFile(ctx context.Context, path, name string) (unlock func(), err error) {
 	dir := filepath.Dir(path)
+	cannotCreate := &LockError{Path: dir, What: "cannot create the lock directory for " + name, unusable: true}
+
+	// The name of the directory in the temporary directory can be guessed, so
+	// another user may have made it first, to hold the locks or to plant links.
+	// It is checked before anything is created in it: MkdirAll follows a link.
+	if dir == tempLockDir() {
+		top := filepath.Dir(dir)
+
+		// The temporary directory itself may be missing, as when TMPDIR names
+		// one nobody made.
+		if err := os.MkdirAll(filepath.Dir(top), 0o700); err != nil {
+			return nil, cannotCreate
+		}
+
+		if err := os.Mkdir(top, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, cannotCreate
+		}
+
+		if !ownDirectory(top) {
+			return nil, &LockError{Path: top, What: "the lock directory for " + name + " is not a directory only this user can write to", unusable: true}
+		}
+	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, &LockError{Path: dir, What: "cannot create the lock directory for " + name, unusable: true}
+		return nil, cannotCreate
 	}
 
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // The path is the provider's own lock file.

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
@@ -21,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmcontainer "github.com/emberstack/terraform-provider-synology/internal/dsm/container"
 	dsmfilestation "github.com/emberstack/terraform-provider-synology/internal/dsm/filestation"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
@@ -44,45 +44,23 @@ type containerProjectResource struct {
 }
 
 type containerProjectResourceModel struct {
-	ID                 types.String   `tfsdk:"id"`
-	Name               types.String   `tfsdk:"name"`
-	Content            types.String   `tfsdk:"content"`
-	Spec               types.Dynamic  `tfsdk:"spec"`
-	ComposeFile        types.String   `tfsdk:"compose_file"`
-	Path               types.String   `tfsdk:"path"`
-	Running            types.Bool     `tfsdk:"running"`
-	RebuildTriggers    types.Map      `tfsdk:"rebuild_triggers"`
-	Status             types.String   `tfsdk:"status"`
-	ContentSHA256      types.String   `tfsdk:"content_sha256"`
-	BuiltContentSHA256 types.String   `tfsdk:"built_content_sha256"`
-	WrittenSHA256      types.String   `tfsdk:"written_content_sha256"`
-	Timeouts           timeouts.Value `tfsdk:"timeouts"`
+	ID                   types.String   `tfsdk:"id"`
+	Name                 types.String   `tfsdk:"name"`
+	Content              types.String   `tfsdk:"content"`
+	Spec                 types.Dynamic  `tfsdk:"spec"`
+	ComposeFile          types.String   `tfsdk:"compose_file"`
+	Path                 types.String   `tfsdk:"path"`
+	Running              types.Bool     `tfsdk:"running"`
+	RebuildTriggers      types.Map      `tfsdk:"rebuild_triggers"`
+	Status               types.String   `tfsdk:"status"`
+	ContentSHA256        types.String   `tfsdk:"content_sha256"`
+	BuiltContentSHA256   types.String   `tfsdk:"built_content_sha256"`
+	WrittenContentSHA256 types.String   `tfsdk:"written_content_sha256"`
+	Timeouts             timeouts.Value `tfsdk:"timeouts"`
 }
 
 type containerProjectIdentityModel struct {
 	Name types.String `tfsdk:"name"`
-}
-
-// mode is where a project's compose content comes from.
-type mode int
-
-const (
-	modeContent mode = iota
-	modeSpec
-	modeFile
-)
-
-// modeOf reads the mode from a configuration, plan or state. A state with
-// none set comes from an import, which is saved in content mode.
-func modeOf(m containerProjectResourceModel) mode {
-	switch {
-	case !m.Spec.IsNull():
-		return modeSpec
-	case !m.ComposeFile.IsNull():
-		return modeFile
-	default:
-		return modeContent
-	}
 }
 
 func (r *containerProjectResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -95,13 +73,14 @@ func (r *containerProjectResource) Schema(ctx context.Context, _ resource.Schema
 			"The compose file comes from exactly one of `content` (the file verbatim, so anything compose accepts, such as macvlan " +
 			"networks, can be written), `spec` (an object the provider renders to YAML) or `compose_file` (an existing compose file, " +
 			"which the provider never writes). Creating refuses a project that already exists (import it instead) and, with `content` " +
-			"or `spec`, a folder that already holds a compose file. A content change rebuilds the project; DSM's own update does not. " +
+			"or `spec`, a folder whose compose file holds anything else; a file that already holds exactly the configured content " +
+			"counts as written by the provider. A content change rebuilds the project; DSM's own update does not. " +
 			"A build that fails is an error showing the end of compose's output, as Container Manager's action log shows it: the only " +
 			"diagnostic that carries text from DSM, and it can include what the project's own containers print. With `compose_file`, " +
 			"whose content the provider keeps out of state, the output is not shown, because compose's errors can quote the file; the " +
 			"error points to the action log instead. " +
 			"Deleting removes the project, its containers and networks; the folder stays, and so does the compose file unless the " +
-			"provider wrote it and it is unchanged. Projects a DSM package made are not changed or deleted.",
+			"provider wrote it and it is unchanged.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "DSM's id for the project, a UUID. The provider refuses to change or delete a project whose id differs from the one in state.",
@@ -130,9 +109,11 @@ func (r *containerProjectResource) Schema(ctx context.Context, _ resource.Schema
 					"name must be one DSM recognises: `compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml`, and it " +
 					"must be the file DSM uses in that folder (DSM prefers them in that order), and UTF-8: creating the project makes DSM " +
 					"write the file again as it read it, so a file that is not UTF-8 is refused. The provider never writes it, and keeps its " +
-					"content out of state, so a compose file with secrets can be a `synology_filestation_file` with `content_wo`. When the " +
-					"file changes, the next apply rebuilds the project; to rebuild in the same apply that changes it, put a hash of its " +
-					"content, or its `content_wo_version`, in `rebuild_triggers`. Set one of `content`, `spec` and `compose_file`.",
+					"content out of state, so a compose file with secrets can be a `synology_filestation_file` with `content_wo`. An import " +
+					"is the exception: it saves the file as `content`, so state holds it and the first plan shows it, until the next " +
+					"apply. When the file changes, the next apply rebuilds the project; to rebuild in the same apply that changes it, " +
+					"put a hash of its content, or its `content_wo_version`, in `rebuild_triggers`. Set one of `content`, `spec` and " +
+					"`compose_file`.",
 				Optional: true,
 			},
 			"path": schema.StringAttribute{
@@ -168,8 +149,9 @@ func (r *containerProjectResource) Schema(ctx context.Context, _ resource.Schema
 				Computed:    true,
 			},
 			"written_content_sha256": schema.StringAttribute{
-				Description: "SHA-256 of the compose content the provider last wrote, in hex; null when it wrote none, as with " +
-					"`compose_file` or after an import. Destroy deletes the compose file only while it still holds this content.",
+				Description: "SHA-256 of the compose content the provider last wrote, or found already in place when it created the " +
+					"project, in hex; null when it wrote none, as with `compose_file` or after an import. Destroy deletes " +
+					"the compose file only while it still holds this content.",
 				Computed: true,
 			},
 			"built_content_sha256": schema.StringAttribute{
@@ -211,7 +193,7 @@ func (r *containerProjectResource) ValidateConfig(ctx context.Context, req resou
 		return
 	}
 
-	if v := config.Name; known(v) && !dsmcontainer.ValidName(v.ValueString()) {
+	if v := config.Name; kit.Known(v) && !dsmcontainer.ValidName(v.ValueString()) {
 		resp.Diagnostics.AddAttributeError(tfpath.Root("name"), "Invalid project name",
 			"Compose project names use lowercase letters, digits, \"-\" and \"_\", and start with a letter or digit.")
 	}
@@ -233,13 +215,13 @@ func (r *containerProjectResource) ValidateConfig(ctx context.Context, req resou
 			"Set path to the project folder, such as /docker/app; the provider writes the compose file there.")
 	}
 
-	if v := config.Path; known(v) {
-		if why := dsmfilestation.CheckPath(v.ValueString()); why != "" {
+	if v := config.Path; kit.Known(v) {
+		if why := client.CheckNASPath(v.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(tfpath.Root("path"), "Invalid path", "path "+why+".")
 		}
 	}
 
-	if v := config.ComposeFile; known(v) {
+	if v := config.ComposeFile; kit.Known(v) {
 		file := v.ValueString()
 
 		switch {
@@ -248,10 +230,10 @@ func (r *containerProjectResource) ValidateConfig(ctx context.Context, req resou
 		case !composeName(path.Base(file)):
 			resp.Diagnostics.AddAttributeError(tfpath.Root("compose_file"), "Not a compose file name",
 				fmt.Sprintf("DSM recognises only %s as compose files.", strings.Join(dsmcontainer.ComposeFileNames, ", ")))
-		case dsmfilestation.CheckPath(folderOf(file)) != "":
+		case client.CheckNASPath(folderOf(file)) != "":
 			resp.Diagnostics.AddAttributeError(tfpath.Root("compose_file"), "Invalid compose_file",
-				"The compose file's folder "+dsmfilestation.CheckPath(folderOf(file))+".")
-		case known(config.Path) && config.Path.ValueString() != folderOf(file):
+				"The compose file's folder "+client.CheckNASPath(folderOf(file))+".")
+		case kit.Known(config.Path) && config.Path.ValueString() != folderOf(file):
 			resp.Diagnostics.AddAttributeError(tfpath.Root("path"), "path does not match compose_file",
 				fmt.Sprintf("The project folder is the compose file's folder, %s. Remove path, or set it to that folder.", folderOf(file)))
 		}
@@ -259,174 +241,8 @@ func (r *containerProjectResource) ValidateConfig(ctx context.Context, req resou
 
 	if !config.Spec.IsNull() {
 		if _, _, err := renderSpec(config.Spec); err != nil {
-			resp.Diagnostics.AddAttributeError(tfpath.Root("spec"), "Invalid spec", err.Error()+".")
+			kit.AddAttributeError(&resp.Diagnostics, tfpath.Root("spec"), "Invalid spec", err)
 		}
-	}
-}
-
-// desired returns the compose content the plan asks for in content and spec
-// modes, and false while it is unknown.
-func desired(m containerProjectResourceModel, diags *diag.Diagnostics) (string, bool) {
-	switch modeOf(m) {
-	case modeSpec:
-		text, known, err := renderSpec(m.Spec)
-		if err != nil {
-			diags.AddAttributeError(tfpath.Root("spec"), "Invalid spec", err.Error()+".")
-		}
-
-		return text, known && err == nil
-	case modeContent:
-		return m.Content.ValueString(), known(m.Content)
-	default:
-		return "", false
-	}
-}
-
-func (r *containerProjectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-
-	var plan containerProjectResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	m := modeOf(plan)
-
-	// With compose_file, the folder is the file's; ValidateConfig made sure a
-	// configured path agrees.
-	if m == modeFile {
-		plan.Path = types.StringUnknown()
-		if known(plan.ComposeFile) {
-			plan.Path = types.StringValue(folderOf(plan.ComposeFile.ValueString()))
-		}
-	}
-
-	content, contentKnown := desired(plan, &resp.Diagnostics)
-
-	if req.State.Raw.IsNull() {
-		plan.ID = types.StringUnknown()
-		plan.Status = types.StringUnknown()
-		plan.ContentSHA256 = types.StringUnknown()
-		plan.BuiltContentSHA256 = types.StringNull()
-		plan.WrittenSHA256 = types.StringNull()
-
-		if contentKnown {
-			plan.ContentSHA256 = types.StringValue(sum(content))
-		}
-
-		if m != modeFile {
-			plan.WrittenSHA256 = plan.ContentSHA256
-		}
-
-		switch {
-		case plan.Running.IsUnknown() || (plan.Running.ValueBool() && m == modeFile):
-			plan.BuiltContentSHA256 = types.StringUnknown()
-		case plan.Running.ValueBool():
-			plan.BuiltContentSHA256 = plan.ContentSHA256
-		}
-
-		resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
-
-		return
-	}
-
-	var state containerProjectResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	// Unknown counts as a change, as the framework's RequiresReplace has it.
-	if !plan.Path.Equal(state.Path) {
-		resp.RequiresReplace = append(resp.RequiresReplace, tfpath.Root("path"))
-	}
-
-	plan.ID = state.ID
-	plan.Status = state.Status
-	plan.ContentSHA256 = state.ContentSHA256
-	plan.BuiltContentSHA256 = state.BuiltContentSHA256
-
-	// Content and spec projects whose compose file is gone cannot be
-	// updated (DSM answers CodeUpdateFailed): a new project writes the file
-	// again.
-	if m != modeFile && state.ContentSHA256.IsNull() {
-		resp.RequiresReplace = append(resp.RequiresReplace, tfpath.Root("content_sha256"))
-	}
-
-	desiredSum := state.ContentSHA256
-	switch {
-	case m == modeFile:
-	case contentKnown:
-		desiredSum = types.StringValue(sum(content))
-	default:
-		desiredSum = types.StringUnknown()
-	}
-
-	plan.ContentSHA256 = desiredSum
-
-	// What the provider wrote changes only with a write. Update keeps to
-	// this plan when it is known, so a file that changed after the plan is
-	// never claimed as written.
-	plan.WrittenSHA256 = state.WrittenSHA256
-	switch {
-	case m == modeFile:
-		plan.WrittenSHA256 = types.StringNull()
-	case !desiredSum.Equal(state.ContentSHA256):
-		plan.WrittenSHA256 = desiredSum
-	}
-
-	running, runningKnown := plan.Running.ValueBool(), !plan.Running.IsUnknown()
-	status := state.Status.ValueString()
-	ch := changes{
-		triggers: !plan.RebuildTriggers.Equal(state.RebuildTriggers),
-		write:    m != modeFile && !desiredSum.Equal(state.ContentSHA256),
-		failed:   status == dsmcontainer.StatusBuildFailed,
-	}
-
-	var build, start, stop bool
-
-	switch {
-	case !runningKnown:
-		build = true
-	case running:
-		build = desiredSum.IsUnknown() || !desiredSum.Equal(state.BuiltContentSHA256) || ch.rebuild()
-		start = !build && !upStatus(status)
-	default:
-		// A project whose build failed runs the last good build's containers
-		// under BUILD_FAILED; the stop clears built_content_sha256, which
-		// is what tells a stopped one from a running one here.
-		stop = upStatus(status) || (ch.failed && known(state.BuiltContentSHA256))
-	}
-
-	switch {
-	case !runningKnown:
-		plan.BuiltContentSHA256 = types.StringUnknown()
-	case build || start:
-		plan.BuiltContentSHA256 = desiredSum
-	case ch.stale():
-		plan.BuiltContentSHA256 = types.StringNull()
-	}
-
-	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	// Anything that reaches Update may change the status; in file mode it
-	// may also see a compose file that changed after this plan, for
-	// example one a synology_filestation_file rewrites in the same apply.
-	if build || start || stop || !resp.Plan.Raw.Equal(req.State.Raw) {
-		plan.Status = types.StringUnknown()
-
-		if m == modeFile {
-			plan.ContentSHA256 = types.StringUnknown()
-			plan.BuiltContentSHA256 = types.StringUnknown()
-		}
-
-		resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 	}
 }
 
@@ -448,127 +264,38 @@ func (r *containerProjectResource) Create(ctx context.Context, req resource.Crea
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	c := r.data.Client
-	name, folder, m := plan.Name.ValueString(), plan.Path.ValueString(), modeOf(plan)
-
-	if _, exists, err := dsmcontainer.Find(ctx, c, name); err != nil {
-		kit.AddError(&resp.Diagnostics, "Reading DSM container projects before create", err)
-		return
-	} else if exists {
-		resp.Diagnostics.AddAttributeError(tfpath.Root("name"), "Container project already exists",
-			fmt.Sprintf("DSM already has a project named %q. The provider never adopts an existing project; import it with an import block instead.", name))
+	content, ok := r.checkCreate(ctx, plan, &resp.Diagnostics)
+	if !ok {
 		return
 	}
 
-	info, err := dsmcontainer.ShareInfo(ctx, c, folder)
-	if err != nil {
-		if client.ErrorCode(err) == dsmcontainer.CodeNoLog {
-			resp.Diagnostics.AddAttributeError(tfpath.Root("path"), "Shared folder is missing",
-				fmt.Sprintf("DSM has no shared folder %s for the project folder %s.", dsmfilestation.ShareRoot(folder), folder))
-			return
-		}
-
-		kit.AddError(&resp.Diagnostics, "Reading the project folder before create", err)
-
-		return
+	// Unknown in a plan whose content was not known yet.
+	if modeOf(plan) != modeFile {
+		plan.WrittenContentSHA256 = types.StringValue(sha256Hex(content))
 	}
 
-	content, _ := desired(plan, &resp.Diagnostics)
+	out := projectTarget{state: &resp.State, identity: resp.Identity}
 
-	switch {
-	case m != modeFile && info.HasCompose:
-		resp.Diagnostics.AddAttributeError(tfpath.Root("path"), "Folder already holds a compose file",
-			fmt.Sprintf("Folder %s already holds %s. The provider never takes over a compose file it did not write: set compose_file = %q "+
-				"to use it as it is, or import an existing project.", folder, info.ComposeName(), folder+"/"+info.ComposeName()))
-		return
-	case m == modeFile && !info.HasCompose:
-		resp.Diagnostics.AddAttributeError(tfpath.Root("compose_file"), "Compose file is missing",
-			fmt.Sprintf("Folder %s holds no compose file; create %s first, for example with a synology_filestation_file resource.", folder, plan.ComposeFile.ValueString()))
-		return
-	case m == modeFile && info.ComposeName() != path.Base(plan.ComposeFile.ValueString()):
-		resp.Diagnostics.AddAttributeError(tfpath.Root("compose_file"), "DSM uses another compose file", usesOtherDetail(folder, info, plan.ComposeFile.ValueString()))
-		return
-	case m == modeFile:
-		// DSM's create writes the content it is sent to the file, so the
-		// file is sent back as DSM read it, and only when that reading is
-		// the file byte for byte.
-		content = info.Content
-		if !r.sameBytes(ctx, c, plan.ComposeFile.ValueString(), content, &resp.Diagnostics) {
-			return
-		}
-	}
-
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	created, err := dsmcontainer.Create(ctx, c, name, folder, content)
-	if err != nil {
-		switch code := client.ErrorCode(err); {
-		case code == dsmcontainer.CodeNameTaken:
-			resp.Diagnostics.AddAttributeError(tfpath.Root("name"), "Container project already exists",
-				fmt.Sprintf("A project named %q appeared in DSM while this one was being created. The provider never adopts an existing project; import it with an import block instead.", name))
-		case code == dsmcontainer.CodeFolderTaken:
-			resp.Diagnostics.AddAttributeError(tfpath.Root("path"), "Folder belongs to another project",
-				fmt.Sprintf("Another Container Manager project uses folder %s; each project needs a folder of its own.", folder))
-		case code == dsmcontainer.CodeFolderMissing:
-			resp.Diagnostics.AddAttributeError(tfpath.Root("path"), "Project folder is missing",
-				fmt.Sprintf("Folder %s does not exist. Create it first, for example with a synology_filestation_folder resource that this one refers to.", folder))
-		case code == dsmcontainer.CodeInvalidName:
-			resp.Diagnostics.AddAttributeError(tfpath.Root("name"), "DSM refused the project name", fmt.Sprintf("DSM does not accept %q as a project name.", name))
-		case client.OutcomeUnknown(err):
-			// Read instead of sending the create again.
-			if p, found, readErr := dsmcontainer.Find(ctx, c, name); readErr == nil && found && p.SharePath != nil && *p.SharePath == folder {
-				plan.ContentSHA256, plan.BuiltContentSHA256 = types.StringUnknown(), types.StringNull()
-				r.save(ctx, &resp.State, resp.Identity, plan, p, &resp.Diagnostics)
-				kit.LostReply(&resp.Diagnostics, kind, name, false)
-			}
-
-			kit.AddError(&resp.Diagnostics, "Creating DSM container project", err)
-		default:
-			kit.AddError(&resp.Diagnostics, "Creating DSM container project", err)
-		}
-
-		return
-	}
-
-	budget := r.data.Budget(readBackBudget)
-
-	var stored dsmcontainer.Project
-	converged, err := kit.Converge(ctx, budget, func(ctx context.Context) (bool, error) {
-		p, err := dsmcontainer.Get(ctx, c, created.ID)
-		stored = p
-
-		return err == nil && p.Content != nil && *p.Content == content, err
-	})
-	if err != nil {
-		kit.CreatedUnread(&resp.Diagnostics, kind, name, err)
-		return
-	}
-
-	if !converged {
-		plan.ContentSHA256, plan.BuiltContentSHA256 = types.StringUnknown(), types.StringNull()
-		r.save(ctx, &resp.State, resp.Identity, plan, stored, &resp.Diagnostics)
-		kit.NotStored(&resp.Diagnostics, kind, "compose content", false)
-
+	stored, ok := r.createProject(ctx, out, plan, content, &resp.Diagnostics)
+	if !ok {
 		return
 	}
 
 	// Saved before the build, so a build that fails or outlasts the timeout
 	// leaves the project in state, not on DSM alone.
 	plan.BuiltContentSHA256 = types.StringNull()
-	r.save(ctx, &resp.State, resp.Identity, plan, stored, &resp.Diagnostics)
+	out.save(ctx, plan, stored, &resp.Diagnostics)
 
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	if plan.Running.ValueBool() {
-		result := runAction(ctx, c, r.budgets(), stored, buildAction, m != modeFile)
-		r.report(&resp.Diagnostics, "", result)
+		result := runProjectOp(ctx, r.data.Client, r.opOptions(modeOf(plan)), stored, buildOp)
+		warnOpResult(&resp.Diagnostics, result)
 
 		if result.Err == nil {
-			plan.BuiltContentSHA256 = types.StringValue(sum(content))
+			plan.BuiltContentSHA256 = types.StringValue(sha256Hex(content))
 
 			if result.Last.ID != "" {
 				stored = result.Last
@@ -576,7 +303,7 @@ func (r *containerProjectResource) Create(ctx context.Context, req resource.Crea
 		} else {
 			kit.AddError(&resp.Diagnostics, "Building DSM container project", result.Err)
 			resp.Diagnostics.AddError("Container project saved as tainted",
-				fmt.Sprintf("Project %q was created, but its build failed. It is saved as tainted, and the next apply replaces it.", name))
+				fmt.Sprintf("Project %q was created, but its build failed. It is saved as tainted, and the next apply replaces it.", plan.Name.ValueString()))
 		}
 	}
 
@@ -586,29 +313,176 @@ func (r *containerProjectResource) Create(ctx context.Context, req resource.Crea
 	defer readCancel()
 
 	if resp.Diagnostics.HasError() {
-		r.refresh(readCtx, &resp.State, resp.Identity, plan, stored.ID, &resp.Diagnostics)
+		r.refresh(readCtx, out, plan, stored.ID, &resp.Diagnostics)
 		return
 	}
 
-	// The project was created and, when it runs, built: a read that fails
-	// now is no reason to taint it, which would replace a healthy project and
-	// delete its containers and images. State keeps what was read last, with
-	// the build recorded; the next refresh reads the rest. DSM answering
-	// without the project, or with another one under its name, is an error,
-	// and the project is saved as tainted.
+	r.finishCreate(readCtx, out, plan, stored, &resp.Diagnostics)
+}
+
+// checkCreate refuses a create that would take over a project or a compose
+// file, or that DSM cannot do, and returns the compose content to send.
+func (r *containerProjectResource) checkCreate(ctx context.Context, plan containerProjectResourceModel, diags *diag.Diagnostics) (string, bool) {
+	c := r.data.Client
+	name, folder, file := plan.Name.ValueString(), plan.Path.ValueString(), plan.ComposeFile.ValueString()
+
+	if _, exists, err := dsmcontainer.Find(ctx, c, name); err != nil {
+		kit.AddError(diags, "Reading DSM container projects before create", err)
+		return "", false
+	} else if exists {
+		diags.AddAttributeError(tfpath.Root("name"), "Container project already exists",
+			fmt.Sprintf("DSM already has a project named %q. The provider never adopts an existing project; import it with an import block instead.", name))
+		return "", false
+	}
+
+	info, err := dsmcontainer.ShareInfo(ctx, c, folder)
+	if err != nil {
+		if client.ErrorCode(err) == dsmcontainer.CodeShareMissing {
+			diags.AddAttributeError(tfpath.Root("path"), "Shared folder is missing",
+				fmt.Sprintf("DSM has no shared folder %s for the project folder %s.", dsmfilestation.ShareRoot(folder), folder))
+			return "", false
+		}
+
+		kit.AddError(diags, "Reading the project folder before create", err)
+
+		return "", false
+	}
+
+	if modeOf(plan) != modeFile {
+		content, _ := desired(plan, diags)
+		if diags.HasError() {
+			return "", false
+		}
+
+		// A file that already holds the content, such as the one a project
+		// deleted outside Terraform left, stays as it is when DSM writes it.
+		if info.HasCompose && info.Content != content {
+			diags.AddAttributeError(tfpath.Root("path"), "Folder already holds a compose file",
+				fmt.Sprintf("Folder %s already holds %s, with other content than the configuration. The provider never takes over a compose "+
+					"file it did not write: set compose_file = %q to use it as it is, or import an existing project.",
+					folder, info.ComposeName(), folder+"/"+info.ComposeName()))
+			return "", false
+		}
+
+		return content, true
+	}
+
+	switch {
+	case !info.HasCompose:
+		diags.AddAttributeError(tfpath.Root("compose_file"), "Compose file is missing",
+			fmt.Sprintf("Folder %s holds no compose file; create %s first, for example with a synology_filestation_file resource.", folder, file))
+		return "", false
+	case info.ComposeName() != path.Base(file):
+		diags.AddAttributeError(tfpath.Root("compose_file"), "DSM uses another compose file", usesOtherDetail(folder, info, file))
+		return "", false
+	}
+
+	// DSM's create writes the content it is sent to the file, so the file is
+	// sent back as DSM read it, and only when that reading is the file byte
+	// for byte.
+	return info.Content, r.sameBytes(ctx, c, file, info.Content, diags)
+}
+
+// createProject sends the create and reads the project back until it shows
+// content. A project DSM made, but whose content cannot be confirmed, is saved
+// with an error, which Terraform records as tainted; the next apply replaces
+// it.
+func (r *containerProjectResource) createProject(ctx context.Context, out projectTarget, plan containerProjectResourceModel, content string, diags *diag.Diagnostics) (dsmcontainer.Project, bool) {
+	c := r.data.Client
+	name, folder := plan.Name.ValueString(), plan.Path.ValueString()
+
+	// What an unconfirmed project is saved with: DSM's content, unbuilt.
+	unconfirmed := plan
+	unconfirmed.ContentSHA256, unconfirmed.BuiltContentSHA256 = types.StringUnknown(), types.StringNull()
+
+	created, err := dsmcontainer.Create(ctx, c, name, folder, content)
+	if err != nil {
+		if !client.OutcomeUnknown(err) {
+			addCreateError(diags, name, folder, err)
+			return dsmcontainer.Project{}, false
+		}
+
+		// Read instead of sending the create again.
+		if p, found, readErr := dsmcontainer.Find(ctx, c, name); readErr == nil && found && p.SharePath != nil && *p.SharePath == folder {
+			out.save(ctx, unconfirmed, p, diags)
+			kit.LostReply(diags, kind, name, false)
+		}
+
+		kit.AddError(diags, "Creating DSM container project", err)
+
+		return dsmcontainer.Project{}, false
+	}
+
+	var stored dsmcontainer.Project
+
+	converged, err := kit.Converge(ctx, r.data.Budget(readBackBudget), func(ctx context.Context) (bool, error) {
+		p, err := dsmcontainer.Get(ctx, c, created.ID)
+		stored = p
+
+		return err == nil && p.Content != nil && *p.Content == content, err
+	})
+
+	switch {
+	case err != nil:
+		// The create's own reply has what state needs. An import, the way out
+		// when nothing is saved, would lose the record that the provider
+		// wrote the compose file.
+		out.save(ctx, unconfirmed, created, diags)
+		kit.AddError(diags, "Reading DSM container project after create", err)
+		diags.AddError("Container project saved as tainted",
+			fmt.Sprintf("DSM acknowledged creating project %q, but it could not be read back. It is saved as tainted, and the next apply "+
+				"replaces it. Run terraform untaint to keep it.", name))
+
+		return dsmcontainer.Project{}, false
+	case !converged:
+		out.save(ctx, unconfirmed, stored, diags)
+		kit.NotStored(diags, kind, "compose content", false)
+
+		return dsmcontainer.Project{}, false
+	}
+
+	return stored, true
+}
+
+// addCreateError reports a create DSM refused.
+func addCreateError(diags *diag.Diagnostics, name, folder string, err error) {
+	switch client.ErrorCode(err) {
+	case dsmcontainer.CodeNameTaken:
+		diags.AddAttributeError(tfpath.Root("name"), "Container project already exists",
+			fmt.Sprintf("A project named %q appeared in DSM while this one was being created. The provider never adopts an existing project; import it with an import block instead.", name))
+	case dsmcontainer.CodeFolderTaken:
+		diags.AddAttributeError(tfpath.Root("path"), "Folder belongs to another project",
+			fmt.Sprintf("Another Container Manager project uses folder %s; each project needs a folder of its own.", folder))
+	case dsmcontainer.CodeFolderMissing:
+		diags.AddAttributeError(tfpath.Root("path"), "Project folder is missing",
+			fmt.Sprintf("Folder %s does not exist. Create it first, for example with a synology_filestation_folder resource that this one refers to.", folder))
+	case dsmcontainer.CodeInvalidName:
+		diags.AddAttributeError(tfpath.Root("name"), "DSM refused the project name", fmt.Sprintf("DSM does not accept %q as a project name.", name))
+	default:
+		kit.AddError(diags, "Creating DSM container project", err)
+	}
+}
+
+// finishCreate reads a project that was created and, when it runs, built. A
+// read that fails now is no reason to taint it, which would replace a healthy
+// project and delete its containers and images: state keeps stored, what was
+// read last, and the error is a warning; the next refresh reads the rest. DSM
+// answering without the project, or with another one under its name, is an
+// error, and the project is saved as tainted.
+func (r *containerProjectResource) finishCreate(ctx context.Context, out projectTarget, plan containerProjectResourceModel, stored dsmcontainer.Project, diags *diag.Diagnostics) {
 	var readDiags diag.Diagnostics
 
-	unread := r.refresh(readCtx, &resp.State, resp.Identity, plan, stored.ID, &readDiags)
+	unread := r.refresh(ctx, out, plan, stored.ID, &readDiags)
 
 	if !readDiags.HasError() || !unread {
-		resp.Diagnostics.Append(readDiags...)
+		diags.Append(readDiags...)
 		return
 	}
 
-	r.save(ctx, &resp.State, resp.Identity, plan, stored, &resp.Diagnostics)
+	out.save(ctx, plan, stored, diags)
 
 	for _, d := range readDiags {
-		resp.Diagnostics.AddWarning(d.Summary(), d.Detail()+" The project was created and, when it runs, built; the next plan reads it back.")
+		diags.AddWarning(d.Summary(), d.Detail()+" The project was created and, when it runs, built; the next plan reads it back.")
 	}
 }
 
@@ -650,13 +524,13 @@ func (r *containerProjectResource) Read(ctx context.Context, req resource.ReadRe
 		state.Running = types.BoolValue(up(p))
 	}
 
-	if modeOf(state) == modeFile && known(state.ComposeFile) && p.SharePath != nil {
+	if modeOf(state) == modeFile && kit.Known(state.ComposeFile) && p.SharePath != nil {
 		if info, err := dsmcontainer.ShareInfo(ctx, c, *p.SharePath); err == nil && info.HasCompose && info.ComposeName() != path.Base(state.ComposeFile.ValueString()) {
 			resp.Diagnostics.AddWarning("DSM uses another compose file", usesOtherDetail(*p.SharePath, info, state.ComposeFile.ValueString()))
 		}
 	}
 
-	r.observe(ctx, c, &resp.State, resp.Identity, state, p, &resp.Diagnostics)
+	r.observe(ctx, projectTarget{state: &resp.State, identity: resp.Identity}, state, p, &resp.Diagnostics)
 }
 
 func (r *containerProjectResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -673,6 +547,8 @@ func (r *containerProjectResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
+	parent := ctx
+
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -680,48 +556,22 @@ func (r *containerProjectResource) Update(ctx context.Context, req resource.Upda
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 
 	c := r.data.Client
-	name, m := state.Name.ValueString(), modeOf(plan)
-	budget := r.data.Budget(readBackBudget)
+	out := projectTarget{state: &resp.State, identity: resp.Identity}
 
-	p, ok := r.current(ctx, c, state, "update", &resp.Diagnostics)
+	current, ok := r.readForUpdate(ctx, plan, state, &resp.Diagnostics)
 	if !ok {
-		return
-	}
-
-	p, err := waitIdle(ctx, c, r.data.Budget(buildingBudget), p)
-	if err != nil {
-		kit.AddError(&resp.Diagnostics, "Waiting for DSM container project", err)
-		return
-	}
-
-	current, err := dsmcontainer.Get(ctx, c, p.ID)
-	if err != nil {
-		if client.ErrorCode(err) == dsmcontainer.CodeComposeMissing {
-			resp.Diagnostics.AddError("Compose file is missing", missingDetail(name, state.Path.ValueString(), m, plan.ComposeFile.ValueString()))
-			return
-		}
-
-		kit.AddError(&resp.Diagnostics, "Reading DSM container project before update", err)
-
 		return
 	}
 
 	wrote := false
 
-	if m == modeFile {
-		info, err := dsmcontainer.ShareInfo(ctx, c, state.Path.ValueString())
-		if err != nil {
-			kit.AddError(&resp.Diagnostics, "Reading the project folder before update", err)
-			return
-		}
-
-		if info.ComposeName() != path.Base(plan.ComposeFile.ValueString()) {
-			resp.Diagnostics.AddAttributeError(tfpath.Root("compose_file"), "DSM uses another compose file", usesOtherDetail(state.Path.ValueString(), info, plan.ComposeFile.ValueString()))
+	if modeOf(plan) == modeFile {
+		if !r.checkComposeFile(ctx, plan, state, &resp.Diagnostics) {
 			return
 		}
 
 		// The file is the configuration's now, not the provider's.
-		plan.WrittenSHA256 = types.StringNull()
+		plan.WrittenContentSHA256 = types.StringNull()
 	} else {
 		content, _ := desired(plan, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
@@ -730,82 +580,187 @@ func (r *containerProjectResource) Update(ctx context.Context, req resource.Upda
 
 		wrote = *current.Content != content
 		if wrote {
-			ok := kit.Settle(ctx, &resp.Diagnostics, kit.Write{
-				Summary: "Updating DSM container project",
-				Err:     dsmcontainer.Update(ctx, c, p.ID, content),
-				Budget:  budget,
-				Done: func(ctx context.Context) (bool, error) {
-					q, err := dsmcontainer.Get(ctx, c, p.ID)
-					if err == nil {
-						current = q
-					}
-
-					return err == nil && *q.Content == content, err
-				},
-				NotStored: fmt.Sprintf("Project %q's compose file reads back differently from the configuration.", name),
-			})
-			if !ok {
+			if current, ok = r.writeContent(ctx, out, state, current, content, &resp.Diagnostics); !ok {
 				return
 			}
 		}
 
-		if plan.WrittenSHA256.IsUnknown() {
-			plan.WrittenSHA256 = state.WrittenSHA256
+		if plan.WrittenContentSHA256.IsUnknown() {
+			plan.WrittenContentSHA256 = state.WrittenContentSHA256
 			if wrote {
-				plan.WrittenSHA256 = types.StringValue(sum(content))
+				plan.WrittenContentSHA256 = types.StringValue(sha256Hex(content))
 			}
 		}
 	}
 
 	// From here on, current is DSM's project after the write: its status,
 	// containers and updated_at, which tells a lost build reply apart.
-	builtNow := sum(*current.Content)
-	built := state.BuiltContentSHA256
+	content := types.StringValue(sha256Hex(*current.Content))
+	plan.ContentSHA256 = content
 	ch := changes{
 		triggers: !plan.RebuildTriggers.Equal(state.RebuildTriggers),
 		write:    wrote,
 		failed:   current.StatusIs(dsmcontainer.StatusBuildFailed),
 	}
 
+	// Saved before compose runs, with the build and the triggers still
+	// pending, so an operation that fails or outlasts the timeout leaves the
+	// write on record: destroy deletes only the file it knows as written.
+	pending := plan
+	pending.BuiltContentSHA256, pending.RebuildTriggers = state.BuiltContentSHA256, state.RebuildTriggers
+	out.save(ctx, pending, current, &resp.Diagnostics)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	op := decideOp(plan.Running.ValueBool(), projectView{
+		built:         state.BuiltContentSHA256.Equal(content),
+		up:            up(current),
+		live:          live(current),
+		hasContainers: len(current.ContainerIDs) > 0,
+	}, ch)
+
+	var result opResult
+
+	if op != nil {
+		result = runProjectOp(ctx, c, r.opOptions(modeOf(plan)), current, op)
+		warnOpResult(&resp.Diagnostics, result)
+	}
+
+	if result.Err != nil {
+		kit.AddError(&resp.Diagnostics, op.doing+" DSM container project", result.Err)
+	}
+
+	built := state.BuiltContentSHA256
+
 	switch {
-	case !plan.Running.ValueBool():
-		stopped := true
-
-		if live(current) {
-			result := runAction(ctx, c, r.budgets(), current, stopAction, m != modeFile)
-			r.report(&resp.Diagnostics, "Stopping", result)
-			stopped = result.Err == nil
-		}
-
-		switch {
-		case !stopped:
-			// The containers may still run the last build: state keeps
-			// what it knew, so the next plan stops them again, and the old
-			// triggers, so a rebuild they ask for stays pending.
-			built = state.BuiltContentSHA256
-			plan.RebuildTriggers = state.RebuildTriggers
-		case !plan.BuiltContentSHA256.IsUnknown():
-			built = plan.BuiltContentSHA256
-		case ch.stale():
-			built = types.StringNull()
-		}
-	case ch.rebuild() || !built.Equal(types.StringValue(builtNow)) || len(current.ContainerIDs) == 0:
-		result := runAction(ctx, c, r.budgets(), current, buildAction, m != modeFile)
-		r.report(&resp.Diagnostics, "Building", result)
-
-		if result.Err == nil {
-			built = types.StringValue(builtNow)
-		} else {
-			// The apply fails, so state may differ from the plan: keeping
-			// the old triggers leaves the rebuild they ask for pending.
-			plan.RebuildTriggers = state.RebuildTriggers
-		}
-	case !up(current):
-		r.report(&resp.Diagnostics, "Starting", runAction(ctx, c, r.budgets(), current, startAction, m != modeFile))
+	case result.Err != nil:
+		// The apply fails, so state may differ from the plan. The old hash
+		// makes the next plan build, or stop containers that may still run,
+		// again, and the old triggers leave the rebuild they ask for pending.
+		plan.RebuildTriggers = state.RebuildTriggers
+	case op == buildOp:
+		built = content
+	case plan.Running.ValueBool():
+	case !plan.BuiltContentSHA256.IsUnknown():
+		built = plan.BuiltContentSHA256
+	case ch.any():
+		built = types.StringNull()
 	}
 
 	plan.BuiltContentSHA256 = built
-	r.refresh(ctx, &resp.State, resp.Identity, plan, p.ID, &resp.Diagnostics)
+
+	if result.Last.ID != "" {
+		current = result.Last
+	}
+
+	// Saved once more before the final read, which may fail, and which gets a
+	// budget of its own: the timeout may have run out during the build.
+	out.save(ctx, plan, current, &resp.Diagnostics)
+
+	readCtx, readCancel := context.WithTimeout(parent, readBackBudget)
+	defer readCancel()
+
+	r.refresh(readCtx, out, plan, current.ID, &resp.Diagnostics)
+}
+
+// readForUpdate returns the project in state as get shows it, once DSM is not
+// building it, and refuses one that is gone, replaced, or without its compose
+// file.
+func (r *containerProjectResource) readForUpdate(ctx context.Context, plan, state containerProjectResourceModel, diags *diag.Diagnostics) (dsmcontainer.Project, bool) {
+	c := r.data.Client
+	name := state.Name.ValueString()
+
+	p, found, err := dsmcontainer.Find(ctx, c, name)
+
+	switch {
+	case err != nil:
+		kit.AddError(diags, "Reading DSM container project before update", err)
+		return p, false
+	case found && replaced(state, p):
+		diags.AddError("Container project was replaced outside Terraform", replacedDetail(state, p))
+		return p, false
+	case found:
+		p, found, err = waitIdle(ctx, c, r.data.Budget(buildingBudget), p)
+		if err != nil {
+			kit.AddError(diags, "Waiting for DSM container project", err)
+			return p, false
+		}
+	}
+
+	if !found {
+		diags.AddError("Container project is missing on DSM", fmt.Sprintf("DSM no longer lists project %q. Refresh to see what Terraform plans next.", name))
+		return p, false
+	}
+
+	current, err := dsmcontainer.Get(ctx, c, p.ID)
+
+	switch {
+	case client.ErrorCode(err) == dsmcontainer.CodeComposeMissing:
+		diags.AddError("Compose file is missing", missingDetail(name, state.Path.ValueString(), modeOf(plan), plan.ComposeFile.ValueString()))
+		return current, false
+	case err != nil:
+		kit.AddError(diags, "Reading DSM container project before update", err)
+		return current, false
+	}
+
+	return current, true
+}
+
+// checkComposeFile refuses an update when DSM uses another compose file of
+// the project folder than the configured one.
+func (r *containerProjectResource) checkComposeFile(ctx context.Context, plan, state containerProjectResourceModel, diags *diag.Diagnostics) bool {
+	folder, file := state.Path.ValueString(), plan.ComposeFile.ValueString()
+
+	info, err := dsmcontainer.ShareInfo(ctx, r.data.Client, folder)
+	if err != nil {
+		kit.AddError(diags, "Reading the project folder before update", err)
+		return false
+	}
+
+	if info.ComposeName() != path.Base(file) {
+		diags.AddAttributeError(tfpath.Root("compose_file"), "DSM uses another compose file", usesOtherDetail(folder, info, file))
+		return false
+	}
+
+	return true
+}
+
+// writeContent rewrites the compose file of the project current with content,
+// and returns the project as it reads back. When DSM may have taken the write
+// but cannot be read, state records the write, so a later destroy still knows
+// the file as the provider's.
+func (r *containerProjectResource) writeContent(ctx context.Context, out projectTarget, state containerProjectResourceModel, current dsmcontainer.Project, content string, diags *diag.Diagnostics) (dsmcontainer.Project, bool) {
+	c := r.data.Client
+	unread := true
+	err := dsmcontainer.Update(ctx, c, current.ID, content)
+
+	ok := kit.Settle(ctx, diags, kit.Write{
+		Summary: "Updating DSM container project",
+		Err:     err,
+		Budget:  r.data.Budget(readBackBudget),
+		Done: func(ctx context.Context) (bool, error) {
+			p, err := dsmcontainer.Get(ctx, c, current.ID)
+
+			unread = err != nil
+			if unread {
+				return false, err
+			}
+
+			current = p
+
+			return *p.Content == content, nil
+		},
+		NotStored: fmt.Sprintf("Project %q's compose file reads back differently from the configuration.", current.Name),
+	})
+
+	if !ok && unread && (err == nil || client.OutcomeUnknown(err)) {
+		state.WrittenContentSHA256 = types.StringValue(sha256Hex(content))
+		diags.Append(out.state.Set(ctx, state)...)
+	}
+
+	return current, ok
 }
 
 func (r *containerProjectResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -826,7 +781,6 @@ func (r *containerProjectResource) Delete(ctx context.Context, req resource.Dele
 
 	c := r.data.Client
 	name := state.Name.ValueString()
-	budget := r.data.Budget(readBackBudget)
 
 	p, found, err := dsmcontainer.Find(ctx, c, name)
 	if err != nil {
@@ -840,21 +794,19 @@ func (r *containerProjectResource) Delete(ctx context.Context, req resource.Dele
 			return
 		}
 
-		if p.Package() {
-			resp.Diagnostics.AddError("Container project belongs to a package", packageDetail(name))
-			return
-		}
-
-		if p, err = waitIdle(ctx, c, r.data.Budget(buildingBudget), p); err != nil {
+		// A project that goes while the provider waits is as good as deleted.
+		if p, found, err = waitIdle(ctx, c, r.data.Budget(buildingBudget), p); err != nil {
 			kit.AddError(&resp.Diagnostics, "Waiting for DSM container project", err)
 			return
 		}
+	}
 
+	if found {
 		// DSM stops a running project's containers itself.
 		ok := kit.Settle(ctx, &resp.Diagnostics, kit.Write{
 			Summary: "Deleting DSM container project",
 			Err:     dsmcontainer.Delete(ctx, c, p.ID),
-			Budget:  budget,
+			Budget:  r.data.Budget(readBackBudget),
 			Done: func(ctx context.Context) (bool, error) {
 				_, found, err := dsmcontainer.Find(ctx, c, name)
 				return !found, err
@@ -867,8 +819,8 @@ func (r *containerProjectResource) Delete(ctx context.Context, req resource.Dele
 		}
 	}
 
-	if known(state.WrittenSHA256) && modeOf(state) != modeFile {
-		r.removeComposeFile(ctx, c, state.Path.ValueString(), state.WrittenSHA256.ValueString(), &resp.Diagnostics)
+	if kit.Known(state.WrittenContentSHA256) && modeOf(state) != modeFile {
+		r.removeComposeFile(ctx, c, state.Path.ValueString(), state.WrittenContentSHA256.ValueString(), &resp.Diagnostics)
 	}
 }
 
@@ -919,14 +871,14 @@ func (r *containerProjectResource) removeComposeFile(ctx context.Context, c *cli
 	info, err := dsmcontainer.ShareInfo(ctx, c, folder)
 
 	switch {
-	case client.ErrorCode(err) == dsmcontainer.CodeNoLog:
+	case client.ErrorCode(err) == dsmcontainer.CodeShareMissing:
 		return
 	case err != nil:
 		kit.AddWarning(diags, "Compose file left in place", err)
 		return
 	case !info.HasCompose:
 		return
-	case sum(info.Content) != written:
+	case sha256Hex(info.Content) != written:
 		diags.AddWarning("Compose file left in place",
 			fmt.Sprintf("%s/%s changed since the provider wrote it, so it is not deleted.", folder, info.ComposeName()))
 		return
@@ -950,38 +902,20 @@ func (r *containerProjectResource) ImportState(ctx context.Context, req resource
 	resource.ImportStatePassthroughWithIdentity(ctx, tfpath.Root("name"), tfpath.Root("name"), req, resp)
 }
 
-// current reads the project before a write and refuses one that is gone,
-// replaced, or a package's.
-func (r *containerProjectResource) current(ctx context.Context, c *client.Client, state containerProjectResourceModel, op string, diags *diag.Diagnostics) (dsmcontainer.Project, bool) {
-	name := state.Name.ValueString()
-
-	p, found, err := dsmcontainer.Find(ctx, c, name)
-
-	switch {
-	case err != nil:
-		kit.AddError(diags, "Reading DSM container project before "+op, err)
-	case !found:
-		diags.AddError("Container project is missing on DSM", fmt.Sprintf("DSM no longer lists project %q. Refresh to see what Terraform plans next.", name))
-	case replaced(state, p):
-		diags.AddError("Container project was replaced outside Terraform", replacedDetail(state, p))
-	case p.Package():
-		diags.AddError("Container project belongs to a package", packageDetail(name))
-	default:
-		return p, true
+// opOptions are how the resource runs a project operation in mode. With
+// compose_file, compose's output is withheld: its errors can quote the file,
+// which may hold secrets.
+func (r *containerProjectResource) opOptions(mode composeMode) opOptions {
+	return opOptions{
+		lostReply:      r.data.Budget(buildingBudget),
+		shown:          r.data.Budget(readBackBudget),
+		withholdOutput: mode == modeFile,
 	}
-
-	return p, false
 }
 
-// budgets are the waits of an action whose reply was lost, and of the status
-// after one DSM answered.
-func (r *containerProjectResource) budgets() [2]time.Duration {
-	return [2]time.Duration{r.data.Budget(buildingBudget), r.data.Budget(readBackBudget)}
-}
-
-// report adds an action's outcome to diags; an error only when verb is set,
-// for callers that report it themselves.
-func (r *containerProjectResource) report(diags *diag.Diagnostics, verb string, result actionResult) {
+// warnOpResult reports what an operation left to warn about. Its error is the
+// caller's to report.
+func warnOpResult(diags *diag.Diagnostics, result opResult) {
 	if result.Warning != nil {
 		kit.AddWarning(diags, "DSM reported an error, but the action took effect", result.Warning)
 	}
@@ -992,136 +926,123 @@ func (r *containerProjectResource) report(diags *diag.Diagnostics, verb string, 
 			fmt.Sprintf("Compose finished without an error, but DSM reports the project %s: some containers may have exited. "+
 				"See Container Manager > Project.", result.Unshown))
 	}
-
-	if result.Err != nil && verb != "" {
-		kit.AddError(diags, verb+" DSM container project", result.Err)
-	}
 }
 
-// refresh reads the project after a write and saves it with m's
+// refresh reads the project after a write and saves it with model's
 // configuration. It reports whether a read failed, as opposed to DSM
 // answering without the project or with another one under its name.
-func (r *containerProjectResource) refresh(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, m containerProjectResourceModel, id string, diags *diag.Diagnostics) (unread bool) {
-	p, found, err := dsmcontainer.Find(ctx, r.data.Client, m.Name.ValueString())
+func (r *containerProjectResource) refresh(ctx context.Context, out projectTarget, model containerProjectResourceModel, id string, diags *diag.Diagnostics) (unread bool) {
+	name := model.Name.ValueString()
+	p, found, err := dsmcontainer.Find(ctx, r.data.Client, name)
 
 	switch {
 	case err != nil:
 		kit.AddError(diags, "Reading DSM container project after the change", err)
 		return true
 	case !found:
-		kit.AddError(diags, "Reading DSM container project after the change", kit.Problemf("DSM no longer lists %s %q", kind, m.Name.ValueString()))
+		kit.AddError(diags, "Reading DSM container project after the change", kit.Problemf("DSM no longer lists %s %q", kind, name))
 		return false
 	case p.ID != id:
 		kit.AddError(diags, "Reading DSM container project after the change",
-			kit.Problemf("DSM lists %s %q under another id: it was replaced outside Terraform", kind, m.Name.ValueString()))
+			kit.Problemf("DSM lists %s %q under another id: it was replaced outside Terraform", kind, name))
 		return false
 	}
 
-	m.ID = types.StringValue(p.ID)
+	model.ID = types.StringValue(p.ID)
 
-	return r.observe(ctx, r.data.Client, state, identity, m, p, diags)
+	return r.observe(ctx, out, model, p, diags)
 }
 
-// observe saves p with m's configuration, reading its compose content. It
+// observe saves p with model's configuration, reading its compose content. It
 // reports whether that read failed.
-func (r *containerProjectResource) observe(ctx context.Context, c *client.Client, state *tfsdk.State, identity *tfsdk.ResourceIdentity, m containerProjectResourceModel, p dsmcontainer.Project, diags *diag.Diagnostics) (unread bool) {
-	full, err := dsmcontainer.Get(ctx, c, p.ID)
+func (r *containerProjectResource) observe(ctx context.Context, out projectTarget, model containerProjectResourceModel, p dsmcontainer.Project, diags *diag.Diagnostics) (unread bool) {
+	full, err := dsmcontainer.Get(ctx, r.data.Client, p.ID)
 
 	switch {
 	case client.ErrorCode(err) == dsmcontainer.CodeComposeMissing:
-		m.ContentSHA256 = types.StringNull()
+		model.ContentSHA256 = types.StringNull()
 
-		if modeOf(m) == modeContent {
-			m.Content = types.StringNull()
+		if modeOf(model) == modeContent {
+			model.Content = types.StringNull()
 		}
 
-		diags.AddWarning("Compose file is missing", missingDetail(p.Name, dsmStr(p.SharePath), modeOf(m), m.ComposeFile.ValueString()))
+		diags.AddWarning("Compose file is missing", missingDetail(p.Name, dsm.Deref(p.SharePath), modeOf(model), model.ComposeFile.ValueString()))
 	case err != nil:
 		kit.AddError(diags, "Reading DSM container project", err)
 		return true
 	default:
-		m.ContentSHA256 = types.StringValue(sum(*full.Content))
+		model.ContentSHA256 = types.StringValue(sha256Hex(*full.Content))
 
-		if modeOf(m) == modeContent {
-			m.Content = types.StringValue(*full.Content)
+		if modeOf(model) == modeContent {
+			model.Content = types.StringValue(*full.Content)
 		}
 
 		p.Status = full.Status
 	}
 
-	if m.BuiltContentSHA256.IsNull() && up(p) && !m.ContentSHA256.IsNull() && m.ID.IsNull() {
-		m.BuiltContentSHA256 = m.ContentSHA256
+	if model.BuiltContentSHA256.IsNull() && up(p) && !model.ContentSHA256.IsNull() && model.ID.IsNull() {
+		model.BuiltContentSHA256 = model.ContentSHA256
 	}
 
-	r.save(ctx, state, identity, m, p, diags)
+	out.save(ctx, model, p, diags)
 
 	return false
 }
 
-// save writes p to state and identity with m's configuration and hashes.
-func (r *containerProjectResource) save(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, m containerProjectResourceModel, p dsmcontainer.Project, diags *diag.Diagnostics) {
-	m.ID = types.StringValue(p.ID)
-	m.Name = types.StringValue(p.Name)
-	m.Path = types.StringPointerValue(p.SharePath)
-	m.Status = types.StringPointerValue(p.Status)
+// projectTarget is where an operation saves a project: the state and identity
+// of its response.
+type projectTarget struct {
+	state    *tfsdk.State
+	identity *tfsdk.ResourceIdentity
+}
 
-	if m.ContentSHA256.IsUnknown() {
-		m.ContentSHA256 = types.StringNull()
+// save writes p with model's configuration and hashes.
+func (t projectTarget) save(ctx context.Context, model containerProjectResourceModel, p dsmcontainer.Project, diags *diag.Diagnostics) {
+	model.ID = types.StringValue(p.ID)
+	model.Name = types.StringValue(p.Name)
+	model.Path = types.StringPointerValue(p.SharePath)
+	model.Status = types.StringPointerValue(p.Status)
+
+	if model.ContentSHA256.IsUnknown() {
+		model.ContentSHA256 = types.StringNull()
 
 		if p.Content != nil {
-			m.ContentSHA256 = types.StringValue(sum(*p.Content))
+			model.ContentSHA256 = types.StringValue(sha256Hex(*p.Content))
 		}
 	}
 
-	if m.BuiltContentSHA256.IsUnknown() {
-		m.BuiltContentSHA256 = types.StringNull()
+	if model.BuiltContentSHA256.IsUnknown() {
+		model.BuiltContentSHA256 = types.StringNull()
 	}
 
-	if m.WrittenSHA256.IsUnknown() {
-		m.WrittenSHA256 = types.StringNull()
+	if model.WrittenContentSHA256.IsUnknown() {
+		model.WrittenContentSHA256 = types.StringNull()
 	}
 
-	if m.Running.IsUnknown() || m.Running.IsNull() {
-		m.Running = types.BoolValue(up(p))
+	if !kit.Known(model.Running) {
+		model.Running = types.BoolValue(up(p))
 	}
 
-	diags.Append(state.Set(ctx, m)...)
+	diags.Append(t.state.Set(ctx, model)...)
 
-	if identity != nil {
-		diags.Append(identity.Set(ctx, containerProjectIdentityModel{Name: types.StringValue(p.Name)})...)
+	if t.identity != nil {
+		diags.Append(t.identity.Set(ctx, containerProjectIdentityModel{Name: types.StringValue(p.Name)})...)
 	}
-}
-
-func dsmStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
-}
-
-func known(v types.String) bool {
-	return !v.IsNull() && !v.IsUnknown()
 }
 
 // replaced reports whether DSM's project carries a different id from the one
 // in state: same name, different project.
 func replaced(state containerProjectResourceModel, p dsmcontainer.Project) bool {
-	return known(state.ID) && p.ID != state.ID.ValueString()
+	return kit.Known(state.ID) && p.ID != state.ID.ValueString()
 }
 
 func replacedDetail(state containerProjectResourceModel, p dsmcontainer.Project) string {
 	inState := state.ID.ValueString()
-	if !known(state.ID) {
+	if !kit.Known(state.ID) {
 		inState = "none"
 	}
 
 	return kit.ReplacedDetail(kind, state.Name.ValueString(), "id", p.ID, inState)
-}
-
-func packageDetail(name string) string {
-	return fmt.Sprintf("DSM marks project %q as made by a package, which manages it; the provider does not change or delete it. "+
-		"Remove it from Terraform with a removed block (lifecycle { destroy = false }).", name)
 }
 
 func usesOtherDetail(folder string, info dsmcontainer.Folder, configured string) string {
@@ -1130,33 +1051,10 @@ func usesOtherDetail(folder string, info dsmcontainer.Folder, configured string)
 }
 
 // missingDetail explains a project whose compose file is gone.
-func missingDetail(name, folder string, m mode, composeFile string) string {
-	if m == modeFile {
+func missingDetail(name, folder string, mode composeMode, composeFile string) string {
+	if mode == modeFile {
 		return fmt.Sprintf("Project %q has no compose file in %s, so every build fails. Restore %s; the provider never writes it.", name, folder, composeFile)
 	}
 
 	return fmt.Sprintf("Project %q has no compose file in %s. The next plan replaces the project, which writes the file again.", name, folder)
-}
-
-// changes are what an update brings besides new content to build.
-type changes struct {
-	// triggers: rebuild_triggers changed.
-	triggers bool
-	// write: the provider writes the compose file. What runs may not be what
-	// it wrote before, such as an edit someone built in Container Manager.
-	write bool
-	// failed: DSM shows the last build failed, which only a build clears.
-	failed bool
-}
-
-// rebuild reports, for a running project, changes that need a build.
-func (ch changes) rebuild() bool {
-	return ch.triggers || ch.write || ch.failed
-}
-
-// stale reports, for a stopped project, changes after which the containers
-// are not known to run the configuration: built_content_sha256 goes null, so
-// the next start builds.
-func (ch changes) stale() bool {
-	return ch.triggers || ch.write || ch.failed
 }

@@ -47,8 +47,9 @@ type Rule struct {
 	Destination Endpoint
 	// HSTS is the source's HTTPS HSTS flag.
 	HSTS bool
-	// Profile is the access control profile's UUID, or nil.
-	Profile        *string
+	// ProfileID is the access control profile's UUID, or nil. DSM stores one
+	// it has no profile for.
+	ProfileID      *string
 	Headers        []Header
 	ConnectTimeout int64
 	ReadTimeout    int64
@@ -186,7 +187,7 @@ func decodeRule(m client.Method, o map[string]any) (Rule, error) {
 	}
 
 	if acl, ok := str(frontend["acl"]); ok && acl != "" {
-		r.Profile = &acl
+		r.ProfileID = &acl
 	}
 
 	if list, ok := o["customize_headers"].([]any); ok {
@@ -333,8 +334,8 @@ type Application struct {
 	// Alias is the path DSM serves the application at, such as /file; nil
 	// when none is set.
 	Alias *string
-	// Profile is the access control profile's UUID, or nil.
-	Profile *string
+	// ProfileID is the access control profile's UUID, or nil.
+	ProfileID *string
 	// DefaultAlias, DefaultHTTPPort and DefaultHTTPSPort are what DSM
 	// suggests, from additional.default_setting.
 	DefaultAlias     *string
@@ -352,14 +353,14 @@ func decodeApplication(m client.Method, o dsm.Object) (Application, error) {
 		return Application{}, &client.UnexpectedReplyError{API: m.API, Method: m.Name, What: "an application lacks its id"}
 	}
 
-	a := Application{ID: *id, DisplayName: dsmStr(name)}
+	a := Application{ID: *id, DisplayName: dsm.Deref(name)}
 
 	if alias := o.String("alias"); alias != nil && *alias != "" {
 		a.Alias = alias
 	}
 
 	if acl := o.String("acl"); acl != nil && *acl != "" {
-		a.Profile = acl
+		a.ProfileID = acl
 	}
 
 	if raw, ok := o["additional"]; ok {
@@ -393,14 +394,6 @@ func decodeApplication(m client.Method, o dsm.Object) (Application, error) {
 	}
 
 	return a, nil
-}
-
-func dsmStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
 }
 
 // Applications returns every application with a login portal, sorted by id,
@@ -456,7 +449,7 @@ func GetApplication(ctx context.Context, c *client.Client, id string) (Applicati
 
 // Options are the login portal's own options.
 type Options struct {
-	ShowTitleBar *bool
+	ShowTitleBar bool
 }
 
 // GetOptions reads the login portal options.
@@ -467,12 +460,12 @@ func GetOptions(ctx context.Context, c *client.Client) (Options, error) {
 		return Options{}, err
 	}
 
-	o := Options{ShowTitleBar: data.Bool("show_titlebar")}
-	if o.ShowTitleBar == nil {
+	show := data.Bool("show_titlebar")
+	if show == nil {
 		return Options{}, &client.UnexpectedReplyError{API: MethodConfigGet.API, Method: MethodConfigGet.Name, What: "the reply has no show_titlebar"}
 	}
 
-	return o, nil
+	return Options{ShowTitleBar: *show}, nil
 }
 
 // cloneRaw copies a listed object one level deep, and its frontend, so an

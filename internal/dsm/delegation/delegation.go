@@ -15,7 +15,7 @@ const (
 	TypeGroup = "group"
 )
 
-// The roles DSM 7.4.1 lists.
+// KnownRoles are the roles DSM 7.4.1 lists. DSM stores others too.
 var KnownRoles = []string{"local_account", "directory_account", "shared_folder", "login", "system_monitoring", "service"}
 
 // Roles returns the priv_id of every role DSM offers.

@@ -26,8 +26,8 @@ import (
 // schedule write.
 const readBackBudget = 30 * time.Second
 
-// hoursType is a run window's type: day name to the hours of that day.
-var hoursType = types.MapType{ElemType: types.SetType{ElemType: types.Int64Type}}
+// hoursSetType is a run window's value type: the hours of one day.
+var hoursSetType = types.SetType{ElemType: types.Int64Type}
 
 // runWindowAttribute is the schema of a run window.
 func runWindowAttribute(what string) schema.MapAttribute {
@@ -37,12 +37,12 @@ func runWindowAttribute(what string) schema.MapAttribute {
 			"least one hour to be listed.",
 		Optional:      true,
 		Computed:      true,
-		ElementType:   types.SetType{ElemType: types.Int64Type},
+		ElementType:   hoursSetType,
 		PlanModifiers: []planmodifier.Map{kit.KeepUnset()},
 	}
 }
 
-// weekValue is a plan as a run window: days with at least one hour.
+// weekValue is a week's hours as a run window: days with at least one hour.
 func weekValue(w dsmstorage.Week) (types.Map, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
@@ -66,7 +66,7 @@ func weekValue(w dsmstorage.Week) (types.Map, diag.Diagnostics) {
 		days[dsmstorage.Days[d]] = v
 	}
 
-	m, ds := types.MapValue(hoursType.ElemType, days)
+	m, ds := types.MapValue(hoursSetType, days)
 	diags.Append(ds...)
 
 	return m, diags
@@ -97,7 +97,7 @@ func weekFrom(ctx context.Context, m types.Map) (dsmstorage.Week, diag.Diagnosti
 // validateWindow checks a configured run window: known day names, hours 0 to
 // 23, and no day without hours, which DSM would read back as left out.
 func validateWindow(ctx context.Context, at path.Path, m types.Map, diags *diag.Diagnostics) {
-	if m.IsNull() || m.IsUnknown() {
+	if !kit.Known(m) {
 		return
 	}
 
@@ -121,18 +121,14 @@ func validateWindow(ctx context.Context, at path.Path, m types.Map, diags *diag.
 			continue
 		}
 
-		var hours []int64
+		// An hour may be unknown until the apply.
+		var hours []types.Int64
 		diags.Append(set.ElementsAs(ctx, &hours, false)...)
 
-		for _, h := range hours {
-			if h < 0 || h > 23 {
+		for _, hour := range hours {
+			if h := hour.ValueInt64(); !hour.IsUnknown() && (h < 0 || h > 23) {
 				diags.AddAttributeError(at.AtMapKey(day), "Hour out of range", fmt.Sprintf("Hour %d is not between 0 and 23.", h))
 			}
 		}
 	}
-}
-
-// emptyWindow reports a known run window with no hour at all.
-func emptyWindow(m types.Map) bool {
-	return !m.IsNull() && !m.IsUnknown() && len(m.Elements()) == 0
 }

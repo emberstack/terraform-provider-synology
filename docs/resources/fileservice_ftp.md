@@ -39,13 +39,13 @@ resource "synology_fileservice_ftp" "this" {
 - `ftps_enabled` (Boolean) Whether FTPS (FTP over TLS) runs.
 - `fxp` (Boolean) Whether FXP (server-to-server transfers) is allowed.
 - `idle_timeout` (Number) Seconds an idle connection stays open, 1 to 7200.
-- `max_connections_per_ip` (Number) The most connections one client address may open, 2 to 10; 0 for no limit.
+- `max_connections_per_ip` (Number) The most connections one client address may open; 0 for no limit. DSM's UI offers 2 to 10.
 - `max_download_rate` (Number) The download limit per connection, in KB/s; 0 for none.
 - `max_upload_rate` (Number) The upload limit per connection, in KB/s; 0 for none.
 - `modify_time_standard` (String) The time zone of file times DSM reports (MDTM). One of `utc`, `local`.
 - `passive_port_max` (Number) The last passive port, not below `passive_port_min`.
 - `passive_port_min` (Number) The first passive port. Set with `passive_port_max`; DSM keeps the range also while `custom_passive_ports` is false.
-- `port` (Number) The FTP control port, 1 to 65535; not DSM's web ports, nor inside the passive range.
+- `port` (Number) The FTP control port, 1 to 65535.
 - `utf8_mode` (String) UTF-8 file names: off, negotiated with the client, or forced. One of `disabled`, `auto`, `forced`.
 
 ### Read-Only

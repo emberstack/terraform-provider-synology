@@ -11,9 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -21,15 +19,33 @@ import (
 )
 
 // Certificates (SYNO.Core.Certificate, .CRT, .Service), answered as DSM
-// 7.4.1 does. DSM starts with one default certificate, which serves KMIP,
-// FTPS and DSM's own web service (system/default). Every reverse proxy rule
-// is a service too (subscriber ReverseProxy, service its UUID, shown as its
-// source host), on the default certificate until bound elsewhere. Imports
-// need the session in the id cookie, check that the key matches the
-// certificate, and allow descriptions another certificate has; deleting a
-// certificate moves its services back to the default one.
+// 7.4.1 does, but for the list below. DSM starts with one default certificate,
+// which serves KMIP, FTPS and DSM's own web service (system/default). Every
+// reverse proxy rule is a service too (subscriber ReverseProxy, service its
+// UUID, shown as its source host), on the default certificate until bound
+// elsewhere. Imports need the session in the id cookie, check that the key
+// matches the certificate, and allow descriptions another certificate has;
+// deleting a certificate moves its services back to the default one. A CRT.set
+// with as_default makes the certificate the default; services stay where they
+// are.
+//
+// Never recorded, so a test on it shows only what the provider does with such
+// an answer, not that DSM gives it:
+//   - every refusal but 5514 (a key that does not match), 5517 (an
+//     intermediate that did not sign the certificate) and 119 (an import
+//     without the cookie): 5510, 5511 and 5512 are DSM's codes for the case,
+//     but which check fails first is a guess, and so is 101 for an unknown id
+//     or service;
+//   - a delete of the default certificate, which the fake answers with success
+//     and does not do, and user_deletable, which it always lists true;
+//   - Service.set for a service listed with user_setable false: the fake lists
+//     none;
+//   - as_default on an import into a certificate that is not the default: the
+//     fake only notes that it was sent (see LastAsDefault);
+//   - keys other than RSA in PKCS#8, and the signature_algorithm of such a
+//     certificate, which the fake always lists as sha256WithRSAEncryption.
 
-// Codes DSM answers a certificate import with.
+// Codes DSM has for a refused certificate import.
 const (
 	codeCertNotCertificate    = 5510
 	codeCertNotKey            = 5511
@@ -38,7 +54,8 @@ const (
 	codeCertChainUnverifiable = 5517
 )
 
-// defaultCertID is the id of DSM's default certificate in the fake.
+// defaultCertID is the id of the default certificate DSM starts with in the
+// fake.
 const defaultCertID = "DefCrt"
 
 type fakeCert struct {
@@ -50,7 +67,8 @@ type fakeCert struct {
 type certState struct {
 	certs map[string]*fakeCert
 	// bound maps "<subscriber>/<service>" to a certificate id; a service
-	// missing here is on the default certificate.
+	// missing here is on the default certificate. A change of the default
+	// certificate binds every service that was missing (see makeDefault).
 	bound map[string]string
 	next  int
 	// restartNext makes the next import, delete or Service.set answer
@@ -60,8 +78,9 @@ type certState struct {
 	// meets it.
 	restartNext bool
 	downUntil   time.Time
-	// after holds functions to run once after the next request to a key.
-	after map[string]func()
+	// listFails is the code the first list after the next import fails with,
+	// or 0 (see FailListAfterImport).
+	listFails int
 	// namesDNSFirst lists DNS names before IP addresses (see
 	// ListNamesDNSFirst).
 	namesDNSFirst bool
@@ -109,22 +128,12 @@ func init() {
 		}
 
 		f.mu.Lock()
-
-		s := f.certificates()
-		after := s.after[key]
-		delete(s.after, key)
-
-		// Runs once the reply is written and the lock is free.
-		defer func() {
-			if after != nil {
-				after()
-			}
-		}()
-
 		defer f.mu.Unlock()
 
+		s := f.certificates()
+
 		if time.Now().Before(s.downUntil) {
-			replyFail(w, 109)
+			replyFault(w, 109)
 			return true
 		}
 
@@ -141,6 +150,10 @@ func init() {
 				replyFail(w, 101)
 			} else {
 				c.desc = desc
+				if asDefault {
+					f.makeDefault(s, id)
+				}
+
 				replyOK(w, nil)
 			}
 		case "SYNO.Core.Certificate.CRT.delete":
@@ -175,27 +188,15 @@ func init() {
 			return false
 		}
 
-		f.mu.Lock()
-		defer f.mu.Unlock()
-
 		// Uploads apply the queued failures here: the common path does not.
-		code := f.popFailure(key)
-		after := f.failAfter[key]
-		delete(f.failAfter, key)
-		ignore := f.ignore[key]
-		delete(f.ignore, key)
+		applyInjected(w, f.takeInjected(key, up.sid), nil, func(w http.ResponseWriter) {
+			f.answerRecorded(w, "SYNO.Core.Certificate", "import", up.Fields.Get("version"), func(w http.ResponseWriter) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
 
-		switch {
-		case code != 0:
-			replyFail(w, code)
-		case ignore:
-			replyOK(w, nil)
-		case after != 0:
-			f.importCertificate(httptest.NewRecorder(), f.certificates(), up)
-			replyFail(w, after)
-		default:
-			f.importCertificate(w, f.certificates(), up)
-		}
+				f.importCertificate(w, f.certificates(), up)
+			})
+		})
 
 		return true
 	})
@@ -208,9 +209,43 @@ func (f *Fake) certificates() *certState {
 	})
 }
 
-// services lists every service with the certificate it is on. Callers hold
+// defaultID is the id of the default certificate.
+func (s *certState) defaultID() string {
+	for id, c := range s.certs {
+		if c.isDefault {
+			return id
+		}
+	}
+
+	return defaultCertID
+}
+
+// certificateOf is the id of the certificate the service key,
+// "<subscriber>/<service>", is on.
+func (s *certState) certificateOf(key string) string {
+	if id := s.bound[key]; s.certs[id] != nil {
+		return id
+	}
+
+	return s.defaultID()
+}
+
+// makeDefault makes certificate id the default. The services DSM has now stay
+// on the certificates they are on. Callers hold f.mu.
+func (f *Fake) makeDefault(s *certState, id string) {
+	for _, svc := range f.certServices() {
+		key := serviceKey(svc)
+		s.bound[key] = s.certificateOf(key)
+	}
+
+	for _, c := range s.certs {
+		c.isDefault = c.id == id
+	}
+}
+
+// certServices lists every service with the certificate it is on. Callers hold
 // f.mu.
-func (f *Fake) certServices(s *certState) []map[string]any {
+func (f *Fake) certServices() []map[string]any {
 	services := make([]map[string]any, 0, len(builtinServices))
 	for _, svc := range builtinServices {
 		services = append(services, maps.Clone(svc))
@@ -239,12 +274,8 @@ func certTime(t interface{ Format(string) string }) string {
 func (f *Fake) listCertificates(w http.ResponseWriter, s *certState) {
 	byCert := map[string][]map[string]any{}
 
-	for _, svc := range f.certServices(s) {
-		id := s.bound[serviceKey(svc)]
-		if s.certs[id] == nil {
-			id = defaultCertID
-		}
-
+	for _, svc := range f.certServices() {
+		id := s.certificateOf(serviceKey(svc))
 		byCert[id] = append(byCert[id], svc)
 	}
 
@@ -304,7 +335,7 @@ func (f *Fake) importCertificate(w http.ResponseWriter, s *certState, up *Upload
 		return
 	}
 
-	key, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	key, err := parseCertKey(keyBlock)
 	if err != nil {
 		replyFail(w, codeCertNotKey)
 		return
@@ -329,10 +360,15 @@ func (f *Fake) importCertificate(w http.ResponseWriter, s *certState, up *Upload
 		}
 	}
 
-	signer, ok := key.(crypto.Signer)
-	if !ok || !reflect.DeepEqual(signer.Public(), cert.PublicKey) {
+	if !certKeyMatches(key, cert) {
 		replyFail(w, codeCertKeyMismatch)
 		return
+	}
+
+	if s.listFails != 0 {
+		list := "SYNO.Core.Certificate.CRT.list"
+		f.failOnce[list] = append(f.failOnce[list], s.listFails)
+		s.listFails = 0
 	}
 
 	id, desc := up.Fields.Get("id"), up.Fields.Get("desc")
@@ -358,6 +394,28 @@ func (f *Fake) importCertificate(w http.ResponseWriter, s *certState, up *Upload
 	replyOK(w, map[string]any{"id": id})
 }
 
+func parseCertKey(block *pem.Block) (any, error) {
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		return x509.ParsePKCS1PrivateKey(block.Bytes)
+	case "EC PRIVATE KEY":
+		return x509.ParseECPrivateKey(block.Bytes)
+	}
+
+	return x509.ParsePKCS8PrivateKey(block.Bytes)
+}
+
+func certKeyMatches(key any, cert *x509.Certificate) bool {
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return false
+	}
+
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+
+	return ok && pub.Equal(cert.PublicKey)
+}
+
 func (f *Fake) setCertificateServices(w http.ResponseWriter, s *certState, form url.Values) {
 	var rows []struct {
 		Service map[string]any `json:"service"`
@@ -371,7 +429,7 @@ func (f *Fake) setCertificateServices(w http.ResponseWriter, s *certState, form 
 	}
 
 	known := map[string]bool{}
-	for _, svc := range f.certServices(s) {
+	for _, svc := range f.certServices() {
 		known[serviceKey(svc)] = true
 	}
 
@@ -468,12 +526,7 @@ func (f *Fake) CertificateOf(subscriber, service string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	s := f.certificates()
-	if id := s.bound[subscriber+"/"+service]; s.certs[id] != nil {
-		return id
-	}
-
-	return defaultCertID
+	return f.certificates().certificateOf(subscriber + "/" + service)
 }
 
 // BindCertificate moves the service subscriber/service to certificate id,
@@ -490,9 +543,16 @@ func (f *Fake) MakeDefaultCertificate(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for _, c := range f.certificates().certs {
-		c.isDefault = c.id == id
-	}
+	f.makeDefault(f.certificates(), id)
+}
+
+// CurrentDefaultCertificate returns the id of the certificate that is the
+// default now.
+func (f *Fake) CurrentDefaultCertificate() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.certificates().defaultID()
 }
 
 // RestartWebServerOnce makes the next certificate import of an existing id,
@@ -506,7 +566,8 @@ func (f *Fake) RestartWebServerOnce() {
 	f.certificates().restartNext = true
 }
 
-// DefaultCertificateID is the id of the fake's default certificate.
+// DefaultCertificateID is the id of the certificate that is the default when
+// the fake starts.
 const DefaultCertificateID = defaultCertID
 
 // ListNamesDNSFirst makes the fake list a certificate's DNS names before its
@@ -577,17 +638,12 @@ func listedInOrder(cert *x509.Certificate) []string {
 	return names
 }
 
-// AfterCertificateOnce runs fn once, right after the fake answers the next
-// request to apiMethod (a SYNO.Core.Certificate.CRT or .Service method), as
-// work another client does between two of the provider's calls.
-func (f *Fake) AfterCertificateOnce(apiMethod string, fn func()) {
+// FailListAfterImport makes the first certificate list after the next import
+// DSM takes fail with DSM code, as when the provider cannot read back what it
+// made.
+func (f *Fake) FailListAfterImport(code int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	s := f.certificates()
-	if s.after == nil {
-		s.after = map[string]func(){}
-	}
-
-	s.after[apiMethod] = fn
+	f.certificates().listFails = code
 }

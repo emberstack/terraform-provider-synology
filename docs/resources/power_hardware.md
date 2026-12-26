@@ -3,12 +3,12 @@
 page_title: "synology_power_hardware Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The fan speed mode and the LED brightness (Control Panel > Hardware & Power > General). Power recovery, on the same tab, is synology_power_recovery. The LED brightness schedule, the beep settings and memory compression are not managed: a brightness write sends DSM's schedule back as it is. A NAS offers only the controls its hardware has; a virtual DSM has neither, and reads both settings as null. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID hardware. Destroying the resource leaves DSM's settings as they are.
+  The fan speed mode and the LED brightness (Control Panel > Hardware & Power > General). Power recovery, on the same tab, is synology_power_recovery. The LED brightness schedule, the beep settings and memory compression are not managed: a brightness write sends DSM's schedule back as it is. A NAS offers only the controls its hardware has; a virtual DSM has neither, and reads both settings as null. The writes follow DSM's own form and were not tested on a NAS with fans or adjustable LEDs. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID hardware. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_power_hardware (Resource)
 
-The fan speed mode and the LED brightness (Control Panel > Hardware & Power > General). Power recovery, on the same tab, is `synology_power_recovery`. The LED brightness schedule, the beep settings and memory compression are not managed: a brightness write sends DSM's schedule back as it is. A NAS offers only the controls its hardware has; a virtual DSM has neither, and reads both settings as null. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `hardware`. Destroying the resource leaves DSM's settings as they are.
+The fan speed mode and the LED brightness (Control Panel > Hardware & Power > General). Power recovery, on the same tab, is `synology_power_recovery`. The LED brightness schedule, the beep settings and memory compression are not managed: a brightness write sends DSM's schedule back as it is. A NAS offers only the controls its hardware has; a virtual DSM has neither, and reads both settings as null. The writes follow DSM's own form and were not tested on a NAS with fans or adjustable LEDs. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `hardware`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
@@ -27,7 +27,7 @@ resource "synology_power_hardware" "this" {
 ### Optional
 
 - `fan_speed_mode` (String) The fan speed mode, as DSM names it: `fullfan` (Full-speed mode), `coolfan` (Cool mode), `quietfan` (Quiet mode), `quietstopfan` (Low-power mode), or `highfan` and `lowfan` (3.5" and 2.5" hard disk mode), which models without Cool mode offer instead. A model offers only some of them: the apply refuses a mode it does not offer, and any mode on a DSM without fan control. DSM may still run the fans faster while an add-in network card or a failed disk temperature sensor needs it.
-- `led_brightness` (Number) The LED brightness, as DSM's slider sets it: 0 turns the LEDs off, and the top of the model's range, 3 or 7, is DSM's default brightness. The apply refuses a level above the model's range, and any level on a DSM without adjustable LED brightness.
+- `led_brightness` (Number) The LED brightness, as DSM's slider sets it: 0 turns the LEDs off, and the top of the model's range, such as 3 or 7, is DSM's default brightness. The apply refuses a level outside the range DSM reports for the model, and any level on a DSM without adjustable LED brightness.
 
 ### Read-Only
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,8 @@ const (
 	codeRenameFailed        = 1200
 	codeReadOnly            = 411
 	codeSharingNoSuch       = 401
+	codeNoPrivilege         = 407
+	codeMountPoint          = 421
 	fsClockStart      int64 = 1_796_000_000
 )
 
@@ -154,13 +157,18 @@ func (f *Fake) SetTaskPolls(n int) {
 	f.fsx().taskPolls = n
 }
 
-// DropTasks makes DSM forget every task, as after a status reply that was
-// lost: the next status call answers 599.
-func (f *Fake) DropTasks() {
+// FailTasks makes every task still kept end as failed, in the form DSM reports
+// a move that fails part way. DSM was never recorded failing a delete: a test
+// that uses this for one asserts what the provider makes of a failed task, not
+// what DSM answers.
+func (f *Fake) FailTasks() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.fsx().tasks = map[string]*fsTask{}
+	for _, task := range f.fsx().tasks {
+		task.data["status"] = "FAIL"
+		task.data["errors"] = []map[string]any{{"code": codeMoveConflict, "path": ""}}
+	}
 }
 
 // Crtime returns the creation time of the node at p, or 0.
@@ -220,16 +228,31 @@ func (f *Fake) md5Start(w http.ResponseWriter, form url.Values) {
 	f.startTask(w, "md5-", map[string]any{"md5": hex.EncodeToString(sum[:])})
 }
 
+// inShare reports whether p lies in a shared folder DSM has. Callers hold f.mu.
+func (f *Fake) inShare(p string) bool {
+	return f.shareRoot("/" + strings.SplitN(strings.TrimPrefix(p, "/"), "/", 2)[0])
+}
+
+// dirSizeStart starts a task that counts what lies below a folder. DSM counts
+// a file as itself, and a path its shared folder does not have as nothing.
 func (f *Fake) dirSizeStart(w http.ResponseWriter, form url.Values) {
 	p, ok := jsonValue[string](form, "path")
-	n, found := f.node(p)
+	if !ok {
+		replyFail(w, 400)
+		return
+	}
 
-	if !ok || !found || !n.dir {
-		replyFail(w, codeFileNotFound)
+	if !f.inShare(p) {
+		// DSM starts this task too, and reports the error in its status.
+		f.startTask(w, "dirsize-", map[string]any{"errors": []map[string]any{{"code": codeFileNotFound, "path": p}}})
 		return
 	}
 
 	var size, files, dirs int
+
+	if n, found := f.node(p); found && !n.dir {
+		size, files = len(n.data), 1
+	}
 
 	for q, child := range f.fs {
 		if !strings.HasPrefix(q, p+"/") {
@@ -291,7 +314,7 @@ func (f *Fake) moveStart(w http.ResponseWriter, form url.Values) {
 	remove, _ := jsonValue[bool](form, "remove_src")
 
 	if _, sent := form["overwrite"]; sent {
-		f.t.Errorf("dsmfake: CopyMove.start with overwrite; with false DSM skips a conflict silently, so the provider never sends it")
+		f.neverSent("CopyMove.start with overwrite; with false DSM skips a conflict silently, so the provider never sends it")
 	}
 
 	if !ok1 || !ok2 || len(paths) != 1 || !remove {
@@ -339,7 +362,7 @@ func (f *Fake) deleteStart(w http.ResponseWriter, form url.Values) {
 	}
 
 	if !recursive {
-		f.t.Errorf("dsmfake: Delete.start without recursive=true; the provider uses it only for recursive deletes")
+		f.neverSent("Delete.start without recursive=true; the provider uses it only for recursive deletes")
 	}
 
 	p := paths[0]
@@ -347,6 +370,15 @@ func (f *Fake) deleteStart(w http.ResponseWriter, form url.Values) {
 	n, found := f.node(p)
 	if !found || f.shareRoot(p) {
 		f.startTask(w, "FileStation_delete", map[string]any{"path": "", "processed_num": 0, "processing_path": "", "progress": 1, "total": -1})
+		return
+	}
+
+	if code := f.deleteAroundMounts(p); code != 0 {
+		f.startTask(w, "FileStation_delete", map[string]any{
+			"errors": []map[string]any{{"code": code, "path": p}}, "found_dir_num": 0, "found_file_num": 0, "found_file_size": 0,
+			"has_dir": n.dir, "path": p, "processed_num": 0, "processing_path": p, "progress": 1, "total": 1,
+		})
+
 		return
 	}
 
@@ -365,7 +397,37 @@ func (f *Fake) deleteStart(w http.ResponseWriter, form url.Values) {
 	})
 }
 
-// recycleBin reports whether the shared folder name has its recycle bin on.
+// deleteAroundMounts returns the code DSM ends a recursive delete of p with
+// when an ISO image is mounted there, or 0. The mount stays; DSM has deleted
+// everything else below p by then, also with the recycle bin on. Callers hold
+// f.mu.
+func (f *Fake) deleteAroundMounts(p string) int {
+	if f.mountedAt(p) {
+		return codeMountPoint
+	}
+
+	var points []string
+
+	for m := range f.fsx().mounts {
+		if strings.HasPrefix(m, p+"/") && f.mountedAt(m) {
+			points = append(points, m)
+		}
+	}
+
+	if len(points) == 0 {
+		return 0
+	}
+
+	for q := range f.fs {
+		if strings.HasPrefix(q, p+"/") && !slices.ContainsFunc(points, func(m string) bool { return m == q || strings.HasPrefix(m, q+"/") }) {
+			delete(f.fs, q)
+		}
+	}
+
+	return codeFileDeleteFailed
+}
+
+// recycleBinOn reports whether the shared folder name has its recycle bin on.
 // Callers hold f.mu.
 func (f *Fake) recycleBinOn(name string) bool {
 	for _, s := range f.Shares {

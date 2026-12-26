@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -19,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmiscsi "github.com/emberstack/terraform-provider-synology/internal/dsm/iscsi"
 	dsmstorage "github.com/emberstack/terraform-provider-synology/internal/dsm/storage"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
@@ -54,10 +54,6 @@ type iscsiLUNResourceModel struct {
 	Type               types.String `tfsdk:"type"`
 }
 
-type nameIdentityModel struct {
-	Name types.String `tfsdk:"name"`
-}
-
 func (r *iscsiLUNResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_iscsi_lun"
 }
@@ -66,9 +62,9 @@ func (r *iscsiLUNResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	resp.Schema = schema.Schema{
 		Description: "An iSCSI LUN (SAN Manager > LUN). The provider creates thin-provisioned LUNs on Btrfs volumes, the kind DSM's " +
 			"wizard makes there by default; an imported LUN of another kind can be managed too. A LUN holds an initiator's data, so " +
-			"`deletion_protection` defaults to true, and a LUN a target still presents is never deleted, although DSM itself would " +
-			"delete it: unmap it first. Creating refuses a LUN name that exists (import it instead); renaming, moving to another " +
-			"volume and shrinking are refused. Present it to initiators with `synology_iscsi_target`'s `lun_uuids`.",
+			"`deletion_protection` defaults to true; with it off, the LUN is deleted even while a target presents it. Creating " +
+			"refuses a LUN name that exists (import it instead); renaming, moving to another volume and shrinking are refused. " +
+			"Present it to initiators with `synology_iscsi_target`'s `lun_uuids`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The LUN name.",
@@ -84,12 +80,12 @@ func (r *iscsiLUNResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Required:    true,
 			},
 			"size_bytes": schema.Int64Attribute{
-				Description: "Size in bytes: a whole number of GiB (1073741824), at least 1 GiB. A thin LUN takes space only as data is " +
+				Description: "Size in bytes; SAN Manager works in whole GiB (1073741824). A thin LUN takes space only as data is " +
 					"written. It can grow; shrinking is refused, because DSM cannot shrink a LUN.",
 				Required: true,
 			},
 			"description": schema.StringAttribute{
-				Description: "Description, up to 128 characters. Defaults to empty.",
+				Description: "Description, up to 127 bytes. Defaults to empty.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString(""),
@@ -137,17 +133,19 @@ func (r *iscsiLUNResource) ValidateConfig(ctx context.Context, req resource.Vali
 		return
 	}
 
-	if v := config.SizeBytes; !v.IsNull() && !v.IsUnknown() && (v.ValueInt64() < dsmiscsi.GiB || v.ValueInt64()%dsmiscsi.GiB != 0) {
+	if v := config.SizeBytes; kit.Known(v) && v.ValueInt64() < 1 {
 		resp.Diagnostics.AddAttributeError(path.Root("size_bytes"), "Invalid LUN size",
-			fmt.Sprintf("size_bytes must be a whole number of GiB (%d bytes), at least 1 GiB; got %d.", dsmiscsi.GiB, v.ValueInt64()))
+			fmt.Sprintf("size_bytes must be at least 1; got %d.", v.ValueInt64()))
 	}
 
-	if v := config.Description; !v.IsNull() && !v.IsUnknown() && utf8.RuneCountInString(v.ValueString()) > maxLUNDescription {
+	// DSM refuses to create a LUN with a longer one (18990403), and cuts one it
+	// is changed to.
+	if v := config.Description; kit.Known(v) && len(v.ValueString()) > maxLUNDescription {
 		resp.Diagnostics.AddAttributeError(path.Root("description"), "Description too long",
-			fmt.Sprintf("A LUN description takes at most %d characters.", maxLUNDescription))
+			fmt.Sprintf("A LUN description takes at most %d bytes.", maxLUNDescription))
 	}
 
-	if v := config.Location; !v.IsNull() && !v.IsUnknown() {
+	if v := config.Location; kit.Known(v) {
 		s := v.ValueString()
 		if !strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") || strings.Contains(s, "..") || strings.Contains(s, `\`) {
 			resp.Diagnostics.AddAttributeError(path.Root("location"), "Invalid volume path",
@@ -155,13 +153,13 @@ func (r *iscsiLUNResource) ValidateConfig(ctx context.Context, req resource.Vali
 		}
 	}
 
-	if v := config.Name; !v.IsNull() && !v.IsUnknown() && strings.TrimSpace(v.ValueString()) == "" {
+	if v := config.Name; kit.Known(v) && strings.TrimSpace(v.ValueString()) == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Empty LUN name", "Set name to a non-empty LUN name.")
 	}
 }
 
-// maxLUNDescription is the longest description DSM's iSCSI Manager takes.
-const maxLUNDescription = 128
+// maxLUNDescription is the longest description DSM keeps whole, in bytes.
+const maxLUNDescription = 127
 
 func (r *iscsiLUNResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() {
@@ -299,7 +297,7 @@ func (r *iscsiLUNResource) Create(ctx context.Context, req resource.CreateReques
 	switch {
 	case !ready:
 		resp.Diagnostics.AddWarning("DSM is still preparing the iSCSI LUN",
-			fmt.Sprintf("SAN Manager lists LUN %q, but not yet as ready (status %q). It is saved; check it in SAN Manager.", name, deref(created.Status)))
+			fmt.Sprintf("SAN Manager lists LUN %q, but not yet as ready (status %q). It is saved; check it in SAN Manager.", name, dsm.Deref(created.Status)))
 	case !lunMatches(created, plan.Description.ValueString(), plan.SizeBytes.ValueInt64()):
 		kit.NotStored(&resp.Diagnostics, lunKind, "size or description", plan.DeletionProtection.ValueBool())
 	}
@@ -336,7 +334,7 @@ func (r *iscsiLUNResource) Read(ctx context.Context, req resource.ReadRequest, r
 
 	// Import leaves deletion_protection null; an imported LUN is protected.
 	protection := state.DeletionProtection
-	if protection.IsNull() || protection.IsUnknown() {
+	if !kit.Known(protection) {
 		protection = types.BoolValue(true)
 	}
 
@@ -426,34 +424,34 @@ func (r *iscsiLUNResource) Delete(ctx context.Context, req resource.DeleteReques
 		return
 	}
 
-	gone := func(ctx context.Context) (bool, error) {
-		_, found, err := dsmiscsi.FindLUN(ctx, c, name)
-		return !found, err
-	}
-
 	if !found {
 		return
 	}
 
 	// Deleting a LUN destroys data, so the binding must be proven.
-	if state.UUID.IsNull() || state.UUID.IsUnknown() || lunReplaced(state, current) {
+	if !kit.Known(state.UUID) {
+		resp.Diagnostics.AddError("The state holds no UUID for the iSCSI LUN",
+			fmt.Sprintf("Without it the provider cannot tell whether DSM's LUN %q is the one Terraform manages, so it does not delete it. "+
+				"Run terraform refresh, or import the LUN again.", name))
+
+		return
+	}
+
+	if lunReplaced(state, current) {
 		resp.Diagnostics.AddError("iSCSI LUN was replaced outside Terraform", lunReplacedDetail(state, current))
 		return
 	}
 
+	gone := func(ctx context.Context) (bool, error) {
+		_, found, err := dsmiscsi.FindLUN(ctx, c, name)
+		return !found, err
+	}
+
 	if !current.Deleting() {
-		if current.IsMapped() {
-			resp.Diagnostics.AddError("iSCSI LUN is still presented by a target",
-				fmt.Sprintf("A target still presents LUN %q, so an initiator may be using it; DSM would delete it anyway. Remove its UUID "+
-					"from the target's lun_uuids (synology_iscsi_target), or unmap it in SAN Manager, then apply again.", name))
-
-			return
-		}
-
 		kit.Settle(ctx, &resp.Diagnostics, kit.Write{
 			Summary:     "Deleting DSM iSCSI LUN",
 			Err:         dsmiscsi.DeleteLUN(ctx, c, current.UUID),
-			Budget:      r.data.Budget(deleteBudget),
+			Budget:      r.data.Budget(lunDeleteBudget),
 			Done:        gone,
 			AlreadyDone: func(err error) bool { return client.ErrorCode(err) == dsmiscsi.CodeLUNNotFound },
 			NotStored:   fmt.Sprintf("iSCSI LUN %q is still listed; DSM may still be deleting it.", name),
@@ -463,9 +461,13 @@ func (r *iscsiLUNResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 
 	// Someone else's delete is running: wait for it.
-	if done, err := kit.Converge(ctx, r.data.Budget(deleteBudget), gone); err != nil || !done {
-		kit.AddError(&resp.Diagnostics, "Waiting for DSM to delete the iSCSI LUN",
-			kit.Problemf("DSM is deleting iSCSI LUN %q, but still lists it", name))
+	done, err := kit.Converge(ctx, r.data.Budget(lunDeleteBudget), gone)
+	if err == nil && !done {
+		err = kit.Problemf("DSM is deleting iSCSI LUN %q, but still lists it", name)
+	}
+
+	if err != nil {
+		kit.AddError(&resp.Diagnostics, "Waiting for DSM to delete the iSCSI LUN", err)
 	}
 }
 
@@ -482,7 +484,7 @@ func lunProtectionDetail(name string) string {
 }
 
 func lunReplaced(state iscsiLUNResourceModel, l dsmiscsi.LUN) bool {
-	return !state.UUID.IsNull() && !state.UUID.IsUnknown() && l.UUID != state.UUID.ValueString()
+	return kit.Known(state.UUID) && l.UUID != state.UUID.ValueString()
 }
 
 func lunReplacedDetail(state iscsiLUNResourceModel, l dsmiscsi.LUN) string {
@@ -492,15 +494,7 @@ func lunReplacedDetail(state iscsiLUNResourceModel, l dsmiscsi.LUN) string {
 // lunMatches reports whether DSM's LUN has the configured description and
 // size.
 func lunMatches(l dsmiscsi.LUN, description string, size int64) bool {
-	return deref(l.Description) == description && l.Size != nil && *l.Size == size
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
+	return dsm.Deref(l.Description) == description && l.Size != nil && *l.Size == size
 }
 
 // setLUNState writes the observed LUN to state and identity, with the
@@ -511,7 +505,7 @@ func setLUNState(ctx context.Context, state *tfsdk.State, identity *tfsdk.Resour
 		Name:               types.StringValue(l.Name),
 		Location:           types.StringPointerValue(l.Location),
 		SizeBytes:          types.Int64PointerValue(l.Size),
-		Description:        types.StringValue(deref(l.Description)),
+		Description:        types.StringValue(dsm.Deref(l.Description)),
 		DeletionProtection: protection,
 		UUID:               types.StringValue(l.UUID),
 		Type:               types.StringPointerValue(l.Type),

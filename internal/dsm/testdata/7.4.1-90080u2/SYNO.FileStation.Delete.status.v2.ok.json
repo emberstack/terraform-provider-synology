@@ -11,6 +11,12 @@
   ],
   "response": {
     "data": {
+      "errors": [
+        {
+          "code": "number",
+          "path": "string"
+        }
+      ],
       "finished": "bool",
       "found_dir_num": "number",
       "found_file_num": "number",

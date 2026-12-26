@@ -4,7 +4,8 @@ name: Pipeline
 # changes what a consumer downloads is released, signed, to the Terraform
 # Registry. Versions come from GitVersion.yaml, notes from cliff.toml, the
 # release build from .goreleaser.yml. Layout from emberstack/terraform:
-# discovery -> build -> gate -> release. DEVELOPMENT.md#releases explains it.
+# discovery -> build -> gate -> notes -> release, with windows beside build.
+# DEVELOPMENT.md#releases explains it.
 #
 # Every action is pinned to a commit, with its version in a comment for
 # Renovate: the release job holds the signing key, so nothing that runs before
@@ -49,6 +50,8 @@ jobs:
       version: ${{ steps.computed.outputs.version }}
       tag: ${{ steps.computed.outputs.tag }}
       release: ${{ steps.computed.outputs.release }}
+      # The last released commit, for the scan of what this one adds.
+      baseline: ${{ steps.baseline.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,8 +62,9 @@ jobs:
       - name: Setup GitVersion
         uses: gittools/actions/gitversion/setup@7417b1089e2c7de93510f1901d656ddf60bb024f # v4.7.0
         with:
-          versionSpec: 6.x
-          preferLatestVersion: true
+          # Exact: the tool numbers the release, and the action's pinned commit
+          # does not pin the tool.
+          versionSpec: 6.8.2
 
       - name: Determine version
         id: gitversion
@@ -178,6 +182,11 @@ jobs:
 
   # Runs on every change. Steps after the first are gated on `!cancelled()`, so
   # a failing step still lets the others report: one push shows every problem.
+  #
+  # Two steps are advisory: the race test and the address scan. With
+  # `continue-on-error` their failure leaves the job's result a success, so it
+  # does not stop a release, and the last step reports it. Their own time limits
+  # keep a hang from using up the job's, which would fail the job.
   build:
     name: build
     needs: discovery
@@ -186,6 +195,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The change's own code runs here, and Git only reads a public
+          # repository.
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -218,14 +231,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: GOOS=linux GOARCH=386 go vet ./...
 
+      # The same for the files only Windows builds, such as the file lock.
+      - name: Vet as Windows
+        if: ${{ !cancelled() }}
+        run: GOOS=windows go vet ./...
+
       - name: Lint
         if: ${{ !cancelled() }}
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
 
-      # Offline tests against the fake DSM. REVIEW_PROVIDER_DIR lets the tests
-      # that drive the real Terraform CLI run on a fresh build instead of
+      # Offline tests against the fake DSM. SYNOLOGY_TEST_PROVIDER_DIR lets the
+      # tests that drive the real Terraform CLI run on a fresh build instead of
       # skipping. TF_ACC stays unset: no acceptance test runs here.
       - name: Test
         if: ${{ !cancelled() }}
@@ -233,7 +251,17 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/provider"
           go build -o "$dir/terraform-provider-synology" .
-          REVIEW_PROVIDER_DIR="$dir" go test ./... -count=1 -timeout 30m
+          SYNOLOGY_TEST_PROVIDER_DIR="$dir" go test ./... -count=1 -timeout 30m
+
+      # Terraform runs resources in parallel on one client. These packages hold
+      # what they share: the session, the locks and the NAS binding. The same
+      # list as `task test-race`.
+      - name: Test for data races
+        id: race
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: go test -race ./internal/client/... ./internal/dsm ./internal/kit/... ./internal/provider/... -count=1 -timeout 15m
 
       # `git status` rather than `git diff`: a page the schema now produces but
       # the commit lacks is untracked, and `git diff` would not see it.
@@ -255,6 +283,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: terraform fmt -check -recursive -diff examples
 
+      # Everything since the last release, not only this change: what a release
+      # holds stays public. The checkout is shallow, so the baseline is fetched.
+      - name: Check for real IPv4 and e-mail addresses
+        id: scan
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          BASELINE: ${{ needs.discovery.outputs.baseline }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags --depth=1 origin "$BASELINE"
+          bash .github/scripts/scan-diff.sh "$BASELINE" HEAD
+
       # The whole release build for every platform, unsigned and unpublished:
       # a target that does not compile fails here, on the pull request, rather
       # than in the release job.
@@ -265,9 +307,59 @@ jobs:
           version: ${{ env.GORELEASER_VERSION }}
           args: release --snapshot --clean --skip=sign
 
+      - name: Report the advisory checks
+        if: ${{ !cancelled() }}
+        env:
+          RACE: ${{ steps.race.outcome }}
+          SCAN: ${{ steps.scan.outcome }}
+        run: |
+          report() {
+            if [ "$2" != "success" ]; then
+              echo "::error::$1 failed. It does not stop a release, but it needs a look."
+              echo "- **$1 failed.** It does not stop a release, but it needs a look." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          report "Test for data races" "$RACE"
+          report "Check for real IPv4 and e-mail addresses" "$SCAN"
+
+  # Windows is a released platform with code of its own: the lock that keeps two
+  # Terraform runs from interleaving writes, and the paths. Only the packages
+  # that hold such code run here; `build` runs the whole suite on Linux.
+  # Advisory: a failure shows on the job and the run, but `gate` does not need
+  # this job, so it does not stop a release.
+  windows:
+    name: windows
+    needs: discovery
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The change's own code runs here, and Git only reads a public
+          # repository.
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Test
+        shell: bash
+        run: go test ./internal/dsm/... ./internal/client/... ./internal/provider/... -count=1 -timeout 30m
+
   # The single required check for branch protection. It always runs, so it
-  # always reports, and it is the one definition of "everything passed" that
-  # `release` depends on.
+  # always reports, and it is the one definition of "everything required passed"
+  # that `release` depends on. The jobs it needs carry no `if:`, so none is ever
+  # skipped on purpose: a skipped one did not check anything, and fails here.
   gate:
     name: gate
     needs: [discovery, build]
@@ -276,16 +368,70 @@ jobs:
     permissions: {}
     steps:
       - name: Check results
+        env:
+          DISCOVERY: ${{ needs.discovery.result }}
+          BUILD: ${{ needs.build.result }}
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
-            echo "::error::One or more pipeline jobs failed"
+          failed=0
+          for job in "discovery=$DISCOVERY" "build=$BUILD"; do
+            if [ "${job#*=}" != "success" ]; then
+              echo "::error::The ${job%%=*} job ended in '${job#*=}', not 'success'."
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
             exit 1
           fi
-          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "::error::One or more pipeline jobs were cancelled"
+          echo "All required pipeline jobs passed."
+
+  # Writes the release notes, apart from the job that signs: git-cliff is
+  # third-party code, so it gets neither a token that can write nor a place on
+  # the machine that later holds the signing key. The notes travel as a job
+  # output, in base64 to keep them on one line.
+  notes:
+    name: notes
+    needs: [discovery, gate]
+    if: needs.discovery.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      notes: ${{ steps.encode.outputs.notes }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git-cliff needs every tag to find the last release.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # `--unreleased` is everything since the last tag, the range the version
+      # covers; `--tag` supplies the version the template prints.
+      - name: Generate release notes
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          # Exact, so that a new version of the action does not bring another
+          # git-cliff along.
+          version: v2.14.2
+          config: cliff.toml
+          args: --unreleased --tag ${{ needs.discovery.outputs.tag }} --strip header
+        env:
+          OUTPUT: release-notes.md
+          GITHUB_REPO: ${{ github.repository }}
+          # Read-only here. Adds pull request numbers, titles and authors, and
+          # lifts the API rate limit git-cliff pages through.
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Hand over the notes
+        id: encode
+        run: |
+          set -euo pipefail
+          if [ ! -s release-notes.md ]; then
+            echo "::error::git-cliff wrote no release notes."
             exit 1
           fi
-          echo "All pipeline jobs passed."
+          echo "notes=$(base64 --wrap=0 release-notes.md)" >> "$GITHUB_OUTPUT"
 
   # Builds, signs and uploads a draft, verifies it, then publishes it.
   # Publishing creates the tag at the built commit and lets the registry's
@@ -295,7 +441,7 @@ jobs:
   # its checksums.
   release:
     name: release
-    needs: [discovery, gate]
+    needs: [discovery, gate, notes]
     if: needs.discovery.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -311,8 +457,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # git-cliff needs every tag to find the last release.
+          # GoReleaser looks up the release before this one.
           fetch-depth: 0
+          # The steps that need the token name it; Git here only reads a public
+          # repository.
+          persist-credentials: false
 
       - name: Check for a concurrent tag
         id: guard
@@ -355,25 +504,18 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # `--unreleased` is everything since the last tag, the range the version
-      # covers; `--tag` supplies the version the template prints.
-      - name: Generate release notes
+      # Outside the checkout: GoReleaser refuses a dirty tree.
+      - name: Write the release notes
         if: steps.guard.outputs.skip != 'true'
-        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
-        with:
-          config: cliff.toml
-          args: --unreleased --tag ${{ needs.discovery.outputs.tag }} --strip header
         env:
-          OUTPUT: release-notes.md
-          GITHUB_REPO: ${{ github.repository }}
-          # Read-only. Adds pull request numbers, titles and authors, and lifts
-          # the API rate limit git-cliff pages through.
-          GITHUB_TOKEN: ${{ github.token }}
-
-      # GoReleaser refuses a dirty tree, and the notes file is one.
-      - name: Move the notes out of the checkout
-        if: steps.guard.outputs.skip != 'true'
-        run: mv release-notes.md "$RUNNER_TEMP/release-notes.md"
+          NOTES: ${{ needs.notes.outputs.notes }}
+        run: |
+          set -euo pipefail
+          base64 --decode <<< "$NOTES" > "$RUNNER_TEMP/release-notes.md"
+          if [ ! -s "$RUNNER_TEMP/release-notes.md" ]; then
+            echo "::error::The notes job handed over no release notes."
+            exit 1
+          fi
 
       - name: Import the signing key
         id: gpg

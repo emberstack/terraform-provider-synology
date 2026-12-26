@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 )
 
 // SNMP (SYNO.Core.SNMP), as DSM 7.4.1 answers it. Its setting group lives in
@@ -14,6 +15,12 @@ const snmpAPI = "SYNO.Core.SNMP"
 
 // codeSNMPInvalid answers a set whose switches do not go together.
 const codeSNMPInvalid = 2202
+
+// snmpSetKeys are the keys a set may carry.
+var snmpSetKeys = []string{
+	"enable_snmp", "enable_snmp_v1v2", "enable_snmp_v3", "rocommunity", "rouser", "auth_type", "password",
+	"enable_privacy", "privacy_type", "privacy_key", "name", "location", "contact",
+}
 
 // snmpSecrets are the SNMP secrets DSM holds: rocommunity is answered in
 // get, as DSM does; the SNMPv3 passwords never are.
@@ -61,9 +68,7 @@ func (f *Fake) snmp(w http.ResponseWriter, method string, form url.Values) {
 
 	switch method {
 	case "get":
-		reply := maps.Clone(group)
-		delete(reply, "password")
-		replyOK(w, reply)
+		replyOK(w, maps.Clone(group))
 
 		return
 	case "set":
@@ -76,6 +81,12 @@ func (f *Fake) snmp(w http.ResponseWriter, method string, form url.Values) {
 	if !ok {
 		replyFail(w, 101)
 		return
+	}
+
+	for key := range p {
+		if !slices.Contains(snmpSetKeys, key) {
+			f.t.Errorf("dsmfake: %s.set carries the unknown key %s", snmpAPI, key)
+		}
 	}
 
 	enabled, ok := p["enable_snmp"].(bool)

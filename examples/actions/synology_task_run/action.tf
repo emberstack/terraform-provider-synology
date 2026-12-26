@@ -1,6 +1,5 @@
 # Run a task once after it is created or its script changes, and wait for the
-# run to end. Needs allow_script_tasks in the provider block, and Terraform
-# 1.14 or later.
+# run to end. Needs Terraform 1.14 or later.
 resource "synology_task_scheduled_script" "reindex" {
   name   = "reindex"
   owner  = "backup"

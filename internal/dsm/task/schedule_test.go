@@ -106,18 +106,25 @@ func TestScheduleRoundTrip(t *testing.T) {
 func TestDecodeScheduleKeepsWhatDSMStores(t *testing.T) {
 	t.Parallel()
 
-	// DSM stores numbers its UI never offers; they read as they are, so a
-	// plan shows them as a change.
+	// DSM stores numbers its UI never offers; they read as they are, and are
+	// written the same way.
 	got, err := task.DecodeSchedule(object(t, `{"date_type":0,"repeat_date":1001,"week_day":"0,1,2,3,4,5,6","hour":24,"minute":0,
-		"repeat_min":7,"repeat_hour":2,"last_work_hour":23,"monthly_week":[]}`))
-	want := task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: 24, RepeatMinutes: 7, RepeatHours: 2, RepeatUntilHour: 23}
+		"repeat_min":7,"repeat_hour":2,"last_work_hour":24,"monthly_week":[]}`))
+	want := task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: 24, RepeatMinutes: 7, RepeatHours: 2, RepeatUntilHour: 24}
 
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("decode = %+v, %v; want %+v", got, err, want)
 	}
 
-	if len(got.Validate()) == 0 {
-		t.Fatal("validation accepted what DSM's UI never writes")
+	wire, err := got.Encode()
+	if err != nil {
+		t.Fatalf("encode refused what DSM stores: %v", err)
+	}
+
+	for k, v := range map[string]any{"hour": 24, "minute": 0, "repeat_min": 7, "repeat_hour": 2, "last_work_hour": 24} {
+		if fmt.Sprint(wire[k]) != fmt.Sprint(v) {
+			t.Errorf("%s = %v, want %v", k, wire[k], v)
+		}
 	}
 }
 
@@ -151,9 +158,16 @@ func TestDecodeScheduleRefusals(t *testing.T) {
 func TestScheduleValidate(t *testing.T) {
 	t.Parallel()
 
-	ok := task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: 1}
-	if p := ok.Validate(); len(p) != 0 {
-		t.Fatalf("a valid schedule has problems: %v", p)
+	for _, ok := range []task.Schedule{
+		{Frequency: "daily", DateRepeat: "none", Hour: 1},
+		{Frequency: "daily", DateRepeat: "none", Hour: 24, Minute: 60},
+		{Frequency: "daily", DateRepeat: "none", Hour: 5, Minute: 5, RepeatMinutes: 7, RepeatUntilHour: 5},
+		{Frequency: "daily", DateRepeat: "none", Hour: 20, RepeatHours: 4, RepeatUntilHour: 23},
+		{Frequency: "daily", DateRepeat: "none", Hour: 1, RepeatMinutes: 5, RepeatHours: 2, RepeatUntilHour: 4},
+	} {
+		if p := ok.Validate(); len(p) != 0 {
+			t.Errorf("Validate(%+v) = %v; want no problem", ok, p)
+		}
 	}
 
 	for _, tc := range []struct {
@@ -167,9 +181,9 @@ func TestScheduleValidate(t *testing.T) {
 		{task.Schedule{Frequency: "daily", DateRepeat: "weekly"}, "date_repeat"},
 		{task.Schedule{Frequency: "monthly", DaysOfWeek: []string{"monday"}, WeeksOfMonth: []string{"sixth"}, DateRepeat: "none"}, "weeks_of_month"},
 		{task.Schedule{Frequency: "weekly", DaysOfWeek: []string{"monday"}, WeeksOfMonth: []string{"first"}, DateRepeat: "none"}, "weeks_of_month"},
-		{task.Schedule{Frequency: "daily", DateRepeat: "none", Minute: 60}, "minute"},
-		{task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: 5, RepeatMinutes: 5, RepeatUntilHour: 4}, "repeat_until_hour"},
 		{task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: 5, RepeatUntilHour: 7}, "repeat_until_hour"},
+		{task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: 5, RepeatMinutes: 7, RepeatUntilHour: 4}, "repeat_until_hour"},
+		{task.Schedule{Frequency: "daily", DateRepeat: "none", Hour: -1}, "hour"},
 	} {
 		problems := tc.s.Validate()
 		if len(problems) == 0 || problems[0].Attribute != tc.attr {

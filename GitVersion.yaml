@@ -29,7 +29,7 @@ next-version: 0.1.0
 
 # A major is never inferred, only asked for. `+semver: breaking` is accepted as
 # an alias because GitVersion's own docs use both spellings.
-major-version-bump-message: '(?m)^\+semver:\s?(?:breaking|major)'
+major-version-bump-message: '(?im)^\+semver:\s?(?:breaking|major)'
 
 # `feat:` and, while below 1.0, the two breaking markers earn a minor.
 #
@@ -39,13 +39,14 @@ major-version-bump-message: '(?m)^\+semver:\s?(?:breaking|major)'
 #   `refactor(client)!:`.
 # - `BREAKING[ -]CHANGE:` — the Conventional Commits footer, on any line.
 #
-# `(?m)` anchors each alternative at the start of any line of the message, and
-# GitVersion ignores case. cliff.toml must recognise the same markers the same
-# way, or the version and the notes describe different releases.
+# `(?im)` anchors each alternative at the start of any line of the message and
+# ignores case. GitVersion ignores case anyway; written out, the anchoring reads
+# the same as in cliff.toml, which must recognise the same markers the same way,
+# or the version and the notes describe different releases.
 #
 # There is deliberately no patch-version-bump-message: anything matching
 # neither pattern falls through to the branch increment below.
-minor-version-bump-message: '(?m)^(?:feat(?:\([^)]*\))?!?:|\w+(?:\([^)]*\))?!:|BREAKING[ -]CHANGE:|\+semver:\s?(?:feature|minor))'
+minor-version-bump-message: '(?im)^(?:feat(?:\([^)]*\))?!?:|\w+(?:\([^)]*\))?!:|BREAKING[ -]CHANGE:|\+semver:\s?(?:feature|minor))'
 
 # `(?!)` never matches, disabling no-bump. The stock pattern (`+semver:
 # none|skip`) is evaluated before the others and short-circuits, so it would let

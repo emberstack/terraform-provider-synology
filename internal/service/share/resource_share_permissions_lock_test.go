@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
+	dsmshare "github.com/emberstack/terraform-provider-synology/internal/dsm/share"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
@@ -43,10 +45,12 @@ func TestMain(m *testing.M) {
 }
 
 // TestSharePermissionsWaitForLock: while another handle holds the lock on a
-// shared folder's permissions, as another Terraform run's provider would, it
-// waits and writes nothing; once the lock is released, the apply goes on. The
-// lock is held from PreConfig for 10 s, well past terraform init and plan, so
-// a provider that does not wait writes while it is held.
+// shared folder's permissions, as another Terraform run's provider would, the
+// provider waits and writes nothing; once the lock is released, the apply goes
+// on. The lock is taken between the plan and the apply. The provider takes it
+// before it reads the folder or its permissions, so no such read can tell that
+// the apply is running: its login does, just before, and the lock is held for a
+// second more, in which a provider that does not wait would write.
 func TestSharePermissionsWaitForLock(t *testing.T) {
 	t.Parallel()
 
@@ -63,28 +67,37 @@ func TestSharePermissionsWaitForLock(t *testing.T) {
 	writesWhileHeld.Store(-1)
 
 	holdLock := func() {
-		unlock, err := dsm.LockFile(context.Background(), dsm.LockPath(c, "SYNO.Core.Share.Permission/tfacc-s"), "the test lock")
+		unlock, err := dsm.LockFile(context.Background(), dsm.LockPath(c, dsmshare.PermissionsLockKey("tfacc-s")), "the test lock")
 		if err != nil {
 			t.Fatal(err)
 		}
 
+		planned := f.Logins()
+
 		go func() {
-			time.Sleep(10 * time.Second)
+			defer unlock()
+
+			for deadline := time.Now().Add(time.Minute); f.Logins() == planned; time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					return
+				}
+			}
+
+			time.Sleep(time.Second)
 			writesWhileHeld.Store(int64(len(f.PermissionWrites())))
-			unlock()
 		}()
 	}
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
-			PreConfig: holdLock,
-			Config:    sharePermissionsConfig(f, `"tfacc-u1" = "read_only"`, `administrators = "read_write"`),
+			Config:           sharePermissionsConfig(f, `"tfacc-u1" = "read_only"`, `administrators = "read_write"`),
+			ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(holdLock)}},
 			Check: resource.ComposeAggregateTestCheckFunc(
 				sharePermissionIs(f, "local_user", "tfacc-u1", "read_only"),
 				func(*terraform.State) error {
 					if n := writesWhileHeld.Load(); n != 0 {
-						return fmt.Errorf("%d permission writes while the lock was held elsewhere (-1: not released yet)", n)
+						return fmt.Errorf("%d permission writes while the lock was held elsewhere (-1: the apply never logged in)", n)
 					}
 
 					return nil

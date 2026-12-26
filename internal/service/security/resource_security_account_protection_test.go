@@ -68,11 +68,11 @@ func TestSecurityAccountProtectionRefusals(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      config(f, "synology_security_account_protection", "  untrusted_attempts = 1000\n"),
-				ExpectError: regexp.MustCompile(`untrusted_attempts\s+must\s+be\s+1\s+to\s+999`),
+				ExpectError: regexp.MustCompile(`untrusted_attempts\s+must\s+be\s+between\s+1\s+and\s+999`),
 			},
 			{
 				Config:      config(f, "synology_security_account_protection", "  trusted_within_minutes = 0\n"),
-				ExpectError: regexp.MustCompile(`trusted_within_minutes\s+must\s+be\s+1\s+to\s+999`),
+				ExpectError: regexp.MustCompile(`trusted_within_minutes\s+must\s+be\s+between\s+1\s+and\s+999`),
 			},
 		},
 	})

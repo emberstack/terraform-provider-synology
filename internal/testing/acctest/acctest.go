@@ -5,11 +5,13 @@
 package acctest
 
 import (
+	"testing"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 
+	"github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest"
 	"github.com/emberstack/terraform-provider-synology/internal/provider"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
@@ -44,6 +46,19 @@ func FakeEnv(f *dsmfake.Fake, extra ...string) map[string]string {
 	}
 
 	return env
+}
+
+// CheckedEnv is FakeEnv for a test that also compares the fake's replies with
+// DSM's: it records their shapes, and when the test ends reports every one DSM
+// was never recorded giving (dsmtest.CheckServiceShapes). exempt names methods,
+// such as "SYNO.Core.Group.create", whose replies were never recorded.
+func CheckedEnv(t *testing.T, f *dsmfake.Fake, exempt ...string) map[string]string {
+	t.Helper()
+
+	dir := t.TempDir()
+	t.Cleanup(func() { dsmtest.CheckServiceShapes(t, dir, exempt...) })
+
+	return FakeEnv(f, provider.EnvRecordShapes, dir)
 }
 
 // FakeFactories are Factories for f's credentials.

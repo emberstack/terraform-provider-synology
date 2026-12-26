@@ -18,9 +18,10 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-// moveBudget bounds how long a move waits for DSM: a move between shared
-// folders copies the data, so it can take a while.
-const moveBudget = 30 * time.Minute
+// taskBudget bounds how long a move or a recursive delete waits for DSM's
+// task: a move between shared folders copies the data, and either can walk a
+// large tree. It is a variable so that a test can shorten it.
+var taskBudget = 30 * time.Minute
 
 // sameObject reports whether the entry DSM shows at a place a move could have
 // left the object (at) is the object the resource manages: a move made
@@ -42,7 +43,7 @@ type sameObject func(ctx context.Context, e dsmfilestation.Entry, at place) (boo
 // place it checks could hold it too.
 func sameCrtime(c *client.Client, recorded types.String, leaf string) sameObject {
 	return func(ctx context.Context, e dsmfilestation.Entry, at place) (bool, error) {
-		if recorded.IsNull() || recorded.IsUnknown() || e.CrTime == nil || unixTime(*e.CrTime) != recorded.ValueString() {
+		if !kit.Known(recorded) || e.CrTime == nil || unixTime(*e.CrTime) != recorded.ValueString() {
 			return false, nil
 		}
 
@@ -120,184 +121,225 @@ func quotedList(paths []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// relocate moves the file or folder from old to new (a rename in the same
-// folder, a move to another folder, or both) and returns the entry at new and
-// true. The read decides every outcome: a move whose reply was lost is never
-// sent again. When old is gone and new holds the same object (same), another
-// resource's move already took it there; any other object at new is refused,
-// never adopted. When the move stops with the object found away from old, it
-// returns that entry and false, for state to follow the object there (a
-// refresh would forget it at old); otherwise an empty entry. The object is
-// found only where exactly one place could hold it.
-func relocate(ctx context.Context, data *kit.ProviderData, oldPath, newPath string, isDir bool, same sameObject, diags *diag.Diagnostics) (dsmfilestation.Entry, bool) {
-	c := data.Client
+// move is one change of the path of a managed file or folder: a rename in the
+// same folder, a move to another folder, or both.
+type move struct {
+	data *kit.ProviderData
+	// oldPath is the path state holds, newPath the planned one.
+	oldPath, newPath string
+	isDir            bool
+	// same recognises the object where a move could have left it.
+	same sameObject
+}
 
-	kind := "file"
-	if isDir {
-		kind = "folder"
+// kind names the object in diagnostics.
+func (m move) kind() string {
+	if m.isDir {
+		return "folder"
 	}
 
-	from, fromFound, err := dsmfilestation.Stat(ctx, c, oldPath)
+	return "file"
+}
+
+// moveOutcome is how a move ended. Any but moveDone comes with an error in
+// the diagnostics.
+type moveOutcome int
+
+const (
+	// moveNone: the object is at its old path, or was not found. State keeps
+	// the old path.
+	moveNone moveOutcome = iota
+	// moveFollowed: the move stopped with the object at another path, which
+	// state takes: a refresh would forget the object at the old one.
+	moveFollowed
+	// moveDone: the object is at the planned path.
+	moveDone
+)
+
+// moveResult is a move's outcome, with the entry state takes unless the
+// outcome is moveNone.
+type moveResult struct {
+	outcome moveOutcome
+	entry   dsmfilestation.Entry
+}
+
+// relocate carries the move out. The read decides every outcome: a move whose
+// reply was lost is never sent again.
+func (m move) relocate(ctx context.Context, diags *diag.Diagnostics) moveResult {
+	from, res, found := m.find(ctx, diags)
+	if !found {
+		return res
+	}
+
+	if from.MountPointType != nil && *from.MountPointType != "" {
+		diags.AddError("A mount point is not moved", fmt.Sprintf("%q is a mount point. Unmount it before moving it.", from.Path))
+		return m.stopHalfWay(from, diags)
+	}
+
+	// A move between shared folders copies, then deletes through whatever is
+	// mounted inside: a folder that holds a mount point is not moved.
+	if m.isDir && !refuseMountInside(ctx, m.data.Client, from, "moved", diags) {
+		return m.stopHalfWay(from, diags)
+	}
+
+	return m.send(ctx, from, diags)
+}
+
+// find returns where the object is, for the move to start from: at the old
+// path, or half way to the new one. It returns false when there is nothing
+// left to send, with the result the move ends with: the object is at the
+// planned path already, which another resource's move can bring about, or an
+// error in diags says why the move does not start. An object at the planned
+// path that is not the one Terraform manages is refused, never adopted.
+func (m move) find(ctx context.Context, diags *diag.Diagnostics) (dsmfilestation.Entry, moveResult, bool) {
+	c, kind := m.data.Client, m.kind()
+
+	none := func() (dsmfilestation.Entry, moveResult, bool) {
+		return dsmfilestation.Entry{}, moveResult{}, false
+	}
+
+	from, fromFound, err := dsmfilestation.Stat(ctx, c, m.oldPath)
 	if err != nil {
 		kit.AddError(diags, "Reading DSM before the move", err)
-		return dsmfilestation.Entry{}, false
+		return none()
 	}
 
-	to, toFound, err := dsmfilestation.Stat(ctx, c, newPath)
+	to, toFound, err := dsmfilestation.Stat(ctx, c, m.newPath)
 	if err != nil {
 		kit.AddError(diags, "Reading DSM before the move", err)
-		return dsmfilestation.Entry{}, false
+		return none()
 	}
-
-	// src is where the object is now: oldPath, or half way to newPath, where
-	// halfWay holds it.
-	src := oldPath
-
-	var halfWay dsmfilestation.Entry
 
 	switch {
 	case fromFound && toFound:
 		diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
 			fmt.Sprintf("DSM already has something at %q, so the %s at %q is not moved there. The provider never overwrites or adopts an existing path; "+
-				"remove it in DSM, or choose another path.", newPath, kind, oldPath))
+				"remove it in DSM, or choose another path.", m.newPath, kind, m.oldPath))
 
-		return dsmfilestation.Entry{}, false
-	case !fromFound:
-		// The object left oldPath: a parent folder's move took it along, or
-		// a move whose reply was lost went part or all of the way.
-		e, ok, err := locate(ctx, c, movePlaces(oldPath, newPath), isDir, same)
+		return none()
+	case fromFound && from.IsDir != m.isDir:
+		diags.AddError("Nothing to move", fmt.Sprintf("%q is not a %s on DSM, so it is not moved.", m.oldPath, kind))
+		return none()
+	case fromFound:
+		return from, moveResult{}, true
+	}
 
-		var ambiguous *ambiguousError
+	// The object left oldPath: a parent folder's move took it along, or a move
+	// whose reply was lost went part or all of the way.
+	e, ok, err := locate(ctx, c, movePlaces(m.oldPath, m.newPath), m.isDir, m.same)
 
-		switch {
-		case errors.As(err, &ambiguous):
-			refuseAmbiguous(ambiguous, kind, oldPath, diags)
-			return dsmfilestation.Entry{}, false
-		case err != nil:
-			kit.AddError(diags, "Reading DSM before the move", err)
-			return dsmfilestation.Entry{}, false
+	var ambiguous *ambiguousError
+
+	switch {
+	case errors.As(err, &ambiguous):
+		refuseAmbiguous(ambiguous, kind, m.oldPath, diags)
+		return none()
+	case err != nil:
+		kit.AddError(diags, "Reading DSM before the move", err)
+		return none()
+	case !ok && toFound && to.IsDir != m.isDir:
+		diags.AddAttributeError(tfpath.Root("path"), "Destination exists", existsDetail(m.newPath, to.IsDir))
+		return none()
+	case !ok && toFound:
+		diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
+			fmt.Sprintf("The %s at %q is gone, and %q holds a %s that is not the one Terraform manages. The provider never adopts an existing path: "+
+				"remove it in DSM, or forget this resource with a removed block and import the path instead.", kind, m.oldPath, m.newPath, kind))
+
+		return none()
+	case !ok:
+		if !refuseUnlessShareThere(ctx, c, m.oldPath, "moved", diags) {
+			diags.AddError("Nothing to move", fmt.Sprintf("DSM has nothing at %q or at %q. Refresh to see what Terraform plans next.", m.oldPath, m.newPath))
 		}
 
-		at := e.Path
+		return none()
+	case e.Path == m.newPath:
+		return dsmfilestation.Entry{}, moveResult{outcome: moveDone, entry: e}, false
+	case toFound:
+		diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
+			fmt.Sprintf("The %s is at %q, half way to %q, and %q holds something else, so the move stops there. Free %q in DSM, "+
+				"or choose another path.", kind, e.Path, m.newPath, m.newPath, m.newPath))
 
-		switch {
-		case !ok && toFound && to.IsDir != isDir:
-			diags.AddAttributeError(tfpath.Root("path"), "Destination exists", existsDetail(newPath, to.IsDir))
-			return dsmfilestation.Entry{}, false
-		case !ok && toFound:
-			diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
-				fmt.Sprintf("The %s at %q is gone, and %q holds a %s that is not the one Terraform manages. The provider never adopts an existing path: "+
-					"remove it in DSM, or forget this resource with a removed block and import the path instead.", kind, oldPath, newPath, kind))
-
-			return dsmfilestation.Entry{}, false
-		case !ok:
-			refuseWhileUnavailable(ctx, c, oldPath, diags)
-
-			if !diags.HasError() {
-				diags.AddError("Nothing to move", fmt.Sprintf("DSM has nothing at %q or at %q. Refresh to see what Terraform plans next.", oldPath, newPath))
-			}
-
-			return dsmfilestation.Entry{}, false
-		case at == newPath:
-			// Moved already, as with a folder whose parent folder moved.
-			return e, true
-		case toFound:
-			diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
-				fmt.Sprintf("The %s is at %q, half way to %q, and %q holds something else, so the move stops there. Free %q in DSM, "+
-					"or choose another path.", kind, at, newPath, newPath, newPath))
-
-			return stopHalfWay(e, kind, diags)
-		}
-
-		// The rest is done from where it is.
-		src, from, halfWay = at, e, e
-	case from.IsDir != isDir:
-		diags.AddError("Nothing to move", fmt.Sprintf("%q is not a %s on DSM, so it is not moved.", oldPath, kind))
-		return dsmfilestation.Entry{}, false
+		return dsmfilestation.Entry{}, m.stopHalfWay(e, diags), false
 	}
 
-	if from.MountPointType != nil && *from.MountPointType != "" {
-		diags.AddError("A mount point is not moved", fmt.Sprintf("%q is a mount point. Unmount it before moving it.", src))
-		return stopHalfWay(halfWay, kind, diags)
-	}
+	// The rest is done from where it is.
+	return e, moveResult{}, true
+}
 
-	// A move between shared folders copies, then deletes through whatever is
-	// mounted inside: a folder that holds a mount point is not moved.
-	if isDir && !refuseMountInside(ctx, c, from, "moved", diags) {
-		return stopHalfWay(halfWay, kind, diags)
-	}
+// send sends the steps that take the object from where find found it to the
+// planned path, and confirms them by reading DSM.
+func (m move) send(ctx context.Context, from dsmfilestation.Entry, diags *diag.Diagnostics) moveResult {
+	c, kind := m.data.Client, m.kind()
 
-	via, reached, writeErr := moveSteps(ctx, c, src, newPath, moveBudget, diags)
-
-	reachable := newPath
-	if !reached {
-		reachable = ""
-	}
-
-	if diags.HasError() {
+	st := m.steps(ctx, from.Path)
+	if st.refused != nil {
 		// A refusal of the second of two steps leaves the object half way.
-		return stopHalfWay(stoppedAt(ctx, c, oldPath, from, via, reachable, isDir, same, kind, diags), kind, diags)
+		diags.Append(st.refused)
+		return m.stopHalfWay(m.stoppedAt(ctx, from, st, diags), diags)
 	}
 
-	var moved dsmfilestation.Entry
+	var arrived dsmfilestation.Entry
 
-	done, readErr := kit.Converge(ctx, budgetFor(writeErr, data.Budget(readBackBudget)), func(ctx context.Context) (bool, error) {
-		_, oldThere, err := dsmfilestation.Stat(ctx, c, src)
+	done, readErr := kit.Converge(ctx, budgetFor(st.err, m.data.Budget(readBackBudget)), func(ctx context.Context) (bool, error) {
+		_, oldThere, err := dsmfilestation.Stat(ctx, c, from.Path)
 		if err != nil {
 			return false, err
 		}
 
 		// After two steps, the object must have left where the first put it
 		// too: until then, whatever stands at newPath is not the object.
-		if via != "" {
-			if _, viaThere, err := dsmfilestation.Stat(ctx, c, via); err != nil || viaThere {
+		if st.via != "" {
+			if _, viaThere, err := dsmfilestation.Stat(ctx, c, st.via); err != nil || viaThere {
 				return false, err
 			}
 		}
 
-		e, newThere, err := dsmfilestation.Stat(ctx, c, newPath)
-		moved = e
+		e, newThere, err := dsmfilestation.Stat(ctx, c, m.newPath)
+		arrived = e
 
 		return !oldThere && newThere, err
 	})
 
-	switch {
-	case readErr != nil:
-		if writeErr != nil {
-			kit.AddError(diags, "Moving DSM "+kind, writeErr)
+	if readErr != nil {
+		if st.err != nil {
+			kit.AddError(diags, "Moving DSM "+kind, st.err)
 		}
 
 		kit.AddError(diags, "Reading DSM after the move", readErr)
 
-		return dsmfilestation.Entry{}, false
-	case done && writeErr != nil:
-		kit.AddWarning(diags, "DSM reported an error, but the move took effect", writeErr)
-	case !done:
-		at := stoppedAt(ctx, c, oldPath, from, via, reachable, isDir, same, kind, diags)
-
-		statePath := oldPath
-		if at.Path != "" {
-			statePath = at.Path
-		}
-
-		places := []string{src}
-		if via != "" {
-			places = append(places, via)
-		}
-
-		places = append(places, newPath)
-
-		if writeErr != nil {
-			kit.AddError(diags, "Moving DSM "+kind, writeErr)
-			diags.AddError("The move did not complete", moveIncomplete(kind, statePath, places, newPath))
-		} else {
-			diags.AddError("DSM accepted the move, but did not show it", moveIncomplete(kind, statePath, places, newPath))
-		}
-
-		return at, false
+		return moveResult{}
 	}
 
-	return moved, true
+	if done {
+		if st.err != nil {
+			kit.AddWarning(diags, "DSM reported an error, but the move took effect", st.err)
+		}
+
+		return moveResult{outcome: moveDone, entry: arrived}
+	}
+
+	res := m.resultAt(m.stoppedAt(ctx, from, st, diags))
+
+	statePath := m.oldPath
+	if res.outcome == moveFollowed {
+		statePath = res.entry.Path
+	}
+
+	places := []string{from.Path}
+	if st.via != "" {
+		places = append(places, st.via)
+	}
+
+	detail := moveIncomplete(kind, statePath, append(places, m.newPath), m.newPath)
+
+	if st.err != nil {
+		kit.AddError(diags, "Moving DSM "+kind, st.err)
+		diags.AddError("The move did not complete", detail)
+	} else {
+		diags.AddError("DSM accepted the move, but did not show it", detail)
+	}
+
+	return res
 }
 
 // moveIncomplete explains a move to newPath that DSM did not show done, for
@@ -309,49 +351,60 @@ func moveIncomplete(kind, statePath string, places []string, newPath string) str
 		"an import block for %q once DSM shows the %s there.", kind, newPath, quotedList(places), statePath, kind, newPath, kind)
 }
 
-// stopHalfWay ends a move that stops with the object at e (empty when state
-// keeps the old path), and says that state follows it there.
-func stopHalfWay(e dsmfilestation.Entry, kind string, diags *diag.Diagnostics) (dsmfilestation.Entry, bool) {
-	if e.Path != "" {
-		diags.AddWarning("State follows the "+kind,
-			fmt.Sprintf("The move stopped, and DSM last showed the %s at %q, so state now holds that path: the next plan starts from there.", kind, e.Path))
+// resultAt is the result of a move that stopped with the object at e (empty
+// when it was not found).
+func (m move) resultAt(e dsmfilestation.Entry) moveResult {
+	if e.Path == "" || e.Path == m.oldPath {
+		return moveResult{}
 	}
 
-	return e, false
+	return moveResult{outcome: moveFollowed, entry: e}
 }
 
-// stoppedAt returns where the object of a move that stopped is now, when
-// that is not oldPath, which state keeps. The steps began with the object at
-// from, and could only have left it there, at via (the place the first of
-// two steps makes, once that step was sent and DSM did not refuse it; empty
-// otherwise), or at newPath (empty unless the step into it was sent and DSM
-// did not refuse it). The provider read via and newPath free before sending
-// the steps, so there, as at from, the object's type and creation second
-// bind it whatever else its folder holds (same decides: an object bound by
-// its content binds by its content, and at via by its second too); an entry
-// that arrived there since can still bind and make the stop ambiguous. The
-// object binds where exactly one of the places holds it. When more than one
-// could hold it, diags says so and it binds none. It returns an empty entry
-// while the object is at oldPath, when it is found nowhere, when it binds
-// none, or when DSM cannot be read: state keeps oldPath then, and the next
-// refresh decides.
-func stoppedAt(ctx context.Context, c *client.Client, oldPath string, from dsmfilestation.Entry, via, newPath string, isDir bool, same sameObject, kind string, diags *diag.Diagnostics) dsmfilestation.Entry {
+// stopHalfWay is resultAt with a warning that says where state follows the
+// object.
+func (m move) stopHalfWay(e dsmfilestation.Entry, diags *diag.Diagnostics) moveResult {
+	res := m.resultAt(e)
+	if res.outcome == moveFollowed {
+		diags.AddWarning("State follows the "+m.kind(),
+			fmt.Sprintf("The move stopped, and DSM last showed the %s at %q, so state now holds that path: the next plan starts from there.", m.kind(), e.Path))
+	}
+
+	return res
+}
+
+// stoppedAt returns where the object of a move that stopped is now, when that
+// is not oldPath, which state keeps. The steps st began with the object at
+// from, and could only have left it there, at st.via, or at newPath when
+// st.reached. The provider read via and newPath free before sending the
+// steps, so there, as at from, the object's type and creation second bind it
+// whatever else its folder holds (same decides: an object bound by its
+// content binds by its content, and at via by its second too); an entry that
+// arrived there since can still bind and make the stop ambiguous. The object
+// binds where exactly one of the places holds it. When more than one could
+// hold it, diags says so and it binds none. It returns an empty entry while
+// the object is at oldPath, when it is found nowhere, when it binds none, or
+// when DSM cannot be read: state keeps oldPath then, and the next refresh
+// decides.
+func (m move) stoppedAt(ctx context.Context, from dsmfilestation.Entry, st stepsResult, diags *diag.Diagnostics) dsmfilestation.Entry {
+	c, kind := m.data.Client, m.kind()
+
 	var places []place
-	if via != "" {
-		places = append(places, place{via, true, true})
+	if st.via != "" {
+		places = append(places, place{path: st.via, halfWay: true, made: true})
 	}
 
-	if newPath != "" {
-		places = append(places, place{newPath, false, true})
+	if st.reached {
+		places = append(places, place{path: m.newPath, made: true})
 	}
 
-	e, moved, err := locate(ctx, c, places, isDir, same)
+	e, moved, err := locate(ctx, c, places, m.isDir, m.same)
 
 	var ambiguous *ambiguousError
 
 	switch {
 	case errors.As(err, &ambiguous):
-		refuseAmbiguous(ambiguous, kind, oldPath, diags)
+		refuseAmbiguous(ambiguous, kind, m.oldPath, diags)
 		return dsmfilestation.Entry{}
 	case err != nil:
 		return dsmfilestation.Entry{}
@@ -362,13 +415,13 @@ func stoppedAt(ctx context.Context, c *client.Client, oldPath string, from dsmfi
 		return dsmfilestation.Entry{}
 	}
 
-	there = there && at.IsDir == from.IsDir && sameSecond(at.CrTime, from.CrTime)
+	there = there && at.IsDir == from.IsDir && sameCreationSecond(at.CrTime, from.CrTime)
 
 	switch {
 	case there && moved:
-		refuseAmbiguous(&ambiguousError{paths: []string{from.Path, e.Path}}, kind, oldPath, diags)
+		refuseAmbiguous(&ambiguousError{paths: []string{from.Path, e.Path}}, kind, m.oldPath, diags)
 		return dsmfilestation.Entry{}
-	case there && at.Path != oldPath:
+	case there && at.Path != m.oldPath:
 		return at
 	case moved:
 		return e
@@ -377,8 +430,9 @@ func stoppedAt(ctx context.Context, c *client.Client, oldPath string, from dsmfi
 	return dsmfilestation.Entry{}
 }
 
-// sameSecond reports whether two creation times DSM reported are equal.
-func sameSecond(a, b *int64) bool {
+// sameCreationSecond reports whether two creation times DSM reported are
+// equal.
+func sameCreationSecond(a, b *int64) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
@@ -399,12 +453,15 @@ func movePlaces(oldPath, newPath string) []place {
 	oldDir, oldLeaf := dsmfilestation.Split(oldPath)
 	newDir, newLeaf := dsmfilestation.Split(newPath)
 
-	places := []place{{newPath, false, false}}
-	if oldDir != newDir && oldLeaf != newLeaf {
-		places = []place{{newDir + "/" + oldLeaf, true, false}, {newPath, false, false}, {oldDir + "/" + newLeaf, true, false}}
+	if oldDir == newDir || oldLeaf == newLeaf {
+		return []place{{path: newPath}}
 	}
 
-	return places
+	return []place{
+		{path: newDir + "/" + oldLeaf, halfWay: true},
+		{path: newPath},
+		{path: oldDir + "/" + newLeaf, halfWay: true},
+	}
 }
 
 // locate returns the entry at the one place where same binds the object. It
@@ -456,19 +513,34 @@ func locate(ctx context.Context, c *client.Client, places []place, isDir bool, s
 	return dsmfilestation.Entry{}, false, nil
 }
 
-// budgetFor returns the read-back budget after a move: a refusal is read
-// once, anything else until the budget runs out.
+// budgetFor returns the read-back budget after a move or a recursive delete:
+// a refusal is read once, anything else until the budget runs out.
 func budgetFor(writeErr error, budget time.Duration) time.Duration {
-	if writeErr != nil && !moveOutcomeUnknown(writeErr) {
+	if writeErr != nil && !taskOutcomeUnknown(writeErr) {
 		return 0
 	}
 
 	return budget
 }
 
+// taskOutcomeUnknown reports whether a task's error leaves what it did for a
+// read to find out: its start's reply was lost, DSM dropped it, the wait for
+// it ended first, or it failed, which can happen part way.
+func taskOutcomeUnknown(err error) bool {
+	return client.OutcomeUnknown(err) || dsmfilestation.IsTaskGone(err) || errors.As(err, new(*dsmfilestation.TaskTimeoutError)) ||
+		errors.As(err, new(*dsmfilestation.WaitStoppedError)) || errors.As(err, new(*dsmfilestation.TaskFailedError))
+}
+
 // refuseMountInside reports, and returns false for, a folder that holds a
 // mount point: any mount DSM lists, ISO or remote, whose mount point lies in
-// the folder. It fails closed on a mount point it cannot compare.
+// the folder. A mount point that is not an absolute path lies in no folder.
+//
+// DSM takes all three operations. A recursive delete ends in code 900 after it
+// deleted what lies beside the mount, which did not show in the recycle bin at
+// the place DSM moves a deleted folder to. A move to another shared folder
+// copies what the mount shows and leaves the mount where it was. After a rename
+// or a move within the shared folder the image shows at the new path, but
+// Mount.List keeps the old one.
 func refuseMountInside(ctx context.Context, c *client.Client, folder dsmfilestation.Entry, action string, diags *diag.Diagnostics) bool {
 	mounts, err := dsmfilestation.ListMounts(ctx, c)
 	if err != nil {
@@ -477,16 +549,20 @@ func refuseMountInside(ctx context.Context, c *client.Client, folder dsmfilestat
 	}
 
 	for _, m := range mounts.All() {
-		if !strings.HasPrefix(m.MountPoint, "/") || path.Clean(m.MountPoint) != m.MountPoint {
+		if !path.IsAbs(m.MountPoint) {
+			continue
+		}
+
+		if folder.RealPath == "" {
 			diags.AddError("Cannot check the folder for mount points",
-				fmt.Sprintf("DSM lists a mount without a clean mount point, so the provider cannot tell whether %q holds one, and it is not %s.", folder.Path, action))
+				fmt.Sprintf("DSM did not report where %q lies on its volume, so the provider cannot tell whether it holds a mount point, and it is not %s.", folder.Path, action))
 
 			return false
 		}
 
-		if dsmfilestation.Within(m.MountPoint, folder.RealPath) {
+		if dsmfilestation.Within(path.Clean(m.MountPoint), folder.RealPath) {
 			diags.AddError("Folder holds a mount point",
-				fmt.Sprintf("%q holds a mount point, and is not %s: that would go through what the mount shows. "+
+				fmt.Sprintf("%q holds a mount point, and is not %s: DSM would do only part of it, or lose track of the mount. "+
 					"Unmount it first, for example by destroying its synology_filestation_iso_mount.", folder.Path, action))
 
 			return false
@@ -496,116 +572,139 @@ func refuseMountInside(ctx context.Context, c *client.Client, folder dsmfilestat
 	return true
 }
 
-func moveOutcomeUnknown(err error) bool {
-	var failed *dsmfilestation.TaskFailedError
-
-	return client.OutcomeUnknown(err) || dsmfilestation.IsTaskGone(err) || errors.As(err, new(*dsmfilestation.TaskTimeoutError)) || errors.As(err, &failed)
+// stepsResult is what sending the steps of a move came to.
+type stepsResult struct {
+	// via is the place the first of two steps makes, set once that step was
+	// sent and DSM did not refuse it: the second can stop with the object
+	// there.
+	via string
+	// reached is whether the step into the planned path (the only step, or
+	// the second of two) was sent and DSM did not refuse it: only then can the
+	// object be there.
+	reached bool
+	// refused is a refusal the provider can explain, nil when there was none.
+	refused diag.Diagnostic
+	// err is any other error, for the read to decide.
+	err error
 }
 
-// moveSteps sends the rename, the move, or both, for a path whose old place
-// holds it and whose new place is free. A refusal it can explain becomes a
-// diagnostic; any other error is returned for the read to decide. For two
-// steps it also returns the place the first makes (via), once that step was
-// sent and not refused: the second can stop with the object there. It
-// reports whether the step into newPath (the only step, or the second of
-// two) was sent and not refused: only then can the object be at newPath.
-func moveSteps(ctx context.Context, c *client.Client, oldPath, newPath string, budget time.Duration, diags *diag.Diagnostics) (string, bool, error) {
-	oldDir, oldLeaf := dsmfilestation.Split(oldPath)
-	newDir, newLeaf := dsmfilestation.Split(newPath)
-
-	rename := func(p, leaf string) error {
-		err := dsmfilestation.Rename(ctx, c, p, leaf)
-		if client.ErrorCode(err) == dsmfilestation.CodeRenameFailed && slices.Contains(client.InnerCodes(err), dsmfilestation.CodeExists) {
-			diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
-				fmt.Sprintf("DSM has something named %q in %q already, so %q is not renamed.", leaf, path.Dir(p), p))
-
-			return nil
-		}
-
-		return err
-	}
-
-	move := func(p, dest string) error {
-		err := dsmfilestation.Move(ctx, c, p, dest, budget)
-
-		switch {
-		case client.ErrorCode(err) == dsmfilestation.CodeMoveNoDestination:
-			diags.AddAttributeError(tfpath.Root("path"), "Destination folder is missing",
-				fmt.Sprintf("Folder %s does not exist, so %q is not moved there. Create it first, for example with a synology_filestation_folder "+
-					"resource that this one refers to.", dest, p))
-
-			return nil
-		case client.ErrorCode(err) == dsmfilestation.CodeMoveFailed && slices.Contains(client.InnerCodes(err), dsmfilestation.CodeMoveConflict):
-			diags.AddAttributeError(tfpath.Root("path"), "Destination exists",
-				fmt.Sprintf("Folder %s already holds something named %q, so %q is not moved there.", dest, path.Base(p), p))
-
-			return nil
-		}
-
-		return err
-	}
+// steps sends the rename, the move, or both, that take the object from src,
+// where DSM shows it, to the planned path, which is free.
+func (m move) steps(ctx context.Context, src string) stepsResult {
+	c := m.data.Client
+	oldDir, oldLeaf := dsmfilestation.Split(src)
+	newDir, newLeaf := dsmfilestation.Split(m.newPath)
 
 	switch {
 	case oldDir == newDir:
-		err := rename(oldPath, newLeaf)
-		return "", !diags.HasError(), err
+		refused, err := renameStep(ctx, c, src, newLeaf)
+		return stepsResult{reached: refused == nil, refused: refused, err: err}
 	case oldLeaf == newLeaf:
-		err := move(oldPath, newDir)
-		return "", !diags.HasError(), err
+		refused, err := moveStep(ctx, c, src, newDir)
+		return stepsResult{reached: refused == nil, refused: refused, err: err}
 	}
 
 	// Both change: move first when the old name is free in the new folder,
 	// otherwise rename first when the new name is free in the old folder.
-	_, takenThere, err := dsmfilestation.Stat(ctx, c, newDir+"/"+oldLeaf)
+	movedFirst, renamedFirst := newDir+"/"+oldLeaf, oldDir+"/"+newLeaf
+
+	_, takenThere, err := dsmfilestation.Stat(ctx, c, movedFirst)
 	if err != nil {
-		return "", false, err
+		return stepsResult{err: err}
 	}
 
 	if !takenThere {
-		via := newDir + "/" + oldLeaf
-
-		if err := move(oldPath, newDir); err != nil || diags.HasError() {
-			return made(via, err), false, err
-		}
-
-		err := rename(via, newLeaf)
-
-		return via, !diags.HasError(), err
+		return twoSteps(movedFirst,
+			func() (diag.Diagnostic, error) { return moveStep(ctx, c, src, newDir) },
+			func() (diag.Diagnostic, error) { return renameStep(ctx, c, movedFirst, newLeaf) })
 	}
 
-	_, takenHere, err := dsmfilestation.Stat(ctx, c, oldDir+"/"+newLeaf)
+	_, takenHere, err := dsmfilestation.Stat(ctx, c, renamedFirst)
 	if err != nil {
-		return "", false, err
+		return stepsResult{err: err}
 	}
 
 	if takenHere {
-		diags.AddAttributeError(tfpath.Root("path"), "Cannot move and rename in one step",
+		return stepsResult{refused: diag.NewAttributeErrorDiagnostic(tfpath.Root("path"), "Cannot move and rename in one step",
 			fmt.Sprintf("Folder %s already holds %q and folder %s already holds %q, so %q cannot reach %q without overwriting. "+
-				"Move it in two applies, through a free name.", newDir, oldLeaf, oldDir, newLeaf, oldPath, newPath))
-
-		return "", false, nil
+				"Move it in two applies, through a free name.", newDir, oldLeaf, oldDir, newLeaf, src, m.newPath))}
 	}
 
-	via := oldDir + "/" + newLeaf
-
-	if err := rename(oldPath, newLeaf); err != nil || diags.HasError() {
-		return made(via, err), false, err
-	}
-
-	err = move(via, newDir)
-
-	return via, !diags.HasError(), err
+	return twoSteps(renamedFirst,
+		func() (diag.Diagnostic, error) { return renameStep(ctx, c, src, newLeaf) },
+		func() (diag.Diagnostic, error) { return moveStep(ctx, c, renamedFirst, newDir) })
 }
 
-// made returns via for a first step that may have taken effect, one whose
-// outcome err leaves to the read; a step refused with a diagnostic (err nil)
-// made nothing.
-func made(via string, err error) string {
-	if err == nil {
-		return ""
+// twoSteps sends first, which takes the object to via, and then second. When
+// the first is refused, or leaves its outcome to the read, the second is not
+// sent.
+func twoSteps(via string, first, second func() (diag.Diagnostic, error)) stepsResult {
+	refused, err := first()
+
+	switch {
+	case refused != nil:
+		return stepsResult{refused: refused}
+	case err != nil:
+		return stepsResult{via: via, err: err}
 	}
 
-	return via
+	refused, err = second()
+
+	return stepsResult{via: via, reached: refused == nil, refused: refused, err: err}
+}
+
+// renameStep renames p to leaf in its folder. It returns a refusal it can
+// explain as a diagnostic, and any other error as it is.
+func renameStep(ctx context.Context, c *client.Client, p, leaf string) (diag.Diagnostic, error) {
+	err := dsmfilestation.Rename(ctx, c, p, leaf)
+	if client.ErrorCode(err) == dsmfilestation.CodeRenameFailed && slices.Contains(client.InnerCodes(err), dsmfilestation.CodeExists) {
+		return diag.NewAttributeErrorDiagnostic(tfpath.Root("path"), "Destination exists",
+			fmt.Sprintf("DSM has something named %q in %q already, so %q is not renamed.", leaf, path.Dir(p), p)), nil
+	}
+
+	return nil, err
+}
+
+// moveStep moves p into the folder dest, and returns what renameStep does.
+func moveStep(ctx context.Context, c *client.Client, p, dest string) (diag.Diagnostic, error) {
+	err := dsmfilestation.Move(ctx, c, p, dest, taskBudget)
+
+	switch {
+	case client.ErrorCode(err) == dsmfilestation.CodeMoveNoDestination:
+		return diag.NewAttributeErrorDiagnostic(tfpath.Root("path"), "Destination folder is missing",
+			fmt.Sprintf("Folder %s does not exist, so %q is not moved there. Create it first, for example with a synology_filestation_folder "+
+				"resource that this one refers to.", dest, p)), nil
+	case client.ErrorCode(err) == dsmfilestation.CodeMoveFailed && slices.Contains(client.InnerCodes(err), dsmfilestation.CodeMoveConflict):
+		return diag.NewAttributeErrorDiagnostic(tfpath.Root("path"), "Destination exists",
+			fmt.Sprintf("Folder %s already holds something named %q, so %q is not moved there.", dest, path.Base(p), p)), nil
+	}
+
+	return nil, err
+}
+
+// movePlan plans a changed path: the id follows it, and the real path is
+// known after the move. A move to another shared folder may be a copy, when
+// the two lie on different volumes, so the creation time is known after it.
+func movePlan(oldPath, newPath types.String, id, realPath, createdTime *types.String, diags *diag.Diagnostics) {
+	if newPath.Equal(oldPath) {
+		return
+	}
+
+	*id = newPath
+	*realPath = types.StringUnknown()
+
+	if newPath.IsUnknown() || dsmfilestation.CheckPath(newPath.ValueString()) != "" || dsmfilestation.CheckPath(oldPath.ValueString()) != "" {
+		*createdTime = types.StringUnknown()
+		return
+	}
+
+	// No time in state (as for a folder imported while mounted) is DSM's to
+	// fill in after the move.
+	if createdTime.IsNull() || dsmfilestation.ShareRoot(newPath.ValueString()) != dsmfilestation.ShareRoot(oldPath.ValueString()) {
+		*createdTime = types.StringUnknown()
+	}
+
+	checkMoveTarget(oldPath.ValueString(), newPath.ValueString(), diags)
 }
 
 // checkMoveTarget reports, at plan time, a move into the object's own
@@ -617,9 +716,16 @@ func checkMoveTarget(oldPath, newPath string, diags *diag.Diagnostics) {
 	}
 }
 
-// moveLimits describes, for the path attribute of a folder, file or image
-// (kind), what a move leaves to the user; anew is what a create makes in the
-// object's place. It feeds descriptions only.
+// moveNote is moveLimits in one sentence, for the path attribute of a folder
+// or file (kind). It feeds descriptions only.
+func moveNote(kind string) string {
+	return "A move that stops part way can leave the " + kind + " at another path: state follows it there when the provider finds it, and " +
+		"otherwise the next refresh forgets it, to be imported from where it is (see the description of this resource)."
+}
+
+// moveLimits describes, for a folder, file or image (kind), what a move leaves
+// to the user; anew is what a create makes in the object's place. It feeds
+// descriptions only.
 func moveLimits(kind, anew string) string {
 	return "If DSM finishes a stopped move later, somewhere the provider did not find the " + kind + ", the next refresh forgets " +
 		"it. When the step DSM finished late was the first of a move and rename (such as a copy between volumes that outlasted the " +
@@ -635,31 +741,4 @@ func moveLimits(kind, anew string) string {
 		"folder's move (it waited for a failed update, or the apply was interrupted), the next refresh forgets it, to be imported " +
 		"where the parent's move took it; if its planned path is free and nothing orders it after the failed update, the next apply " +
 		"creates it there anew instead, " + anew + ", and the original stays where the parent's move took it."
-}
-
-// unixTime formats Unix seconds as RFC 3339 in UTC.
-func unixTime(s int64) string {
-	return time.Unix(s, 0).UTC().Format(time.RFC3339)
-}
-
-// timeValue is unixTime for a value DSM may not have reported.
-func timeValue(s *int64) types.String {
-	if s == nil {
-		return types.StringNull()
-	}
-
-	return types.StringValue(unixTime(*s))
-}
-
-// planned returns an attribute's planned value, or the observed one when the
-// plan has it unknown. An update returns what it planned for what DSM
-// decides, such as a size or a time: without a refresh, the plan carries
-// state's values, and a change made in DSM since is the next refresh's to
-// record.
-func planned[T interface{ IsUnknown() bool }](plan, observed T) T {
-	if plan.IsUnknown() {
-		return observed
-	}
-
-	return plan
 }

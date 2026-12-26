@@ -2,8 +2,6 @@ package user_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,19 +17,6 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
-// accPassword returns a random password with upper and lower case, digits and
-// a symbol, for a throwaway tfacc- user. Tests never log it.
-func accPassword(t *testing.T) string {
-	t.Helper()
-
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-
-	return "Tf#" + hex.EncodeToString(b)
-}
-
 // signedIn checks that DSM holds password for the user name by signing in as
 // that user. DSM checks the password before it decides whether the account
 // may sign in: a wrong password answers 400, while a right one answers 402
@@ -41,7 +26,7 @@ func accPassword(t *testing.T) string {
 // password the provider sent.
 func signedIn(name, password string) resource.TestCheckFunc {
 	return func(*terraform.State) error {
-		cfg, err := provider.ClientConfigFromEnv(os.LookupEnv)
+		cfg, err := provider.ClientConfigFromEnv(os.LookupEnv, "acctest")
 		if err != nil {
 			return err
 		}
@@ -82,9 +67,7 @@ func signedIn(name, password string) resource.TestCheckFunc {
 }
 
 func accUserConfig(name, description, email, password string, version int) string {
-	return fmt.Sprintf(`
-provider "synology" {}
-
+	return acctest.LiveConfig(fmt.Sprintf(`
 resource "synology_user" "test" {
   name                = %q
   description         = %q
@@ -93,7 +76,7 @@ resource "synology_user" "test" {
   password_wo_version = %d
   deletion_protection = false
 }
-`, name, description, email, password, version)
+`, name, description, email, password, version))
 }
 
 // TestAccUser runs the synology_user lifecycle on a tfacc- user it creates and
@@ -104,22 +87,11 @@ func TestAccUser(t *testing.T) {
 	c, token := acctest.Setup(t, acctest.Users)
 	name := acctest.Prefix + token
 
-	first, second := accPassword(t), accPassword(t)
+	first, second := acctest.Password(t), acctest.Password(t)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
-		CheckDestroy: func(*terraform.State) error {
-			_, found, err := dsmuser.Find(context.Background(), c, name)
-			if err != nil {
-				return err
-			}
-
-			if found {
-				return fmt.Errorf("user %s still exists", name)
-			}
-
-			return nil
-		},
+		CheckDestroy:             acctest.CheckGone(c, acctest.Users, name),
 		Steps: []resource.TestStep{
 			{
 				Config: accUserConfig(name, "created by an acceptance test", "tfacc@example.com", first, 1),
@@ -155,7 +127,7 @@ func TestAccUser(t *testing.T) {
 				ImportStateVerifyIgnore: []string{"password_wo_version", "deletion_protection"},
 			},
 			{
-				Config:          fmt.Sprintf("provider \"synology\" {}\n\nresource \"synology_user\" \"test\" {\n  name = %q\n}\n", name),
+				Config:          acctest.LiveConfig(fmt.Sprintf("resource \"synology_user\" \"test\" {\n  name = %q\n}\n", name)),
 				ResourceName:    "synology_user.test",
 				ImportState:     true,
 				ImportStateKind: resource.ImportBlockWithResourceIdentity,

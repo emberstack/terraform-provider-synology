@@ -35,8 +35,36 @@ type imageModel struct {
 	CreatedTime   types.String `tfsdk:"created_time"`
 }
 
-// imageAttributes are the schema attributes of imageModel.
-func imageAttributes(what string) map[string]schema.Attribute {
+// observe takes what DSM shows of the image file: everything but its digest.
+func (m *imageModel) observe(e dsmfilestation.Entry) {
+	m.ID, m.Path, m.RealPath = types.StringValue(e.Path), types.StringValue(e.Path), types.StringValue(e.RealPath)
+	m.Size, m.CreatedTime = sizeValue(e), timeValue(e.CrTime)
+}
+
+// imageContent is the image a configuration asks for.
+type imageContent struct {
+	// bytes is the image, once every input is known.
+	bytes []byte
+	known bool
+	// writeOnly is whether an input is write-only: no digest of the image is
+	// kept then.
+	writeOnly bool
+	// resend sends the image again although no digest shows a change.
+	resend bool
+}
+
+// digest is the image's MD5 as state holds it: null for write-only input.
+func (c imageContent) digest() types.String {
+	if c.writeOnly {
+		return types.StringNull()
+	}
+
+	return types.StringValue(md5Hex(c.bytes))
+}
+
+// imageAttributes are the schema attributes of imageModel. exampleName is the
+// image's name in their examples, without its extension.
+func imageAttributes(exampleName string) map[string]schema.Attribute {
 	return map[string]schema.Attribute{
 		"id": schema.StringAttribute{
 			Description:   "The image's path.",
@@ -44,9 +72,9 @@ func imageAttributes(what string) map[string]schema.Attribute {
 			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 		},
 		"path": schema.StringAttribute{
-			Description: "Path of the image file, starting with its shared folder, such as `/vm/" + what + ".iso`. Changing it renames " +
+			Description: "Path of the image file, starting with its shared folder, such as `/vm/" + exampleName + ".iso`. Changing it renames " +
 				"or moves the file in place; the destination folder must exist and the new path must be free. " +
-				moveLimits("image", "with its configured content"),
+				moveNote("image"),
 			Required: true,
 		},
 		"create_parents": schema.BoolAttribute{
@@ -56,7 +84,7 @@ func imageAttributes(what string) map[string]schema.Attribute {
 			Default:     booldefault.StaticBool(false),
 		},
 		"real_path": schema.StringAttribute{
-			Description:   "The image's path on its volume, such as `/volume1/vm/" + what + ".iso`.",
+			Description:   "The image's path on its volume, such as `/volume1/vm/" + exampleName + ".iso`.",
 			Computed:      true,
 			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 		},
@@ -82,7 +110,13 @@ func imageAttributes(what string) map[string]schema.Attribute {
 	}
 }
 
-func imageIdentitySchema(resp *resource.IdentitySchemaResponse) {
+// imageResource is what the image resources share: all that needs no more of
+// their models than the image file's attributes.
+type imageResource struct {
+	data *kit.ProviderData
+}
+
+func (r *imageResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"path": identityschema.StringAttribute{
@@ -93,26 +127,47 @@ func imageIdentitySchema(resp *resource.IdentitySchemaResponse) {
 	}
 }
 
+func (r *imageResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	data, diags := kit.ProviderDataFrom(req.ProviderData)
+	resp.Diagnostics.Append(diags...)
+	r.data = data
+}
+
+func (r *imageResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var p, created types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("path"), &p)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("created_time"), &created)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	deleteFile(ctx, r.data, p.ValueString(), created, &resp.Diagnostics)
+}
+
+func (r *imageResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	importPath(ctx, req, resp)
+}
+
 // planImage sets the computed attributes of a planned image: the digest and
 // size of the image built from plain input, unknown while the input is, and
 // for write-only input no digest and the size known only while nothing is
 // sent again.
-func planImage(plan *imageModel, state *imageModel, img []byte, known, writeOnly, resend bool, diags *diag.Diagnostics) {
+func planImage(plan, state *imageModel, content imageContent, diags *diag.Diagnostics) {
+	if len(content.bytes) > client.MaxTransferBytes {
+		diags.AddError("Image too large", fmt.Sprintf("The image is %s; the provider uploads files up to %s.",
+			client.SizeText(len(content.bytes)), client.SizeText(client.MaxTransferBytes)))
+	}
+
 	switch {
-	case writeOnly:
+	case content.writeOnly:
 		plan.MD5 = types.StringNull()
 		plan.Size = types.Int64Unknown()
 
-		if state != nil && !resend && state.MD5.IsNull() {
+		if state != nil && !content.resend && state.MD5.IsNull() {
 			plan.Size = state.Size
 		}
-	case known:
-		if len(img) > client.MaxTransferBytes {
-			diags.AddError("Image too large", fmt.Sprintf("The image is %s; the provider uploads files up to %s.",
-				client.SizeText(len(img)), client.SizeText(client.MaxTransferBytes)))
-		}
-
-		plan.MD5, plan.Size = types.StringValue(md5Hex(img)), types.Int64Value(int64(len(img)))
+	case content.known:
+		plan.MD5, plan.Size = content.digest(), types.Int64Value(int64(len(content.bytes)))
 	default:
 		plan.MD5, plan.Size = types.StringUnknown(), types.Int64Unknown()
 	}
@@ -121,7 +176,7 @@ func planImage(plan *imageModel, state *imageModel, img []byte, known, writeOnly
 		movePlan(state.Path, plan.Path, &plan.ID, &plan.RealPath, &plan.CreatedTime, diags)
 
 		// DSM replaces a file it is sent again, with a new creation time.
-		if resend || !plan.MD5.Equal(state.MD5) {
+		if content.resend || !plan.MD5.Equal(state.MD5) {
 			plan.CreatedTime = types.StringUnknown()
 		}
 	}
@@ -129,20 +184,22 @@ func planImage(plan *imageModel, state *imageModel, img []byte, known, writeOnly
 
 // createImage uploads the image as a new file. It returns false when nothing
 // is to be saved.
-func createImage(ctx context.Context, c *client.Client, m *imageModel, img []byte, writeOnly bool, diags *diag.Diagnostics) bool {
-	e := writeNewFile(ctx, c, m.Path.ValueString(), img, m.CreateParents.ValueBool(), diags)
+func createImage(ctx context.Context, c *client.Client, m *imageModel, content imageContent, diags *diag.Diagnostics) bool {
+	e := writeNewFile(ctx, c, m.Path.ValueString(), content.bytes, m.CreateParents.ValueBool(), diags)
 	if e == nil {
 		return false
 	}
 
-	setImage(m, *e, img, writeOnly)
+	m.observe(*e)
+	m.MD5 = content.digest()
 
 	return true
 }
 
 // readImage refreshes m from DSM. It returns false when the resource leaves
-// state (or stays held), and nothing more is to be read.
-func readImage(ctx context.Context, c *client.Client, m *imageModel, writeOnly bool, removed func(), diags *diag.Diagnostics) bool {
+// state (or stays held), and nothing more is to be read. Of content, only
+// writeOnly counts.
+func readImage(ctx context.Context, c *client.Client, m *imageModel, content imageContent, removed func(), diags *diag.Diagnostics) bool {
 	e, found, err := dsmfilestation.Stat(ctx, c, m.Path.ValueString())
 	if err != nil {
 		kit.AddError(diags, "Reading DSM image", err)
@@ -150,8 +207,7 @@ func readImage(ctx context.Context, c *client.Client, m *imageModel, writeOnly b
 	}
 
 	if !found {
-		seen := !m.RealPath.IsNull() && !m.RealPath.IsUnknown()
-		if !holdOrForget(ctx, c, m.Path.ValueString(), seen, diags) {
+		if !holdOrForget(ctx, c, m.Path.ValueString(), kit.Known(m.RealPath), diags) {
 			removed()
 		}
 
@@ -163,20 +219,18 @@ func readImage(ctx context.Context, c *client.Client, m *imageModel, writeOnly b
 		return false
 	}
 
-	if m.CreateParents.IsNull() || m.CreateParents.IsUnknown() {
+	if !kit.Known(m.CreateParents) {
 		m.CreateParents = types.BoolValue(false)
 	}
 
-	m.ID, m.Path, m.RealPath, m.Size, m.CreatedTime = types.StringValue(e.Path), types.StringValue(e.Path), types.StringValue(e.RealPath), sizeValue(e), timeValue(e.CrTime)
+	m.observe(e)
 
 	// Write-only input keeps no digest to compare with. Plain input, and an
-	// import, read DSM's digest, which plans an upload when it differs.
-	if writeOnly {
+	// import, read DSM's digest, which plans an upload when it differs. The
+	// digest of a file over the transfer limit is DSM's own: another file at
+	// the path, however large, is a change like any other.
+	if content.writeOnly {
 		return true
-	}
-
-	if !checkFileSize(e, diags) {
-		return false
 	}
 
 	sum, err := fileDigest(ctx, c, e)
@@ -191,79 +245,83 @@ func readImage(ctx context.Context, c *client.Client, m *imageModel, writeOnly b
 }
 
 // updateImage moves the image when its path changed and uploads it again when
-// it changed. It returns false when state keeps what it had; m holds the
+// it changed. It returns false when state keeps what it had; plan holds the
 // state to save otherwise. saved is called after a move, so that a failed
 // upload keeps the new path.
-func updateImage(ctx context.Context, data *kit.ProviderData, plan, state *imageModel, img []byte, writeOnly, resend bool, saved func(imageModel), diags *diag.Diagnostics) bool {
+func updateImage(ctx context.Context, data *kit.ProviderData, plan, state *imageModel, content imageContent, saved func(imageModel), diags *diag.Diagnostics) bool {
 	c := data.Client
 	p := state.Path.ValueString()
 
 	if !plan.Path.Equal(state.Path) {
-		_, leaf := dsmfilestation.Split(p)
-		same := sameCrtime(c, state.CreatedTime, leaf)
+		res := move{
+			data: data, oldPath: p, newPath: plan.Path.ValueString(), same: sameImage(c, state),
+		}.relocate(ctx, diags)
 
-		if !state.MD5.IsNull() {
-			want := state.MD5.ValueString()
-			same = sameContent(func(ctx context.Context, e dsmfilestation.Entry, _ place) (bool, error) {
-				sum, err := fileDigest(ctx, c, e)
-				return sum == want, err
-			}, same)
-		}
-
-		moved, ok := relocate(ctx, data, p, plan.Path.ValueString(), false, same, diags)
-		if moved.Path != "" {
+		if res.outcome != moveNone {
 			// State follows the image, also where a move stopped with it away
 			// from its path in state.
 			after := *state
-			after.Path, after.ID = types.StringValue(moved.Path), types.StringValue(moved.Path)
-			after.RealPath, after.CreatedTime = types.StringValue(moved.RealPath), timeValue(moved.CrTime)
+			after.observe(res.entry)
 			saved(after)
 		}
 
-		if !ok {
+		if res.outcome != moveDone {
 			return false
 		}
 
 		p = plan.Path.ValueString()
 	}
 
-	if plan.MD5.Equal(state.MD5) && !resend {
+	if plan.MD5.Equal(state.MD5) && !content.resend {
 		e, found, err := dsmfilestation.Stat(ctx, c, p)
-		if err != nil || !found {
-			if err != nil {
-				kit.AddError(diags, "Reading DSM image", err)
-			} else {
-				diags.AddError("Image is missing on DSM", fmt.Sprintf("DSM has no file at %q. Refresh to see what Terraform plans next.", p))
-			}
-
+		if err != nil {
+			kit.AddError(diags, "Reading DSM image", err)
 			return false
 		}
 
-		plan.ID, plan.RealPath = planned(plan.ID, types.StringValue(e.Path)), planned(plan.RealPath, types.StringValue(e.RealPath))
-		plan.Size, plan.CreatedTime = planned(plan.Size, sizeValue(e)), planned(plan.CreatedTime, timeValue(e.CrTime))
-		plan.MD5 = state.MD5
+		if !found && refuseUnlessShareThere(ctx, c, p, "updated", diags) {
+			return false
+		}
+
+		if !found || e.IsDir {
+			diags.AddError("Image is missing on DSM", fmt.Sprintf("DSM has no file at %q. Refresh to see what Terraform plans next.", p))
+			return false
+		}
+
+		plan.ID, plan.RealPath = plannedOrObserved(plan.ID, types.StringValue(e.Path)), plannedOrObserved(plan.RealPath, types.StringValue(e.RealPath))
+		plan.Size, plan.CreatedTime = plannedOrObserved(plan.Size, sizeValue(e)), plannedOrObserved(plan.CreatedTime, timeValue(e.CrTime))
 
 		return true
 	}
 
-	e := rewriteFile(ctx, c, p, img, diags)
+	e := rewriteFile(ctx, c, p, content.bytes, diags)
 	if e == nil {
 		return false
 	}
 
-	setImage(plan, *e, img, writeOnly)
+	plan.observe(*e)
+	plan.MD5 = content.digest()
 
 	return true
 }
 
-// setImage fills the observed attributes after a write of img.
-func setImage(m *imageModel, e dsmfilestation.Entry, img []byte, writeOnly bool) {
-	m.ID, m.Path, m.RealPath, m.Size, m.CreatedTime = types.StringValue(e.Path), types.StringValue(e.Path), types.StringValue(e.RealPath), sizeValue(e), timeValue(e.CrTime)
+// sameImage recognises the image at a new path after a move made outside its
+// resource: by its digest when state has one (and half way through a move, by
+// creation time too), otherwise by creation time.
+func sameImage(c *client.Client, state *imageModel) sameObject {
+	_, leaf := dsmfilestation.Split(state.Path.ValueString())
+	byTime := sameCrtime(c, state.CreatedTime, leaf)
 
-	m.MD5 = types.StringNull()
-	if !writeOnly {
-		m.MD5 = types.StringValue(md5Hex(img))
+	if state.MD5.IsNull() {
+		return byTime
 	}
+
+	want := state.MD5.ValueString()
+
+	return sameContent(func(ctx context.Context, e dsmfilestation.Entry, _ place) (bool, error) {
+		sum, err := fileDigest(ctx, c, e)
+		return sum == want, err
+	}, byTime)
 }
 
 // setImageIdentity sets the identity to the image's path.
@@ -271,12 +329,4 @@ func setImageIdentity(ctx context.Context, identity *tfsdk.ResourceIdentity, p t
 	if identity != nil {
 		diags.Append(identity.Set(ctx, pathIdentityModel{Path: p})...)
 	}
-}
-
-// writeOnlyValue reads a write-only attribute from the configuration.
-func writeOnlyValue(ctx context.Context, config tfsdk.Config, name string, diags *diag.Diagnostics) types.String {
-	var v types.String
-	diags.Append(config.GetAttribute(ctx, path.Root(name), &v)...)
-
-	return v
 }

@@ -1,0 +1,33 @@
+{
+  "api": "SYNO.Core.Notification.Push.Webhook.Provider",
+  "error_code": 4682,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "interval",
+    "method",
+    "needssl",
+    "port",
+    "prefix",
+    "profile_id",
+    "provider",
+    "req_header",
+    "req_method",
+    "req_param",
+    "sepchar",
+    "template_id",
+    "type",
+    "url",
+    "use_default_lang",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 2
+}

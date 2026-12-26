@@ -44,7 +44,7 @@ func TestTaskScheduledScriptLifecycle(t *testing.T) {
 	}
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-a"),
 		Steps: []resource.TestStep{
 			{
@@ -185,26 +185,78 @@ func TestTaskScheduledScriptLifecycle(t *testing.T) {
 	})
 }
 
-func TestTaskScheduledScriptCreateNeverAdopts(t *testing.T) {
+// DSM allows several scheduled tasks of one name, but a create refuses a name
+// that is taken, names the task to import, and leaves that task alone.
+func TestTaskScheduledScriptCreateOfTakenName(t *testing.T) {
 	t.Parallel()
 
 	f := taskFake(t)
-	id := f.AddScheduledTask("tfacc-taken", f.Username, "echo theirs")
+	theirs := f.AddScheduledTask("tfacc-taken", f.Username, "echo theirs")
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config:      scheduledConfig(f, weeklyBody("tfacc-taken", f.Username, "true", "")),
-			ExpectError: regexp.MustCompile(`(?s)already\s+has\s+a\s+scheduled\s+task\s+named.*import`),
+			ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)Scheduled task already exists.*id\s+=\s+"%d"`, theirs)),
 		}},
 	})
 
-	if f.Calls("SYNO.Core.TaskScheduler.create") != 0 {
-		t.Fatal("a create was sent for a name a task has")
+	if n := f.Calls("SYNO.Core.TaskScheduler.create"); n != 0 {
+		t.Errorf("create sent %d times, want none", n)
 	}
 
-	if extra, _ := f.ScheduledTask(id)["extra"].(map[string]any); extra["script"] != "echo theirs" {
-		t.Fatalf("the existing task was changed: %v", extra)
+	if ids := f.ScheduledTaskIDs("tfacc-taken"); len(ids) != 1 || ids[0] != theirs {
+		t.Fatalf("tasks named tfacc-taken: %v, want only %d", ids, theirs)
+	}
+
+	if extra, _ := f.ScheduledTask(theirs)["extra"].(map[string]any); extra["script"] != "echo theirs" {
+		t.Errorf("the task that had the name was changed: %v", extra)
+	}
+}
+
+// Two resources of one name in one apply: one makes its task, the other is
+// refused, whichever comes first.
+func TestTaskScheduledScriptCreateSameNameTwice(t *testing.T) {
+	t.Parallel()
+
+	f := taskFake(t)
+	body := weeklyBody("tfacc-twin", f.Username, "true", "")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      scheduledConfig(f, body) + "\nresource \"synology_task_scheduled_script\" \"twin\" {\n" + body + "}\n",
+			ExpectError: regexp.MustCompile(`Scheduled task already exists`),
+		}},
+	})
+
+	if n := f.Calls("SYNO.Core.TaskScheduler.create"); n != 1 {
+		t.Errorf("create sent %d times, want once", n)
+	}
+}
+
+// A create whose reply was lost saves no task that differs from what was sent:
+// under a name others may have, it could be someone else's.
+func TestTaskScheduledScriptCreateLostUnmatched(t *testing.T) {
+	t.Parallel()
+
+	f := taskFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			PreConfig: func() {
+				f.FailAfterOnce("SYNO.Core.TaskScheduler.create", 117)
+				f.StaleEnableAfterWrite()
+			},
+			Config:      scheduledConfig(f, weeklyBody("tfacc-other", f.Username, "true", "")),
+			ExpectError: regexp.MustCompile(`DSM scheduled task may have been created`),
+		}},
+	})
+
+	// Saved, it would have been destroyed at the end of the test.
+	if ids := f.ScheduledTaskIDs("tfacc-other"); len(ids) != 1 {
+		t.Fatalf("tasks named tfacc-other: %v, want the one DSM made", ids)
 	}
 }
 
@@ -216,7 +268,7 @@ func TestTaskScheduledScriptCreateOutcomes(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-lost"),
 		Steps: []resource.TestStep{
 			{
@@ -250,7 +302,7 @@ func TestTaskScheduledScriptUnconfirmedWrite(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-ign"),
 		Steps: []resource.TestStep{
 			{Config: scheduledConfig(f, weeklyBody("tfacc-ign", f.Username, "true", ""))},
@@ -278,7 +330,7 @@ func TestTaskScheduledScriptChangedInDSM(t *testing.T) {
 	var id int64
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-drift"),
 		Steps: []resource.TestStep{
 			{Config: config, Check: func(*terraform.State) error { id = f.ScheduledTaskIDs("tfacc-drift")[0]; return nil }},
@@ -313,68 +365,13 @@ func TestTaskScheduledScriptChangedInDSM(t *testing.T) {
 	})
 }
 
-func TestTaskScheduledScriptOptIns(t *testing.T) {
-	t.Parallel()
-
-	f := taskFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		CheckDestroy: scheduledGone(f, "tfacc-gate"),
-		Steps: []resource.TestStep{
-			{
-				ProtoV6ProviderFactories: factories(f),
-				Config:                   scheduledConfig(f, weeklyBody("tfacc-gate", f.Username, "true", "")),
-				ExpectError:              regexp.MustCompile(`Task scripts are not allowed`),
-			},
-			{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
-				Config:                   scheduledConfig(f, weeklyBody("tfacc-gate", "root", "true", "")),
-				ExpectError:              regexp.MustCompile(`Root tasks are not allowed`),
-			},
-			{
-				// The provider block wins over the environment.
-				ProtoV6ProviderFactories: factories(f, "scripts"),
-				Config: `
-provider "synology" {
-  endpoint             = "` + f.URL() + `"
-  insecure_skip_verify = true
-  allow_script_tasks   = false
-}
-resource "synology_task_scheduled_script" "test" {
-` + weeklyBody("tfacc-gate", f.Username, "true", "") + `
-}
-`,
-				ExpectError: regexp.MustCompile(`Task scripts are not allowed`),
-			},
-			{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
-				Config:                   scheduledConfig(f, weeklyBody("tfacc-gate", f.Username, "true", "")),
-			},
-			{
-				// Changing the task needs the opt-in; destroying it does not.
-				ProtoV6ProviderFactories: factories(f),
-				Config:                   scheduledConfig(f, weeklyBody("tfacc-gate", f.Username, "echo changed", "")),
-				ExpectError:              regexp.MustCompile(`Task scripts are not allowed`),
-			},
-			{
-				ProtoV6ProviderFactories: factories(f),
-				Config:                   acctest.FakeConfig(f, ""),
-			},
-		},
-	})
-
-	if n := f.Calls("SYNO.Core.TaskScheduler.create"); n != 1 {
-		t.Fatalf("create sent %d times, want 1", n)
-	}
-}
-
 func TestTaskScheduledScriptRoot(t *testing.T) {
 	t.Parallel()
 
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts", "root"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-root"),
 		Steps: []resource.TestStep{
 			{
@@ -414,7 +411,7 @@ func TestTaskScheduledScriptRoot(t *testing.T) {
 			},
 			{
 				// A refused confirmation sends nothing.
-				PreConfig:   func() { f.FailOnce("SYNO.Core.User.PasswordConfirm.auth", 400) },
+				PreConfig:   func() { f.FailOnce("SYNO.Core.User.PasswordConfirm.auth", 3121) },
 				Config:      scheduledConfig(f, weeklyBody("tfacc-root", "root", "echo changed", "")),
 				ExpectError: regexp.MustCompile(`DSM did not confirm the provider's password`),
 			},
@@ -454,35 +451,15 @@ func TestTaskScheduledScriptValidation(t *testing.T) {
     date_repeat = "yearly"
     hour = 1`), `date_repeat applies to`},
 		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
-    hour = 24`), `hour must be 0 to 23`},
-		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
-    hour = 1
-    repeat_every_minutes = 7
-    repeat_until_hour = 5`), `must be one of 1, 5, 10`},
-		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
-    hour = 1
-    minute = 5
-    repeat_every_minutes = 5
-    repeat_until_hour = 5`), `must be 0 with repeat_every_minutes`},
-		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
-    hour = 1
-    repeat_every_minutes = 5
-    repeat_every_hours = 2
-    repeat_until_hour = 5`), `conflicts with repeat_every_minutes`},
-		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
-    hour = 1
-    repeat_every_hours = 2
-    repeat_until_hour = 4`), `must be one of the repeat hours`},
-		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
-    hour = 20
-    repeat_every_hours = 4
-    repeat_until_hour = 23`), `so that a repeat falls on the same\s+day`},
-		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
     hour = 1
     repeat_every_hours = 2`), `Missing repeat_until_hour`},
 		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
     hour = 1
     repeat_until_hour = 3`), `repeat_until_hour without a repeat`},
+		{scheduleBody("tfacc-v", "u", `    frequency = "daily"
+    hour = 10
+    repeat_every_hours = 2
+    repeat_until_hour = 5`), `must not be before hour 10`},
 		{`  name = "tfacc-v"
   owner = "u"
   schedule = { frequency = "daily", hour = 1 }`, `Missing script`},
@@ -508,18 +485,13 @@ func TestTaskScheduledScriptValidation(t *testing.T) {
   owner = "u"
   script = "true"
   schedule = { frequency = "daily", hour = 1 }
-  notification = { emails = [] }`, `List at least one address`},
-		{`  name = "tfacc-v"
-  owner = "u"
-  script = "true"
-  schedule = { frequency = "daily", hour = 1 }
   notification = { emails = ["a@example.com,b@example.com"] }`, `without a comma`},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			t.Parallel()
 
 			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
 				Steps: []resource.TestStep{{
 					Config:      scheduledConfig(f, tc.body),
 					PlanOnly:    true,
@@ -536,7 +508,7 @@ func TestTaskScheduledScriptImportByIDRefusesText(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config:        scheduledConfig(f, weeklyBody("tfacc-i", f.Username, "true", "")),
 			ResourceName:  scheduledAddr,
@@ -556,20 +528,18 @@ func TestTaskScheduledScriptDestroy(t *testing.T) {
 	var id int64
 
 	resource.UnitTest(t, resource.TestCase{
-		CheckDestroy: scheduledGone(f, "tfacc-del"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             scheduledGone(f, "tfacc-del"),
 		Steps: []resource.TestStep{
 			{
-				ProtoV6ProviderFactories: factories(f, "scripts"),
-				Config:                   config,
-				Check:                    func(*terraform.State) error { id = f.ScheduledTaskIDs("tfacc-del")[0]; return nil },
+				Config: config,
+				Check:  func(*terraform.State) error { id = f.ScheduledTaskIDs("tfacc-del")[0]; return nil },
 			},
 			{
-				// Another task under the id is never deleted, and destroying
-				// needs no opt-in.
-				ProtoV6ProviderFactories: factories(f),
-				PreConfig:                func() { f.RenameScheduledTask(id, "tfacc-stranger") },
-				Config:                   acctest.FakeConfig(f, ""),
-				ExpectError:              regexp.MustCompile(`replaced outside Terraform`),
+				// Another task under the id is never deleted.
+				PreConfig:   func() { f.RenameScheduledTask(id, "tfacc-stranger") },
+				Config:      acctest.FakeConfig(f, ""),
+				ExpectError: regexp.MustCompile(`replaced outside Terraform`),
 			},
 			{
 				// A delete whose reply was lost is read back, not sent
@@ -578,8 +548,7 @@ func TestTaskScheduledScriptDestroy(t *testing.T) {
 					f.RenameScheduledTask(id, "tfacc-del")
 					f.FailAfterOnce("SYNO.Core.TaskScheduler.delete", 117)
 				},
-				ProtoV6ProviderFactories: factories(f),
-				Config:                   acctest.FakeConfig(f, ""),
+				Config: acctest.FakeConfig(f, ""),
 			},
 		},
 	})
@@ -596,7 +565,7 @@ func TestTaskScheduledScriptDestroyGone(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: scheduledConfig(f, weeklyBody("tfacc-gone", f.Username, "true", ""))},
 			{
@@ -605,6 +574,48 @@ func TestTaskScheduledScriptDestroyGone(t *testing.T) {
 				},
 				Config: acctest.FakeConfig(f, ""),
 				Check:  scheduledGone(f, "tfacc-gone"),
+			},
+		},
+	})
+}
+
+// DSM stores the numbers of a schedule unchecked, so any are written: hour 24,
+// a 7-minute repeat, both repeats, a last hour off the repeat grid.
+func TestTaskScheduledScriptAnyScheduleNumbers(t *testing.T) {
+	t.Parallel()
+
+	f := taskFake(t)
+
+	stored := func(want string) resource.TestCheckFunc {
+		return scheduledIs(f, "tfacc-any", func(task map[string]any) error {
+			s := scheduleOf(task)
+			if got := fmt.Sprint(s["hour"], s["minute"], s["repeat_min"], s["repeat_hour"], s["last_work_hour"]); got != want {
+				return fmt.Errorf("hour, minute, repeats and last hour = %s, want %s", got, want)
+			}
+
+			return nil
+		})
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             scheduledGone(f, "tfacc-any"),
+		Steps: []resource.TestStep{
+			{
+				Config: scheduledConfig(f, scheduleBody("tfacc-any", f.Username, `    frequency            = "daily"
+    hour                 = 24
+    minute               = 5
+    repeat_every_minutes = 7
+    repeat_every_hours   = 2
+    repeat_until_hour    = 24`)),
+				Check: stored("24 5 7 2 24"),
+			},
+			{
+				Config: scheduledConfig(f, scheduleBody("tfacc-any", f.Username, `    frequency          = "daily"
+    hour               = 20
+    repeat_every_hours = 4
+    repeat_until_hour  = 23`)),
+				Check: stored("20 0 0 4 23"),
 			},
 		},
 	})
@@ -619,7 +630,7 @@ func TestTaskScheduledScriptOddSchedule(t *testing.T) {
 	var id int64
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             scheduledGone(f, "tfacc-odd"),
 		Steps: []resource.TestStep{
 			{Config: config, Check: func(*terraform.State) error { id = f.ScheduledTaskIDs("tfacc-odd")[0]; return nil }},
@@ -656,20 +667,6 @@ func TestTaskScheduledScriptOddSchedule(t *testing.T) {
 	})
 }
 
-func TestTaskOptInMustBeBoolean(t *testing.T) {
-	t.Parallel()
-
-	f := taskFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, "SYNOLOGY_ALLOW_SCRIPT_TASKS", "maybe")),
-		Steps: []resource.TestStep{{
-			Config:      scheduledConfig(f, weeklyBody("tfacc-b", f.Username, "true", "")),
-			ExpectError: regexp.MustCompile(`SYNOLOGY_ALLOW_SCRIPT_TASKS="maybe" is not a boolean`),
-		}},
-	})
-}
-
 // A script known only at apply is checked again before it is sent: DSM loses a
 // task whose script is far too long.
 func TestTaskScheduledScriptTooLongAtApply(t *testing.T) {
@@ -678,7 +675,7 @@ func TestTaskScheduledScriptTooLongAtApply(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config: acctest.FakeConfig(f, `
 resource "terraform_data" "long" {

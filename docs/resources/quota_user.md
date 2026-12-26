@@ -3,12 +3,12 @@
 page_title: "synology_quota_user Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The quota of one local user on one shared folder on a btrfs volume (Control Panel > User > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). The quota is refused for admin and the account the provider signs in with, as DSM's dialog masks it for administrators. Quotas on whole ext4 volumes are not managed.
+  The quota of one local user on one shared folder on a btrfs volume (Control Panel > User > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). Quotas on whole ext4 volumes are not managed.
 ---
 
 # synology_quota_user (Resource)
 
-The quota of one local user on one shared folder on a btrfs volume (Control Panel > User > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). The quota is refused for `admin` and the account the provider signs in with, as DSM's dialog masks it for administrators. Quotas on whole ext4 volumes are not managed.
+The quota of one local user on one shared folder on a btrfs volume (Control Panel > User > Edit > Quota). Creating refuses a quota DSM already has (import it instead). Destroying removes the quota (DSM's 0, no limit). Quotas on whole ext4 volumes are not managed.
 
 ## Example Usage
 

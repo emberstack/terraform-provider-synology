@@ -2,6 +2,7 @@ package region_test
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -20,8 +21,8 @@ func contract(t *testing.T, c *client.Client) {
 	ctx := context.Background()
 
 	tm, err := region.GetTime(ctx, c)
-	if err != nil || tm.Mode == nil || tm.Server == nil || tm.Timezone == nil || tm.DateFormat == nil || tm.TimeFormat == nil {
-		t.Fatalf("get time = %+v, %v", tm, err)
+	if err != nil || tm.Mode == nil || tm.Timezone == nil || tm.DateFormat == nil || tm.TimeFormat == nil {
+		t.Fatalf("get time = %+v, %v; want every field", tm, err)
 	}
 
 	zones, err := region.ListZones(ctx, c)
@@ -30,28 +31,36 @@ func contract(t *testing.T, c *client.Client) {
 	}
 
 	if *tm.Mode == region.ModeNTP {
-		if err := region.SetTime(ctx, c, *tm.Timezone, *tm.Server, *tm.DateFormat, *tm.TimeFormat); err != nil {
+		if err := region.SetTime(ctx, c, tm); err != nil {
 			t.Errorf("set time: %v", err)
+		}
+
+		zone := "tfacc-nowhere"
+		nowhere := tm
+		nowhere.Timezone = &zone
+
+		if err := region.SetTime(ctx, c, nowhere); client.ErrorCode(err) != region.CodeNoSuchZone {
+			t.Errorf("set time with an unknown zone answered %v, want code %d", err, region.CodeNoSuchZone)
 		}
 	} else {
 		t.Logf("DSM keeps time manually; NTP set skipped")
 	}
 
 	f, err := region.GetFormat(ctx, c)
-	if err != nil || dsmtest.Str(f.Date) != *tm.DateFormat || dsmtest.Str(f.Time) != *tm.TimeFormat {
-		t.Errorf("get format = %+v, %v; want the formats NTP get answers", f, err)
+	if err != nil || !reflect.DeepEqual(f, region.Format{Date: tm.DateFormat, Time: tm.TimeFormat}) {
+		t.Errorf("get format = %s, %s, %v; want the formats NTP get answers", dsmtest.Str(f.Date), dsmtest.Str(f.Time), err)
 	}
 
-	if err := region.SetFormat(ctx, c, region.Format{Date: f.Date}, f); err != nil {
+	if err := region.SetFormat(ctx, c, f); err != nil {
 		t.Errorf("set format: %v", err)
 	}
 
 	l, err := region.GetLanguage(ctx, c)
-	if err != nil || l.Display == nil || l.Notification == nil || l.Codepage == nil {
-		t.Fatalf("get language = %+v, %v", l, err)
+	if err != nil {
+		t.Fatalf("get language: %v", err)
 	}
 
-	if err := region.SetLanguage(ctx, c, region.Language{Codepage: l.Codepage}, l); err != nil {
+	if err := region.SetLanguage(ctx, c, l); err != nil {
 		t.Errorf("set language: %v", err)
 	}
 
@@ -64,8 +73,9 @@ func contract(t *testing.T, c *client.Client) {
 		t.Errorf("set time server: %v", err)
 	}
 
-	if got, err := region.GetTime(ctx, c); err != nil || dsmtest.Str(got.Timezone) != *tm.Timezone || dsmtest.Str(got.Server) != *tm.Server {
-		t.Errorf("after the sets time reads %+v, %v", got, err)
+	if got, err := region.GetTime(ctx, c); err != nil || !reflect.DeepEqual(got, tm) {
+		t.Errorf("after the sets time reads zone %s, server %s, formats %s and %s, %v; want what it read before",
+			dsmtest.Str(got.Timezone), dsmtest.Str(got.Server), dsmtest.Str(got.DateFormat), dsmtest.Str(got.TimeFormat), err)
 	}
 }
 

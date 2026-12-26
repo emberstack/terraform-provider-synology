@@ -25,16 +25,18 @@ type Container struct {
 	StartedAt string
 	// Status is Docker's State.Status, such as running, exited or created.
 	Status string
-	// IsPackage marks a container a DSM package runs; Container Manager does
-	// not let anyone start or stop it.
+	// IsPackage marks a container a DSM package runs. Container Manager's UI
+	// offers no power buttons for it; what the API answers to a start, stop or
+	// restart of one is not recorded.
 	IsPackage bool
 	// Project is the compose project the container belongs to, or "".
 	Project string
 }
 
 // Containers returns every container, compose-made ones included, sorted by
-// name. The list must be complete: absence is decided from it, never from
-// get, which answers 117 (busy) for a name that does not exist.
+// name. The list must be complete: absence is decided from it, never from the
+// answer to a start, stop, restart or signal, which is 117 (busy) for a name
+// that does not exist.
 func Containers(ctx context.Context, c *client.Client) ([]Container, error) {
 	var data json.RawMessage
 
@@ -81,9 +83,9 @@ func Containers(ctx context.Context, c *client.Client) ([]Container, error) {
 		}
 
 		out = append(out, Container{
-			ID: *id, Name: *name, Image: str(image), ImageID: str(o.String("ImageID")),
-			Running: *state.Running, StartedAt: str(state.StartedAt), Status: str(state.Status),
-			IsPackage: truth(o.Bool("is_package")), Project: labels["com.docker.compose.project"],
+			ID: *id, Name: *name, Image: dsm.Deref(image), ImageID: dsm.Deref(o.String("ImageID")),
+			Running: *state.Running, StartedAt: dsm.Deref(state.StartedAt), Status: dsm.Deref(state.Status),
+			IsPackage: dsm.IsTrue(o.Bool("is_package")), Project: labels["com.docker.compose.project"],
 		})
 	}
 

@@ -73,7 +73,7 @@ var SharingLinks = Kind{
 var ISOMounts = Kind{
 	Name: "ISO mount",
 	Names: func(ctx context.Context, c *client.Client) ([]string, error) {
-		mounts, err := dsmfilestation.ListMounts(ctx, c)
+		mounts, err := dsmfilestation.ListISOMounts(ctx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +81,7 @@ var ISOMounts = Kind{
 		var names []string
 
 		for _, m := range mounts.ISO {
-			if p, ok := mountNASPath(m.MountPoint); ok {
+			if p, ok := dsmfilestation.NASPath(m.MountPoint); ok {
 				names = append(names, strings.TrimPrefix(p, "/"))
 			}
 		}
@@ -92,32 +92,17 @@ var ISOMounts = Kind{
 		return dsmfilestation.Unmount(ctx, c, "/"+name)
 	},
 	Find: func(ctx context.Context, c *client.Client, name string) (bool, error) {
-		mounts, err := dsmfilestation.ListMounts(ctx, c)
+		mounts, err := dsmfilestation.ListISOMounts(ctx, c)
 		if err != nil {
 			return false, err
 		}
 
 		for _, m := range mounts.ISO {
-			if p, ok := mountNASPath(m.MountPoint); ok && p == "/"+name {
+			if p, ok := dsmfilestation.NASPath(m.MountPoint); ok && p == "/"+name {
 				return true, nil
 			}
 		}
 
 		return false, nil
 	},
-}
-
-// mountNASPath turns DSM's /volumeN/share/... into /share/....
-func mountNASPath(volumePath string) (string, bool) {
-	rest, ok := strings.CutPrefix(volumePath, "/volume")
-	if !ok {
-		return "", false
-	}
-
-	i := strings.Index(rest, "/")
-	if i < 1 {
-		return "", false
-	}
-
-	return rest[i:], client.CheckNASPath(rest[i:]) == ""
 }

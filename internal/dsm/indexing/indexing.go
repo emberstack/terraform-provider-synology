@@ -22,7 +22,8 @@ const (
 	ModeSchedule = "schedule"
 )
 
-// Folder is one indexed media folder. Path is always set.
+// Folder is one indexed media folder. Path is always set; another field DSM did
+// not return holds its zero value and is named in Missing.
 type Folder struct {
 	// Path is the folder's NAS path, such as /photo/2026.
 	Path string
@@ -33,6 +34,9 @@ type Folder struct {
 	Default bool
 	// Exists is false for a folder that is gone from the shared folder.
 	Exists *bool
+	// Missing names the fields a write sends back that DSM's reply lacked.
+	// CheckFolders refuses such a folder.
+	Missing []string
 }
 
 // GetFolders returns the indexed folders, in DSM's order.
@@ -60,21 +64,28 @@ func GetFolders(ctx context.Context, c *client.Client) ([]Folder, error) {
 			return nil, &client.UnexpectedReplyError{API: apiFolder, Method: MethodFolderGet.Name, What: "a folder lacks its path"}
 		}
 
-		f := Folder{Path: *p, Exists: o.Bool("exist"), Types: []string{}}
+		f := Folder{Path: *p, Types: []string{}, Exists: o.Bool("exist")}
 
-		if n := o.String("name"); n != nil {
-			f.Name = *n
+		if name := o.String("name"); name != nil {
+			f.Name = *name
+		} else {
+			f.Missing = append(f.Missing, "name")
 		}
 
-		if d := o.Bool("default"); d != nil {
-			f.Default = *d
+		var types []string
+		if raw, ok := o["types"]; ok && json.Unmarshal(raw, &types) == nil && types != nil {
+			slices.Sort(types)
+			f.Types = types
+		} else {
+			f.Missing = append(f.Missing, "types")
 		}
 
-		if raw, ok := o["types"]; ok {
-			_ = json.Unmarshal(raw, &f.Types)
+		if isDefault := o.Bool("default"); isDefault != nil {
+			f.Default = *isDefault
+		} else {
+			f.Missing = append(f.Missing, "default")
 		}
 
-		slices.Sort(f.Types)
 		folders = append(folders, f)
 	}
 
@@ -85,7 +96,8 @@ func GetFolders(ctx context.Context, c *client.Client) ([]Folder, error) {
 type Schedule struct {
 	// Mode is "always" or "schedule".
 	Mode *string
-	// Days are the days indexing runs, 0 (Sunday) to 6, sorted.
+	// Days are the days indexing runs, 0 (Sunday) to 6, sorted; empty, not
+	// nil, when DSM returned a week with no day on.
 	Days []int64
 	// StartHour is when indexing starts, 0-23.
 	StartHour *int64
@@ -100,10 +112,12 @@ func GetSchedule(ctx context.Context, c *client.Client) (Schedule, error) {
 		return Schedule{}, err
 	}
 
-	s := Schedule{Mode: o.String("mode"), Duration: o.Int("duration"), Days: []int64{}}
+	s := Schedule{Mode: o.String("mode"), Duration: o.Int("duration")}
 
 	var week []bool
-	if raw, ok := o["week"]; ok && json.Unmarshal(raw, &week) == nil {
+	if raw, ok := o["week"]; ok && json.Unmarshal(raw, &week) == nil && week != nil {
+		s.Days = []int64{}
+
 		for i, on := range week {
 			if on {
 				s.Days = append(s.Days, int64(i))

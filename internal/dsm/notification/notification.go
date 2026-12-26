@@ -65,20 +65,17 @@ func GetMail(ctx context.Context, c *client.Client) (Mail, error) {
 // and headers may carry tokens and are not modelled. ID and Name are always
 // set.
 type Webhook struct {
-	ID           int64
-	Name         string
-	Type         *string
-	TemplateID   *int64
-	Method       *string
-	ContentType  *string
-	Interval     *int64
-	Prefix       *string
-	DefaultLang  *bool
-	TemplateName *string
+	ID          int64
+	Name        string
+	Type        *string
+	TemplateID  *int64
+	Method      *string
+	ContentType *string
+	Interval    *int64
+	Prefix      *string
+	DefaultLang *bool
 	// Body is the request body DSM sends (req_param), empty unless the
-	// method is post. It may carry a token: callers compare it with what
-	// they sent and never put it in a diagnostic. The resource stores it in
-	// state only when an update reads back another body than the one sent.
+	// method is post. It may carry a token: never put it in a diagnostic.
 	Body *string
 }
 
@@ -121,17 +118,16 @@ func ListWebhooks(ctx context.Context, c *client.Client) ([]Webhook, error) {
 		}
 
 		hooks = append(hooks, Webhook{
-			ID:           *id,
-			Name:         *name,
-			Type:         config.String("type"),
-			TemplateID:   o.Int("template_id"),
-			TemplateName: o.String("template_name"),
-			Method:       config.String("req_method"),
-			ContentType:  contentType(config.String("req_header")),
-			Interval:     config.Int("interval"),
-			Prefix:       config.String("prefix"),
-			DefaultLang:  config.Bool("use_default_lang"),
-			Body:         config.String("req_param"),
+			ID:          *id,
+			Name:        *name,
+			Type:        config.String("type"),
+			TemplateID:  o.Int("template_id"),
+			Method:      config.String("req_method"),
+			ContentType: contentType(config.String("req_header")),
+			Interval:    config.Int("interval"),
+			Prefix:      config.String("prefix"),
+			DefaultLang: config.Bool("use_default_lang"),
+			Body:        config.String("req_param"),
 		})
 	}
 
@@ -209,10 +205,13 @@ func Events(ctx context.Context, c *client.Client) ([]string, error) {
 // Template is a rule template: which events a notification channel sends.
 // ID and Name are always set.
 type Template struct {
-	ID      int64
-	Name    string
+	ID   int64
+	Name string
+	// BuiltIn is whether the template is one of DSM's own. The provider treats
+	// both alike; the acceptance tests' sweep and the contract read it.
 	BuiltIn bool
-	// Enabled are the tags of the events it sends, sorted; only Get fills it.
+	// Enabled are the tags of the events it sends, sorted; only GetTemplate
+	// fills it.
 	Enabled []string
 }
 
@@ -271,9 +270,22 @@ func GetTemplate(ctx context.Context, c *client.Client, id int64) (Template, boo
 		return Template{}, false, nil
 	}
 
+	t := list[i]
+
+	t.Enabled, err = TemplateEvents(ctx, c, id)
+	if err != nil {
+		return Template{}, false, err
+	}
+
+	return t, true, nil
+}
+
+// TemplateEvents returns the tags of the events the template with id sends,
+// sorted.
+func TemplateEvents(ctx context.Context, c *client.Client, id int64) ([]string, error) {
 	var top dsm.Object
 	if err := c.Call(ctx, MethodTemplateGet, client.Params{"template_id": id}, &top); err != nil {
-		return Template{}, false, err
+		return nil, err
 	}
 
 	raw, ok := top["All"]
@@ -283,22 +295,20 @@ func GetTemplate(ctx context.Context, c *client.Client, id int64) (Template, boo
 
 	items, err := dsm.DecodeArray(MethodTemplateGet, raw)
 	if err != nil {
-		return Template{}, false, err
+		return nil, err
 	}
 
-	t := list[i]
-	t.Enabled = []string{}
+	enabled := []string{}
 
 	for _, o := range items {
 		if tag, on := o.String("tag"), o.Bool("enabled"); tag != nil && on != nil && *on {
-			t.Enabled = append(t.Enabled, *tag)
+			enabled = append(enabled, *tag)
 		}
 	}
 
-	slices.Sort(t.Enabled)
-	t.Enabled = slices.Compact(t.Enabled)
+	slices.Sort(enabled)
 
-	return t, true, nil
+	return slices.Compact(enabled), nil
 }
 
 // Variables are the values DSM puts into notification messages.

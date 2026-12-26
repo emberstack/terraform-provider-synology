@@ -343,7 +343,7 @@ func (f *Fake) shareList(w http.ResponseWriter, form url.Values) {
 
 // ShareApplying makes the next set of a shared folder show a background task
 // for the given number of list reads, as DSM does while it applies a
-// copy-on-write or compression change.
+// copy-on-write or compression change. A create never shows one.
 func (f *Fake) ShareApplying(name string, reads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -45,7 +45,12 @@
           ],
           "changelog": "string",
           "cluster_mode": "string",
-          "conflictpkgs": "mixed",
+          "conflictpkgs": {
+            "*": {
+              "\u003c": "string"
+            },
+            "?": "null"
+          },
           "deppkgs": "null",
           "depsers": "string",
           "desc": "string",
@@ -96,16 +101,28 @@
         {
           "auto_upgrade_from": "string",
           "beta": "bool",
-          "breakpkgs": "mixed|null",
+          "breakpkgs": {
+            "*": {
+              "\u003c": "string",
+              "\u003c=": "string"
+            },
+            "?": "null"
+          },
           "category": [
             "string"
           ],
           "changelog": "string",
           "cluster_mode": "string",
-          "conflictpkgs": "mixed|null",
+          "conflictpkgs": {
+            "*": "mixed|string",
+            "?": "null"
+          },
           "ctl_stop": "string",
           "ctl_uninstall": "string",
-          "deppkgs": "mixed",
+          "deppkgs": {
+            "*": "mixed",
+            "?": "null"
+          },
           "depsers": "string",
           "desc": "string",
           "distributor": "string",
@@ -130,8 +147,14 @@
           "qupgrade": "bool",
           "recent_download_count": "null|number",
           "replace_message": "string",
-          "replaceforcepkgs": "mixed|null",
-          "replacepkgs": "mixed|null",
+          "replaceforcepkgs": {
+            "*": "string",
+            "?": "null"
+          },
+          "replacepkgs": {
+            "*": "string",
+            "?": "null"
+          },
           "sha256": "string",
           "silent_install": "bool",
           "silent_uninstall": "bool",

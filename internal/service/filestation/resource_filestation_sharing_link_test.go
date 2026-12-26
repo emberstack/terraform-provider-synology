@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
@@ -134,7 +136,6 @@ func TestFileStationSharingLink(t *testing.T) {
 				ExpectNonEmptyPlan: true,
 			},
 			{
-				// A public link, deliberately.
 				Config: linkConfig(f, "  public = true"),
 				Check:  resource.TestCheckResourceAttr(name, "public", "true"),
 			},
@@ -154,26 +155,276 @@ func TestFileStationSharingLink(t *testing.T) {
 	})
 }
 
+// A link with no protection set is public, on create and when its protection
+// is taken away, and public follows the protection that is set.
+func TestFileStationSharingLinkWithoutProtection(t *testing.T) {
+	t.Parallel()
+
+	f := fileStationFake(t)
+	f.AddFolder("/tfacc-s/docs")
+	name := "synology_filestation_sharing_link.test"
+	update := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)}}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: linkConfig(f, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectKnownValue(name, tfjsonpath.New("public"), knownvalue.Bool(true)),
+				}},
+				Check: resource.TestCheckResourceAttr(name, "public", "true"),
+			},
+			{Config: linkConfig(f, "  public = true"), PlanOnly: true},
+			{
+				Config:            linkConfig(f, ""),
+				ResourceName:      name,
+				ImportState:       true,
+				ImportStateId:     "/tfacc-s/docs",
+				ImportStateVerify: true,
+			},
+			{
+				Config:           linkConfig(f, "  password_wo = \"one\"\n  password_wo_version = 1"),
+				ConfigPlanChecks: update,
+				Check:            resource.TestCheckResourceAttr(name, "public", "false"),
+			},
+			{Config: linkConfig(f, "  public = false\n  password_wo = \"one\"\n  password_wo_version = 1"), PlanOnly: true},
+			{
+				Config:           linkConfig(f, ""),
+				ConfigPlanChecks: update,
+				Check:            resource.TestCheckResourceAttr(name, "public", "true"),
+			},
+			{
+				// Protected in DSM: the next apply makes it public again.
+				PreConfig:        func() { f.SetLinkProtection(f.LinkIDs()[0], "password") },
+				Config:           linkConfig(f, ""),
+				ConfigPlanChecks: update,
+				Check:            resource.TestCheckResourceAttr(name, "public", "true"),
+			},
+		},
+	})
+}
+
 func TestFileStationSharingLinkRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := fileStationFake(t)
 	f.AddFolder("/tfacc-s/docs")
 
-	for want, body := range map[string]string{
-		`Missing protection`:          ``,
-		`Conflicting protection`:      "  public = true\n  allowed_users = [\"a\"]",
-		`Missing password_wo_version`: `  password_wo = "x"`,
-		`Invalid date`:                "  public = true\n  expires_at = \"2031-01-02\"",
-		`Invalid access limit`:        "  public = true\n  access_limit = 0",
-		`Empty list`:                  `  allowed_users = []`,
+	for _, tc := range []struct{ name, body, want string }{
+		{"not public without protection", `  public = false`, `Conflicting protection`},
+		{"public with accounts", "  public = true\n  allowed_users = [\"a\"]", `Conflicting protection`},
+		{"password with accounts", "  password_wo = \"x\"\n  password_wo_version = 1\n  allowed_groups = [\"a\"]", `Conflicting protection`},
+		{"password without version", `  password_wo = "x"`, `Missing password_wo_version`},
+		{"version without password", "  public = true\n  password_wo_version = 1", `password_wo_version without password_wo`},
+		{"date without time", "  public = true\n  expires_at = \"2031-01-02\"", `Invalid date`},
+		{"one-digit hour", "  public = true\n  expires_at = \"2031-01-02 3:04:05\"", `Invalid date`},
+		{"fractional seconds", "  public = true\n  available_from = \"2031-01-02 03:04:05.5\"", `Invalid date`},
+		{"no access", "  public = true\n  access_limit = 0", `Invalid access limit`},
+		{"access limit too large", "  public = true\n  access_limit = 10000", `Invalid access limit`},
+		{"no accounts", `  allowed_users = []`, `Empty list`},
 	} {
-		t.Run(want, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: acctest.FakeFactories(f),
-				Steps:                    []resource.TestStep{{Config: linkConfig(f, body), PlanOnly: true, ExpectError: regexp.MustCompile(want)}},
+				Steps:                    []resource.TestStep{{Config: linkConfig(f, tc.body), PlanOnly: true, ExpectError: regexp.MustCompile(tc.want)}},
+			})
+		})
+	}
+}
+
+// A protection known only at apply can still turn out null, so at plan it
+// neither conflicts with the one that is set nor counts as missing.
+func TestFileStationSharingLinkUnknownProtection(t *testing.T) {
+	t.Parallel()
+
+	const folder = `
+resource "synology_filestation_folder" "x" {
+  path                = "/tfacc-s/x"
+  deletion_protection = false
+}
+`
+
+	for _, tc := range []struct{ name, body, users, public string }{
+		{"password unset", `
+  password_wo   = synology_filestation_folder.x.created_time == "" ? "x" : null
+  allowed_users = ["admin"]`, "1", "false"},
+		{"accounts set", `
+  allowed_users = synology_filestation_folder.x.created_time == "" ? null : ["admin"]`, "1", "false"},
+		{"accounts unset, nothing else", `
+  allowed_users = synology_filestation_folder.x.created_time == "" ? ["admin"] : null`, "0", "true"},
+		{"accounts unset", `
+  allowed_users = synology_filestation_folder.x.created_time == "" ? ["admin"] : null
+  public        = true`, "0", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/docs")
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config: linkConfig(f, tc.body) + folder,
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("synology_filestation_sharing_link.test", "allowed_users.#", tc.users),
+						resource.TestCheckResourceAttr("synology_filestation_sharing_link.test", "public", tc.public),
+					),
+				}},
+			})
+		})
+	}
+}
+
+// A contradiction only the apply can see is refused before anything is sent: a
+// password without its version would otherwise make a public link.
+func TestFileStationSharingLinkContradictionKnownAtApply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, body, want string }{
+		{"password without version", `
+  password_wo = synology_filestation_folder.x.created_time == "" ? null : "x"`, `Missing password_wo_version`},
+		{"two protections", `
+  allowed_users = synology_filestation_folder.x.created_time == "" ? null : ["admin"]
+  public        = true`, `Conflicting protection`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/docs")
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config: linkConfig(f, tc.body) + `
+resource "synology_filestation_folder" "x" {
+  path                = "/tfacc-s/x"
+  deletion_protection = false
+}
+`,
+					ExpectError: regexp.MustCompile(tc.want),
+				}},
+			})
+
+			if n := f.Calls("SYNO.FileStation.Sharing.create"); n != 0 {
+				t.Errorf("%d creates were sent, want 0", n)
+			}
+		})
+	}
+}
+
+func TestFileStationSharingLinkToAMissingPath(t *testing.T) {
+	t.Parallel()
+
+	f := fileStationFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps:                    []resource.TestStep{{Config: linkConfig(f, "  public = true"), ExpectError: regexp.MustCompile(`Path is missing`)}},
+	})
+
+	if n := f.Calls("SYNO.FileStation.Sharing.create"); n != 0 {
+		t.Errorf("%d creates were sent, want 0", n)
+	}
+}
+
+func TestFileStationSharingLinkImportRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, id, want string }{
+		{"not absolute", "tfacc-s/docs", `(?s)Invalid import path.*path\s+to\s+import`},
+		{"several links", "/tfacc-s/docs", `Several sharing links`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/docs")
+			f.AddLink("/tfacc-s/docs")
+			f.AddLink("/tfacc-s/docs")
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{{
+					Config:        linkConfig(f, "  public = true"),
+					ResourceName:  "synology_filestation_sharing_link.test",
+					ImportState:   true,
+					ImportStateId: tc.id,
+					ExpectError:   regexp.MustCompile(tc.want),
+				}},
+			})
+		})
+	}
+}
+
+// DSM answers an edit of a missing link with success, so an update planned
+// without a refresh reads the link first and sends nothing.
+func TestFileStationSharingLinkMissingOnUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := fileStationFake(t)
+	f.AddFolder("/tfacc-s/docs")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		Steps: []resource.TestStep{
+			{Config: linkConfig(f, "  public = true")},
+			{
+				PreConfig:   func() { f.RemoveLink(f.LinkIDs()[0]) },
+				Config:      linkConfig(f, "  public = true\n  access_limit = 5"),
+				ExpectError: regexp.MustCompile(`Sharing link is missing on DSM`),
+			},
+		},
+	})
+
+	if n := f.Calls("SYNO.FileStation.Sharing.edit"); n != 0 {
+		t.Errorf("%d edits were sent, want 0", n)
+	}
+}
+
+// A link DSM made but whose read-back failed, or does not show it, is saved
+// as tainted, not lost: the next apply deletes it and makes another.
+func TestFileStationSharingLinkUnread(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		// after runs once DSM made the link.
+		after func(*dsmfake.Fake)
+		want  string
+	}{
+		{"list failed", func(f *dsmfake.Fake) { f.FailOnce("SYNO.FileStation.Sharing.list", 407) }, `(?s)Reading DSM sharing link after create.*saved\s+as\s+tainted`},
+		{"not listed", func(f *dsmfake.Fake) { f.RemoveLink(f.LinkIDs()[0]) }, `(?s)DSM accepted the link, but did not show it.*saved\s+as\s+tainted`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			f.AddFolder("/tfacc-s/docs")
+			f.AfterOnce("SYNO.FileStation.Sharing.create", func() { tc.after(f) })
+
+			config := linkConfig(f, "  public = true")
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: config, ExpectError: regexp.MustCompile(tc.want)},
+					{
+						Config: config,
+						Check: func(*terraform.State) error {
+							if ids := f.LinkIDs(); len(ids) != 1 || f.Calls("SYNO.FileStation.Sharing.create") != 2 {
+								return fmt.Errorf("%d links after %d creates, want 1 after 2", len(ids), f.Calls("SYNO.FileStation.Sharing.create"))
+							}
+
+							return nil
+						},
+					},
+				},
 			})
 		})
 	}

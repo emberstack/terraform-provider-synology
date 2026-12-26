@@ -37,25 +37,37 @@ func certificateAttributes() map[string]schema.Attribute {
 		"renewable":      flag("Whether DSM can renew it, as for Let's Encrypt certificates."),
 		"user_deletable": flag("Whether DSM lets it be deleted."),
 		"services": schema.ListNestedAttribute{
-			Description: "The services the certificate serves.",
-			Computed:    true,
-			NestedObject: schema.NestedAttributeObject{
-				Attributes: map[string]schema.Attribute{
-					"subscriber":   str("The service's subscriber, such as `ReverseProxy`."),
-					"service":      str("The service, such as a reverse proxy rule's id."),
-					"display_name": str("The service's name, as DSM shows it."),
-				},
-			},
+			Description:  "The services the certificate serves.",
+			Computed:     true,
+			NestedObject: schema.NestedAttributeObject{Attributes: serviceAttributes()},
 		},
 	}
 }
 
-var certificateTypes = map[string]attr.Type{
-	"id": types.StringType, "description": types.StringType, "common_name": types.StringType, "issuer_common_name": types.StringType,
-	"signature_algorithm": types.StringType, "not_before": types.StringType, "not_after": types.StringType,
-	"subject_alternative_names": types.ListType{ElemType: types.StringType},
-	"is_default":                types.BoolType, "is_broken": types.BoolType, "renewable": types.BoolType, "user_deletable": types.BoolType,
-	"services": types.ListType{ElemType: types.ObjectType{AttrTypes: serviceTypes}},
+// serviceAttributes are what both data sources show of a service. The
+// resource's schema lists the same ones.
+func serviceAttributes() map[string]schema.Attribute {
+	str := func(d string) schema.StringAttribute { return schema.StringAttribute{Description: d, Computed: true} }
+
+	return map[string]schema.Attribute{
+		"subscriber":   str("The service's subscriber, such as `ReverseProxy`."),
+		"service":      str("The service, such as a reverse proxy rule's id."),
+		"display_name": str("The service's name, as DSM shows it."),
+	}
+}
+
+var (
+	certificateTypes = attributeTypes(certificateAttributes())
+	serviceTypes     = attributeTypes(serviceAttributes())
+)
+
+func attributeTypes(attrs map[string]schema.Attribute) map[string]attr.Type {
+	out := make(map[string]attr.Type, len(attrs))
+	for name, a := range attrs {
+		out[name] = a.GetType()
+	}
+
+	return out
 }
 
 func certificateValues(c dsmcertificate.Certificate, diags *diag.Diagnostics) map[string]attr.Value {

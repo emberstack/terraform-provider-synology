@@ -3,12 +3,12 @@
 page_title: "synology_group Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A local DSM group (Control Panel > User & Group > Group). Membership is managed by synology_group_members. Creating refuses a group that already exists (import it instead), renaming is refused, the built-in groups administrators, users and http are never deleted, and deletion_protection guards the rest.
+  A local DSM group (Control Panel > User & Group > Group). Membership is managed by synology_group_members. Creating refuses a group that already exists (import it instead), and renaming is refused.
 ---
 
 # synology_group (Resource)
 
-A local DSM group (Control Panel > User & Group > Group). Membership is managed by `synology_group_members`. Creating refuses a group that already exists (import it instead), renaming is refused, the built-in groups `administrators`, `users` and `http` are never deleted, and `deletion_protection` guards the rest.
+A local DSM group (Control Panel > User & Group > Group). Membership is managed by `synology_group_members`. Creating refuses a group that already exists (import it instead), and renaming is refused.
 
 ## Example Usage
 

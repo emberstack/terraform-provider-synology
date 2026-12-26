@@ -101,7 +101,6 @@ func TestDelegatedRolesReplacedGroupHoldsRoles(t *testing.T) {
 				},
 				Config:      rolesConfig(f, "group", "tfacc-g", "shared_folder"),
 				ExpectError: regexp.MustCompile(`already holds login`),
-				Check:       dsmRoles(f, "group", "tfacc-g", "login"),
 			},
 		},
 	})
@@ -126,7 +125,7 @@ func TestDelegatedRolesReplacedAfterPlan(t *testing.T) {
 				// The plan reads the user list once, the apply again.
 				PreConfig:   func() { f.ReplaceUserOnRead(2, "tfacc-u") },
 				Config:      rolesConfig(f, "user", "tfacc-u", "service", "local_account"),
-				ExpectError: regexp.MustCompile(`(?s)User was replaced outside Terraform.*terraform plan again`),
+				ExpectError: regexp.MustCompile(`(?s)User was replaced outside Terraform.*terraform\s+plan\s+again`),
 			},
 			{
 				// The next plan forgets the old roles and creates them.

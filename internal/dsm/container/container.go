@@ -84,11 +84,6 @@ func (p Project) StatusIs(statuses ...string) bool {
 	return p.Status != nil && slices.Contains(statuses, *p.Status)
 }
 
-// Package reports whether a DSM package made the project.
-func (p Project) Package() bool {
-	return p.IsPackage != nil && *p.IsPackage
-}
-
 // decode reads one project of a reply of m. The id and name bind state, so
 // they must be there. Every project read registers its id with the write
 // guard under its name.
@@ -300,7 +295,7 @@ func (f Folder) ComposeName() string {
 
 // ShareInfo reads the compose file of the folder at sharePath, such as
 // /docker/app. A folder that does not exist reads as one without a compose
-// file; a shared folder that does not exist answers CodeNoLog.
+// file; a shared folder that does not exist answers CodeShareMissing.
 func ShareInfo(ctx context.Context, c *client.Client, sharePath string) (Folder, error) {
 	var data struct {
 		ComposePath *string `json:"compose_path"`
@@ -389,8 +384,8 @@ func ExitCode(log string) (int, bool) {
 	return n, err == nil
 }
 
-// ActionError is a build, start or stop that failed, with the end of the
-// output compose wrote. The output is the user's own compose run (image
+// ActionError is a build, start or stop of a project that failed, with the end
+// of the output compose wrote. The output is the user's own compose run (image
 // pulls, container starts and their errors), so it is shown as it is: the one
 // diagnostic that carries DSM text. Withheld marks an action whose output is
 // not shown at all, for a compose file the provider never sees, which may hold

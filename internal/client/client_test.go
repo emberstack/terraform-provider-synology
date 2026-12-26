@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
-	"github.com/emberstack/terraform-provider-synology/internal/dsm/share"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
@@ -31,7 +30,48 @@ func newClient(t *testing.T, cfg client.Config) *client.Client {
 		t.Fatalf("New: %v", err)
 	}
 
+	// Signed out before the server it talks to stops: cleanups run last first.
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+
 	return c
+}
+
+// thingAPI is a synthetic API: its list needs a session, as almost every method
+// the provider calls does, and depends on no family.
+const thingAPI = "SYNO.Test.Thing"
+
+var thingList = client.Method{API: thingAPI, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
+
+// thingFake is a fake DSM that serves thingAPI.
+func thingFake(t *testing.T) *dsmfake.Fake {
+	t.Helper()
+
+	f := dsmfake.New(t)
+	f.AddAPI(thingAPI, dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
+		func(*dsmfake.Fake, dsmfake.Request) (any, int) {
+			return map[string]any{"things": []map[string]any{{"name": "thing-7d1e", "uuid": "uuid-7d1e", "hidden": true}}}, 0
+		})
+
+	return f
+}
+
+// listThings returns the names of the things DSM has.
+func listThings(ctx context.Context, c *client.Client) ([]string, error) {
+	var reply struct {
+		Things []struct {
+			Name string `json:"name"`
+		} `json:"things"`
+	}
+	if err := c.Call(ctx, thingList, nil, &reply); err != nil {
+		return nil, err
+	}
+
+	var names []string
+	for _, thing := range reply.Things {
+		names = append(names, thing.Name)
+	}
+
+	return names, nil
 }
 
 func fakeClient(t *testing.T, f *dsmfake.Fake) *client.Client {
@@ -48,10 +88,13 @@ func fakeClient(t *testing.T, f *dsmfake.Fake) *client.Client {
 func TestEndpointValidation(t *testing.T) {
 	cases := map[string]string{
 		"":                                 "endpoint is required",
-		"http://nas.example.com:5000":      "must use https",
+		"ftp://nas.example.com":            "must start with https:// or http://",
+		"nas.example.com:5001":             "must start with https:// or http://",
 		"https://":                         "has no host",
 		"https://nas.example.com:5001/x":   "origin only",
 		"https://nas.example.com:5001?a=b": "origin only",
+		"https://nas.example.com:5001?":    "origin only",
+		"https://nas.example.com:5001#a":   "origin only",
 		"https://user:pw@nas.example.com":  "must not contain credentials",
 	}
 
@@ -62,18 +105,25 @@ func TestEndpointValidation(t *testing.T) {
 		}
 	}
 
+	for _, endpoint := range []string{"https://nas.example.com:5001", "https://nas.example.com/", "http://nas.example.com:5000"} {
+		if err := client.CheckEndpoint(endpoint); err != nil {
+			t.Errorf("CheckEndpoint(%q) = %v", endpoint, err)
+		}
+	}
 }
 
-// A malformed endpoint with userinfo must not be echoed: Go's parse error
-// quotes the whole input.
-func TestEndpointParseErrorDoesNotEchoInput(t *testing.T) {
-	_, err := client.New(client.Config{Endpoint: "https://admin:" + canary + "%zz@nas.example.com"})
-	if err == nil {
-		t.Fatal("expected an error")
-	}
+// An endpoint that carries userinfo must not be echoed: Go's parse error quotes
+// the whole input, and without a scheme the user name reads as one.
+func TestEndpointErrorDoesNotEchoInput(t *testing.T) {
+	for _, endpoint := range []string{"https://admin:" + canary + "%zz@nas.example.com", "admin:" + canary + "@nas.example.com"} {
+		err := client.CheckEndpoint(endpoint)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
 
-	if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), "admin") {
-		t.Fatalf("error echoes the endpoint: %v", err)
+		if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), "admin") {
+			t.Errorf("error echoes the endpoint: %v", err)
+		}
 	}
 }
 
@@ -91,7 +141,7 @@ func TestTLSVerifiedByDefault(t *testing.T) {
 	_, err := c.APIInfo(context.Background(), nil)
 
 	var transportErr *client.TransportError
-	if !errors.As(err, &transportErr) || transportErr.Cause != "x509-unknown-authority" {
+	if !errors.As(err, &transportErr) || transportErr.Cause != client.CauseUnknownAuthority {
 		t.Fatalf("error = %v, want an x509-unknown-authority TransportError", err)
 	}
 }
@@ -151,7 +201,7 @@ func TestRedirectIsNeverFollowed(t *testing.T) {
 	t.Cleanup(target.Close)
 
 	f := dsmfake.New(t)
-	f.RedirectTo = target.URL + "/webapi/entry.cgi"
+	f.SetRedirect(target.URL + "/webapi/entry.cgi")
 	c := fakeClient(t, f)
 
 	_, err := c.APIInfo(context.Background(), nil)
@@ -186,7 +236,7 @@ func TestAttemptTimeout(t *testing.T) {
 	_, err := c.APIInfo(context.Background(), nil)
 
 	var transportErr *client.TransportError
-	if !errors.As(err, &transportErr) || !transportErr.Timeout {
+	if !errors.As(err, &transportErr) || transportErr.Cause != client.CauseTimeout {
 		t.Fatalf("error = %v, want a timeout TransportError", err)
 	}
 }
@@ -250,123 +300,6 @@ func TestEnvelopeDecoding(t *testing.T) {
 	}
 }
 
-func TestLoginIsLazy(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-
-	if _, err := c.APIInfo(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-
-	if f.Logins() != 0 {
-		t.Fatal("reading the API list logged in")
-	}
-
-	f.Shares = []map[string]any{{"name": "media", "vol_path": "/volume1", "desc": "Media", "uuid": "u-1", "hidden": false}}
-
-	for range 3 {
-		shares, err := share.List(context.Background(), c)
-		if err != nil {
-			t.Fatalf("share.List: %v", err)
-		}
-
-		if len(shares) != 1 || *shares[0].Name != "media" || *shares[0].Volume != "/volume1" {
-			t.Fatalf("shares = %+v", shares)
-		}
-	}
-
-	if f.Logins() != 1 {
-		t.Fatalf("logins = %d, want 1", f.Logins())
-	}
-}
-
-func TestReadIsReplayedOnceAfterSessionLoss(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-
-	if _, err := share.List(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-
-	f.FailOnce("SYNO.Core.Share.list", 119)
-
-	if _, err := share.List(context.Background(), c); err != nil {
-		t.Fatalf("share.List after 119: %v", err)
-	}
-
-	if f.Logins() != 2 {
-		t.Fatalf("logins = %d, want 2", f.Logins())
-	}
-}
-
-func TestOtherErrorsAreNotReplayed(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-
-	f.FailOnce("SYNO.Core.Share.list", 105)
-
-	_, err := share.List(context.Background(), c)
-	if client.ErrorCode(err) != 105 {
-		t.Fatalf("error = %v, want code 105", err)
-	}
-
-	if f.Calls("SYNO.Core.Share.list") != 1 {
-		t.Fatalf("calls = %d, want 1", f.Calls("SYNO.Core.Share.list"))
-	}
-}
-
-func TestRejectedSignInIsLatched(t *testing.T) {
-	f := dsmfake.New(t)
-	c := newClient(t, client.Config{
-		Endpoint:           f.URL(),
-		Username:           f.Username,
-		Password:           client.NewSecret("wrong"),
-		InsecureSkipVerify: true,
-	})
-
-	for range 5 {
-		_, err := share.List(context.Background(), c)
-
-		var authErr *client.AuthError
-		if !errors.As(err, &authErr) || authErr.Code != 400 {
-			t.Fatalf("error = %v, want AuthError 400", err)
-		}
-	}
-
-	if f.Logins() != 1 {
-		t.Fatalf("logins = %d, want 1: a rejected password must not be retried", f.Logins())
-	}
-}
-
-func TestTwoFactorAccountsAreRefusedClearly(t *testing.T) {
-	for _, code := range []int{403, 406} {
-		f := dsmfake.New(t)
-		f.LoginCode = code
-		c := fakeClient(t, f)
-
-		_, err := share.List(context.Background(), c)
-		if err == nil || !strings.Contains(err.Error(), "2-factor") {
-			t.Fatalf("code %d: error = %v, want a 2-factor explanation", code, err)
-		}
-	}
-}
-
-func TestMissingCredentials(t *testing.T) {
-	f := dsmfake.New(t)
-	c := newClient(t, client.Config{Endpoint: f.URL(), InsecureSkipVerify: true})
-
-	_, err := share.List(context.Background(), c)
-
-	var configErr *client.ConfigError
-	if !errors.As(err, &configErr) {
-		t.Fatalf("error = %v, want ConfigError", err)
-	}
-
-	if f.Logins() != 0 {
-		t.Fatal("logged in without credentials")
-	}
-}
-
 // TestPasswordNeverInErrors drives every failure path with a canary password
 // and checks no rendering of the error contains it.
 func TestPasswordNeverInErrors(t *testing.T) {
@@ -377,26 +310,36 @@ func TestPasswordNeverInErrors(t *testing.T) {
 
 	scenarios := []scenario{
 		{"wrong password", func(t *testing.T) client.Config {
-			f := dsmfake.New(t)
+			t.Helper()
+
+			f := thingFake(t)
 			return client.Config{Endpoint: f.URL(), Username: f.Username, InsecureSkipVerify: true}
 		}},
 		{"untrusted certificate", func(t *testing.T) client.Config {
-			f := dsmfake.New(t)
+			t.Helper()
+
+			f := thingFake(t)
 			return client.Config{Endpoint: f.URL(), Username: f.Username}
 		}},
 		{"redirect", func(t *testing.T) client.Config {
+			t.Helper()
+
 			target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 			t.Cleanup(target.Close)
-			f := dsmfake.New(t)
-			f.RedirectTo = target.URL
+			f := thingFake(t)
+			f.SetRedirect(target.URL)
 			return client.Config{Endpoint: f.URL(), Username: f.Username, InsecureSkipVerify: true}
 		}},
 		{"timeout", func(t *testing.T) client.Config {
+			t.Helper()
+
 			srv := httptest.NewTLSServer(http.HandlerFunc(slowHandler))
 			t.Cleanup(srv.Close)
 			return client.Config{Endpoint: srv.URL, Username: "tf-test", InsecureSkipVerify: true, Timeout: 100 * time.Millisecond}
 		}},
 		{"connection refused", func(t *testing.T) client.Config {
+			t.Helper()
+
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 			endpoint := srv.URL
 			srv.Close()
@@ -410,7 +353,7 @@ func TestPasswordNeverInErrors(t *testing.T) {
 			cfg.Password = client.NewSecret(canary)
 			c := newClient(t, cfg)
 
-			_, err := share.List(context.Background(), c)
+			_, err := listThings(context.Background(), c)
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -443,9 +386,8 @@ func TestSecretRendersRedacted(t *testing.T) {
 }
 
 func TestShapeRecordingsHoldNoValues(t *testing.T) {
-	f := dsmfake.New(t)
+	f := thingFake(t)
 	f.Password = canary
-	f.Shares = []map[string]any{{"name": "share-name-7d1e", "vol_path": "/volume1", "uuid": "uuid-7d1e", "hidden": true}}
 
 	dir := t.TempDir()
 	c := newClient(t, client.Config{
@@ -456,7 +398,7 @@ func TestShapeRecordingsHoldNoValues(t *testing.T) {
 		ShapeDir:           dir,
 	})
 
-	if _, err := share.List(context.Background(), c); err != nil {
+	if _, err := listThings(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 
@@ -465,7 +407,7 @@ func TestShapeRecordingsHoldNoValues(t *testing.T) {
 		t.Fatalf("no recordings written: %v", err)
 	}
 
-	var shareShape string
+	var listShape string
 	for _, entry := range entries {
 		raw, err := os.ReadFile(filepath.Join(dir, entry.Name())) //nolint:gosec // A recording this test wrote to its own temporary folder.
 		if err != nil {
@@ -473,159 +415,18 @@ func TestShapeRecordingsHoldNoValues(t *testing.T) {
 		}
 
 		text := string(raw)
-		for _, value := range []string{canary, "share-name-7d1e", "uuid-7d1e", "sid-1", "token-1", f.Username} {
+		for _, value := range []string{canary, "thing-7d1e", "uuid-7d1e", "sid-1", "token-1", f.Username} {
 			if strings.Contains(text, value) {
 				t.Fatalf("%s contains the value %q", entry.Name(), value)
 			}
 		}
 
-		if strings.HasPrefix(entry.Name(), "SYNO.Core.Share.list") {
-			shareShape = text
+		if strings.HasPrefix(entry.Name(), "SYNO.Test.Thing.list") {
+			listShape = text
 		}
 	}
 
-	if !strings.Contains(shareShape, `"vol_path": "string"`) || !strings.Contains(shareShape, `"hidden": "bool"`) {
-		t.Fatalf("share recording lacks the expected shape:\n%s", shareShape)
-	}
-}
-
-func TestCloseAllLogsOut(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-
-	if _, err := share.List(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-
-	client.CloseAll(time.Second)
-
-	if f.Logouts() != 1 {
-		t.Fatalf("logouts = %d, want 1", f.Logouts())
-	}
-}
-
-// A DSM that offers no Auth v7 is refused before any password is sent.
-func TestAuthWithoutV7IsRefusedClearly(t *testing.T) {
-	f := dsmfake.New(t)
-	f.APIs["SYNO.API.Auth"] = dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 6}
-	c := fakeClient(t, f)
-
-	_, err := share.List(context.Background(), c)
-
-	var unsupported *client.UnsupportedAPIError
-	if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "needs version 7") {
-		t.Fatalf("err = %v, want the unsupported-version error", err)
-	}
-
-	if f.Logins() != 0 {
-		t.Fatal("a login was sent to a DSM without Auth v7")
-	}
-}
-
-var groupCreate = client.Method{API: "SYNO.Core.Group", Name: "create", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Checks: []client.Check{{Param: "name", Is: client.IsName}}}
-
-// A write DSM answers with a session error is never sent again: its outcome
-// is unknown, and the caller reads DSM back.
-func TestWriteIsNotReplayedAfterSessionLoss(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-
-	f.FailAfterOnce("SYNO.Core.Group.create", 119)
-
-	err := c.Call(context.Background(), groupCreate, client.Params{"name": "tfacc-g", "description": ""}, nil)
-	if client.ErrorCode(err) != 119 || !client.OutcomeUnknown(err) {
-		t.Fatalf("error = %v, want code 119 with an unknown outcome", err)
-	}
-
-	if n := f.Calls("SYNO.Core.Group.create"); n != 1 || f.Group("tfacc-g") == nil {
-		t.Fatalf("create sent %d times, want 1", n)
-	}
-}
-
-// Isolated session drops never stop the client: each successful call ends
-// the run. A drop on a write then still reports the write's own outcome.
-func TestIsolatedSessionDropsAreNotLatched(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-	ctx := context.Background()
-
-	for range 5 {
-		f.FailOnce("SYNO.Core.Share.list", 119)
-
-		if _, err := share.List(ctx, c); err != nil {
-			t.Fatalf("share.List after an isolated drop: %v", err)
-		}
-	}
-
-	f.FailAfterOnce("SYNO.Core.Group.create", 119)
-
-	err := c.Call(ctx, groupCreate, client.Params{"name": "tfacc-g", "description": ""}, nil)
-	if client.ErrorCode(err) != 119 || !client.OutcomeUnknown(err) {
-		t.Fatalf("error = %v, want the write's own code 119", err)
-	}
-
-	if _, err := share.List(ctx, c); err != nil {
-		t.Fatalf("reading back after the write: %v", err)
-	}
-}
-
-// A session that DSM drops on every call stops the client after a few
-// sign-ins, instead of signing in for ever.
-func TestSessionDropsInARowAreLatched(t *testing.T) {
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-	ctx := context.Background()
-
-	for range 10 {
-		f.FailOnce("SYNO.Core.Share.list", 119)
-	}
-
-	var err error
-	for range 3 {
-		_, err = share.List(ctx, c)
-	}
-
-	var lost *client.SessionLostError
-	if !errors.As(err, &lost) || client.OutcomeUnknown(err) {
-		t.Fatalf("error = %v, want a SessionLostError", err)
-	}
-
-	if f.Logins() > 4 {
-		t.Fatalf("signed in %d times", f.Logins())
-	}
-}
-
-// A sign-in that fails before a write leaves the write's outcome known: it
-// was never sent.
-func TestFailedSignInBeforeAWriteIsNotAnUnknownOutcome(t *testing.T) {
-	f := dsmfake.New(t)
-	c := newClient(t, client.Config{Endpoint: f.URL(), Username: f.Username, Password: client.NewSecret("wrong"), InsecureSkipVerify: true})
-
-	err := c.Call(context.Background(), groupCreate, client.Params{"name": "tfacc-g", "description": ""}, nil)
-
-	var authErr *client.AuthError
-	if !errors.As(err, &authErr) || client.OutcomeUnknown(err) || !client.IsSafe(err) {
-		t.Fatalf("error = %v, want a safe AuthError with a known outcome", err)
-	}
-
-	if f.Calls("SYNO.Core.Group.create") != 0 {
-		t.Fatal("the create was sent")
-	}
-}
-
-// Printing a client that holds a session shows none of its secrets.
-func TestClientPrintsNoSecrets(t *testing.T) {
-	f := dsmfake.New(t)
-	f.Password = canary
-	c := fakeClient(t, f)
-
-	if _, err := share.List(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, rendered := range []string{fmt.Sprintf("%v", c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c)} {
-		if strings.Contains(rendered, canary) || strings.Contains(rendered, "sid-") || strings.Contains(rendered, "token-") {
-			t.Fatalf("a secret leaked: %s", rendered)
-		}
+	if !strings.Contains(listShape, `"uuid": "string"`) || !strings.Contains(listShape, `"hidden": "bool"`) {
+		t.Fatalf("list recording lacks the expected shape:\n%s", listShape)
 	}
 }

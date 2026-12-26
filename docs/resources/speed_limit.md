@@ -3,12 +3,12 @@
 page_title: "synology_speed_limit Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The speed limit of one local user or group for one file service (Control Panel > User & Group > Speed Limit). A limit applies only while the service's own speed-limit switch is on (synology_speed_limit_service); the provider warns while it is off. Creating refuses a principal that already has an enabled or scheduled limit for the service (import it instead). Destroying the resource leaves the limit disabled with every rate 0 and DSM's default schedule, because DSM cannot return a limit to never set. The provider's own account, and File Station limits on groups it belongs to, are refused. DSM drops the limits of a deleted principal, so the resource is bound to the principal's ID (principal_id), not only its name.
+  The speed limit of one local user or group for one file service (Control Panel > User & Group > Speed Limit). A limit applies only while the service's own speed-limit switch is on (synology_speed_limit_service). Creating refuses a principal that already has an enabled or scheduled limit for the service (import it instead). Destroying the resource leaves the limit disabled with every rate 0 and DSM's default schedule, because DSM cannot return a limit to never set. DSM drops the limits of a deleted principal, so the resource is bound to the principal's ID (principal_id), not only its name.
 ---
 
 # synology_speed_limit (Resource)
 
-The speed limit of one local user or group for one file service (Control Panel > User & Group > Speed Limit). A limit applies only while the service's own speed-limit switch is on (`synology_speed_limit_service`); the provider warns while it is off. Creating refuses a principal that already has an enabled or scheduled limit for the service (import it instead). Destroying the resource leaves the limit `disabled` with every rate 0 and DSM's default schedule, because DSM cannot return a limit to never set. The provider's own account, and File Station limits on groups it belongs to, are refused. DSM drops the limits of a deleted principal, so the resource is bound to the principal's ID (`principal_id`), not only its name.
+The speed limit of one local user or group for one file service (Control Panel > User & Group > Speed Limit). A limit applies only while the service's own speed-limit switch is on (`synology_speed_limit_service`). Creating refuses a principal that already has an enabled or scheduled limit for the service (import it instead). Destroying the resource leaves the limit `disabled` with every rate 0 and DSM's default schedule, because DSM cannot return a limit to never set. DSM drops the limits of a deleted principal, so the resource is bound to the principal's ID (`principal_id`), not only its name.
 
 ## Example Usage
 
@@ -44,16 +44,16 @@ resource "synology_speed_limit" "backup_rsync" {
 
 ### Optional
 
-- `custom_download_kbps` (Number) Download limit in KB/s of the second pair `scheduled` can choose. 0 means no limit. Defaults to 0. A File Station limit is 0 or at least 10 KB/s.
-- `custom_upload_kbps` (Number) Upload limit in KB/s of the second pair `scheduled` can choose. 0 means no limit. Defaults to 0. A File Station limit is 0 or at least 10 KB/s.
-- `download_kbps` (Number) Download limit in KB/s for `enabled`, and the first pair of `scheduled`. 0 means no limit. Defaults to 0. A File Station limit is 0 or at least 10 KB/s.
+- `custom_download_kbps` (Number) Download limit in the second pair `scheduled` can choose, in kilobytes per second (KB/s), not kilobits. 0 means no limit. Defaults to 0.
+- `custom_upload_kbps` (Number) Upload limit in the second pair `scheduled` can choose, in kilobytes per second (KB/s), not kilobits. 0 means no limit. Defaults to 0.
+- `download_kbps` (Number) Download limit for `enabled`, and in the first pair of `scheduled`, in kilobytes per second (KB/s), not kilobits. 0 means no limit. Defaults to 0.
 - `schedule` (String) For `scheduled`: 168 digits, one per hour of the week, as DSM's schedule editor stores them; each chooses which pair of limits applies in that hour. Defaults to DSM's own default, 168 times `1`.
-- `upload_kbps` (Number) Upload limit in KB/s for `enabled`, and the first pair of `scheduled`. 0 means no limit. Defaults to 0. A File Station limit is 0 or at least 10 KB/s.
+- `upload_kbps` (Number) Upload limit for `enabled`, and in the first pair of `scheduled`, in kilobytes per second (KB/s), not kilobits. 0 means no limit. Defaults to 0.
 
 ### Read-Only
 
 - `id` (String) `<principal_type>:<name>:<service>`.
-- `principal_id` (Number) The user's uid or the group's gid. When DSM lists the principal with another ID, it was deleted and created again outside Terraform, and DSM dropped the old one's limits: the resource leaves state with a warning, and the next plan shows creating the limit for the new principal. An apply whose plan was made before the change is refused.
+- `principal_id` (Number) The user's uid or the group's gid. When DSM lists the principal with another ID, it was deleted and created again outside Terraform, and DSM dropped the old one's limit: the resource leaves state with a warning, and the next plan shows creating the limit for the new principal. An apply whose plan was made before the change is refused.
 
 ## Import
 

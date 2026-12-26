@@ -3,6 +3,8 @@ package dsm_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,72 @@ var listMethod = client.Method{API: "SYNO.Test", Name: "list"}
 func unexpected(err error) bool {
 	var u *client.UnexpectedReplyError
 	return errors.As(err, &u)
+}
+
+// The accessors read a field of an unexpected type as absent.
+func TestObjectAccessors(t *testing.T) {
+	t.Parallel()
+
+	var o dsm.Object
+	if err := json.Unmarshal([]byte(`{"text":"a","empty":"","yes":"Yes","no":"false","one":1,"zero":0,"two":2,"on":true,
+		"digits":"42","half":1.5,"big":9007199254740993,"null":null,"list":[1],"object":{}}`), &o); err != nil {
+		t.Fatal(err)
+	}
+
+	// show renders what a pointer holds, or "-" for nil.
+	show := func(v any) string {
+		if rv := reflect.ValueOf(v); !rv.IsNil() {
+			return fmt.Sprint(rv.Elem().Interface())
+		}
+
+		return "-"
+	}
+
+	for key, want := range map[string]struct{ text, flag, number string }{
+		"text":   {"a", "-", "-"},
+		"empty":  {"", "-", "-"},
+		"yes":    {"Yes", "true", "-"},
+		"no":     {"false", "false", "-"},
+		"one":    {"-", "true", "1"},
+		"zero":   {"-", "false", "0"},
+		"two":    {"-", "-", "2"},
+		"on":     {"-", "true", "-"},
+		"digits": {"42", "-", "42"},
+		"half":   {"-", "-", "-"},
+		"big":    {"-", "-", "9007199254740993"},
+		"null":   {"-", "-", "-"},
+		"list":   {"-", "-", "-"},
+		"object": {"-", "-", "-"},
+		"absent": {"-", "-", "-"},
+	} {
+		if text, flag, number := show(o.String(key)), show(o.Bool(key)), show(o.Int(key)); text != want.text || flag != want.flag || number != want.number {
+			t.Errorf("%s reads as %q, %s and %s; want %q, %s and %s", key, text, flag, number, want.text, want.flag, want.number)
+		}
+	}
+}
+
+func TestDecodeList(t *testing.T) {
+	t.Parallel()
+
+	for _, good := range []string{`{"items":[{"name":"a"},{"name":"b"}],"total":2}`, `{"items":[{"name":"a"},{"name":"b"}],"total":"2"}`} {
+		items, err := dsm.DecodeList(listMethod, json.RawMessage(good), "items")
+		if err != nil || len(items) != 2 || *items[1].String("name") != "b" {
+			t.Errorf("DecodeList(%s) = %v, %v", good, items, err)
+		}
+	}
+
+	if items, err := dsm.DecodeList(listMethod, json.RawMessage(`{"items":[],"total":0}`), "items"); err != nil || len(items) != 0 {
+		t.Errorf("an empty list: %v, %v", items, err)
+	}
+
+	for _, bad := range []string{
+		``, `null`, `[]`, `{"total":0}`, `{"items":null,"total":0}`, `{"items":{},"total":0}`, `{"items":["a"],"total":1}`,
+		`{"items":[]}`, `{"items":[],"total":1}`, `{"items":[{"name":"a"}],"total":2}`, `{"items":[{"name":"a"}],"total":0}`,
+	} {
+		if _, err := dsm.DecodeList(listMethod, json.RawMessage(bad), "items"); !unexpected(err) {
+			t.Errorf("DecodeList(%q) = %v, want an UnexpectedReplyError", bad, err)
+		}
+	}
 }
 
 func TestDecodeArray(t *testing.T) {

@@ -60,12 +60,13 @@ func (m fileStationFileResourceModel) plain() bool {
 	return !m.Content.IsNull() || !m.ContentBase64.IsNull()
 }
 
-// stateBytes returns the content state holds, and whether it holds any.
-func (m fileStationFileResourceModel) stateBytes() ([]byte, bool) {
+// contentBytes returns the bytes of content or content_base64, and whether the
+// model (state or plan) holds either.
+func (m fileStationFileResourceModel) contentBytes() ([]byte, bool) {
 	switch {
-	case !m.Content.IsNull() && !m.Content.IsUnknown():
+	case kit.Known(m.Content):
 		return []byte(m.Content.ValueString()), true
-	case !m.ContentBase64.IsNull() && !m.ContentBase64.IsUnknown():
+	case kit.Known(m.ContentBase64):
 		b, err := base64.StdEncoding.DecodeString(m.ContentBase64.ValueString())
 		return b, err == nil
 	}
@@ -91,7 +92,7 @@ func (r *fileStationFileResource) Schema(_ context.Context, _ resource.SchemaReq
 			"folder. A file deleted outside Terraform is created again; while its shared folder is unavailable, it stays in state " +
 			"unchanged and cannot be deleted. Importing reads the file from DSM into state: valid UTF-8 into `content`, anything else " +
 			"into `content_base64`, even for a file meant for a write-only form; to keep a secret file out of state, delete it and let " +
-			"Terraform create it.",
+			"Terraform create it. " + moveLimits("file", "with its configured content"),
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The file's path.",
@@ -101,7 +102,7 @@ func (r *fileStationFileResource) Schema(_ context.Context, _ resource.SchemaReq
 			"path": schema.StringAttribute{
 				Description: "Path of the file, starting with its shared folder, such as `/docker/app/config.yaml`. Changing it renames " +
 					"or moves the file; the destination folder must exist and the new path must be free. " +
-					moveLimits("file", "with its configured content"),
+					moveNote("file"),
 				Required: true,
 			},
 			"content": schema.StringAttribute{
@@ -197,38 +198,47 @@ func (r *fileStationFileResource) ValidateConfig(ctx context.Context, req resour
 		"content": config.Content, "content_base64": config.ContentBase64, "content_wo": config.ContentWO, "content_base64_wo": config.ContentBase64WO,
 	}
 
+	// An unknown form may turn out null: only known ones conflict, and what is
+	// missing is decided once every form is known. Terraform validates again
+	// before the apply.
 	var set []string
+
+	undecided := false
+
 	for _, name := range []string{"content", "content_base64", "content_wo", "content_base64_wo"} {
-		if !forms[name].IsNull() {
+		undecided = undecided || forms[name].IsUnknown()
+
+		if kit.Known(forms[name]) {
 			set = append(set, name)
 		}
 	}
 
-	writeOnly := !config.ContentWO.IsNull() || !config.ContentBase64WO.IsNull()
+	writeOnly := kit.Known(config.ContentWO) || kit.Known(config.ContentBase64WO)
 
 	switch {
 	case len(set) > 1:
 		resp.Diagnostics.AddAttributeError(path.Root(set[1]), "Conflicting content", "Set exactly one of content, content_base64, content_wo and content_base64_wo; "+
 			"this configuration sets "+strings.Join(set, " and ")+".")
+	case undecided:
 	case len(set) == 0:
 		resp.Diagnostics.AddAttributeError(path.Root("content"), "Missing content", "Set content or content_base64, or content_wo or content_base64_wo with content_wo_version.")
 	case writeOnly && config.ContentWOVersion.IsNull():
 		resp.Diagnostics.AddAttributeError(path.Root("content_wo_version"), "Missing content_wo_version",
 			"Write-only content is never stored, so the provider sends it only when content_wo_version changes. Set it, for example to 1.")
-	case !writeOnly && !config.ContentWOVersion.IsNull():
+	case !writeOnly && kit.Known(config.ContentWOVersion):
 		resp.Diagnostics.AddAttributeError(path.Root("content_wo_version"), "content_wo_version without write-only content",
 			"content_wo_version only applies to content_wo and content_base64_wo. Remove it, or move the content to a write-only attribute.")
 	}
 
 	for _, name := range []string{"content", "content_wo"} {
-		if v := forms[name]; !v.IsNull() && !v.IsUnknown() && len(v.ValueString()) > client.MaxTransferBytes {
+		if v := forms[name]; kit.Known(v) && len(v.ValueString()) > client.MaxTransferBytes {
 			resp.Diagnostics.AddAttributeError(path.Root(name), "File too large", "The provider manages files up to "+client.SizeText(client.MaxTransferBytes)+".")
 		}
 	}
 
 	for _, name := range []string{"content_base64", "content_base64_wo"} {
 		v := forms[name]
-		if v.IsNull() || v.IsUnknown() {
+		if !kit.Known(v) {
 			continue
 		}
 
@@ -289,31 +299,6 @@ func (r *fileStationFileResource) ModifyPlan(ctx context.Context, req resource.M
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 }
 
-// movePlan plans a changed path: the id follows it, and the real path is
-// known after the move. A move to another shared folder may be a copy, when
-// the two lie on different volumes, so the creation time is known after it.
-func movePlan(oldPath, newPath types.String, id, realPath, createdTime *types.String, diags *diag.Diagnostics) {
-	if newPath.Equal(oldPath) {
-		return
-	}
-
-	*id = newPath
-	*realPath = types.StringUnknown()
-
-	if newPath.IsUnknown() || dsmfilestation.CheckPath(newPath.ValueString()) != "" || dsmfilestation.CheckPath(oldPath.ValueString()) != "" {
-		*createdTime = types.StringUnknown()
-		return
-	}
-
-	// No time in state (as for a folder imported while mounted) is DSM's to
-	// fill in after the move.
-	if createdTime.IsNull() || dsmfilestation.ShareRoot(newPath.ValueString()) != dsmfilestation.ShareRoot(oldPath.ValueString()) {
-		*createdTime = types.StringUnknown()
-	}
-
-	checkMoveTarget(oldPath.ValueString(), newPath.ValueString(), diags)
-}
-
 // plannedBytes returns the bytes content or content_base64 asks for, and
 // whether they are known.
 func plannedBytes(m fileStationFileResourceModel) ([]byte, bool) {
@@ -321,12 +306,12 @@ func plannedBytes(m fileStationFileResourceModel) ([]byte, bool) {
 		return nil, false
 	}
 
-	return m.stateBytes()
+	return m.contentBytes()
 }
 
-// desired returns the bytes the configuration asks for. Write-only values
-// live in the configuration only.
-func desired(ctx context.Context, config tfsdk.Config, plan fileStationFileResourceModel, diags *diag.Diagnostics) []byte {
+// configuredBytes returns the bytes the configuration asks for. Write-only
+// values live in the configuration only.
+func configuredBytes(ctx context.Context, config tfsdk.Config, plan fileStationFileResourceModel, diags *diag.Diagnostics) []byte {
 	if b, ok := plannedBytes(plan); ok {
 		return b
 	}
@@ -350,7 +335,7 @@ func desired(ctx context.Context, config tfsdk.Config, plan fileStationFileResou
 func (r *fileStationFileResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan fileStationFileResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	content := desired(ctx, req.Config, plan, &resp.Diagnostics)
+	content := configuredBytes(ctx, req.Config, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -382,7 +367,7 @@ func (r *fileStationFileResource) Read(ctx context.Context, req resource.ReadReq
 
 		// A file seen before (it has a real path; an import has none) stays
 		// while its shared folder is unavailable.
-		seen := !state.RealPath.IsNull() && !state.RealPath.IsUnknown()
+		seen := kit.Known(state.RealPath)
 		if holdOrForget(ctx, c, state.Path.ValueString(), seen, &resp.Diagnostics) {
 			return
 		}
@@ -397,7 +382,7 @@ func (r *fileStationFileResource) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 
-	if state.CreateParents.IsNull() || state.CreateParents.IsUnknown() {
+	if !kit.Known(state.CreateParents) {
 		state.CreateParents = types.BoolValue(false)
 	}
 
@@ -413,7 +398,7 @@ func (r *fileStationFileResource) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 
-	have, _ := state.stateBytes()
+	have, _ := state.contentBytes()
 
 	same := false
 	if !imported {
@@ -450,7 +435,7 @@ func (r *fileStationFileResource) Update(ctx context.Context, req resource.Updat
 	var plan, state fileStationFileResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	content := desired(ctx, req.Config, plan, &resp.Diagnostics)
+	content := configuredBytes(ctx, req.Config, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -462,23 +447,20 @@ func (r *fileStationFileResource) Update(ctx context.Context, req resource.Updat
 	p := state.Path.ValueString()
 
 	if !plan.Path.Equal(state.Path) {
-		moved, ok := relocate(ctx, r.data, p, plan.Path.ValueString(), false, r.sameFile(c, state), &resp.Diagnostics)
-		if !ok {
-			if moved.Path != "" {
-				// The move stopped with the file away from its path in state:
-				// state follows it.
-				have, _ := state.stateBytes()
-				setFileState(ctx, &resp.State, resp.Identity, state, moved, have, &resp.Diagnostics)
-			}
-
-			return
-		}
+		res := move{
+			data: r.data, oldPath: p, newPath: plan.Path.ValueString(), same: r.sameFile(c, state),
+		}.relocate(ctx, &resp.Diagnostics)
 
 		// State follows the file at once, so a failed content update below
 		// keeps the new path.
-		have, _ := state.stateBytes()
-		state.Path = plan.Path
-		setFileState(ctx, &resp.State, resp.Identity, state, moved, have, &resp.Diagnostics)
+		if res.outcome != moveNone {
+			have, _ := state.contentBytes()
+			setFileState(ctx, &resp.State, resp.Identity, state, res.entry, have, &resp.Diagnostics)
+		}
+
+		if res.outcome != moveDone {
+			return
+		}
 
 		p = plan.Path.ValueString()
 	}
@@ -491,14 +473,18 @@ func (r *fileStationFileResource) Update(ctx context.Context, req resource.Updat
 			return
 		}
 
+		if !found && refuseUnlessShareThere(ctx, c, p, "updated", &resp.Diagnostics) {
+			return
+		}
+
 		if !found || e.IsDir {
 			resp.Diagnostics.AddError("File is missing on DSM", fmt.Sprintf("DSM has no file at %q. Refresh to see what Terraform plans next.", p))
 			return
 		}
 
-		have, _ := plan.stateBytes()
+		have, _ := plan.contentBytes()
 		m := fileState(plan, e, have)
-		m.ID, m.RealPath, m.Size, m.CreatedTime = planned(plan.ID, m.ID), planned(plan.RealPath, m.RealPath), planned(plan.Size, m.Size), planned(plan.CreatedTime, m.CreatedTime)
+		m.ID, m.RealPath, m.Size, m.CreatedTime = plannedOrObserved(plan.ID, m.ID), plannedOrObserved(plan.RealPath, m.RealPath), plannedOrObserved(plan.Size, m.Size), plannedOrObserved(plan.CreatedTime, m.CreatedTime)
 		writeFileState(ctx, &resp.State, resp.Identity, m, &resp.Diagnostics)
 
 		return
@@ -522,7 +508,7 @@ func (r *fileStationFileResource) sameFile(c *client.Client, state fileStationFi
 	_, leaf := dsmfilestation.Split(state.Path.ValueString())
 	byTime := sameCrtime(c, state.CreatedTime, leaf)
 
-	have, ok := state.stateBytes()
+	have, ok := state.contentBytes()
 	if !ok {
 		return byTime
 	}

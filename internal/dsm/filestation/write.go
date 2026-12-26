@@ -53,24 +53,12 @@ func Rename(ctx context.Context, c *client.Client, p, name string) error {
 // Move moves the file or folder p into the folder dest, keeping its name,
 // and waits up to budget for DSM to finish. overwrite is never sent, so a
 // name the destination already has is refused before anything moves. A
-// TaskGoneError or TaskTimeoutError leaves the outcome to a read.
+// TaskGoneError, TaskTimeoutError or WaitStoppedError leaves the outcome to a
+// read.
 func Move(ctx context.Context, c *client.Client, p, dest string, budget time.Duration) error {
-	var started struct {
-		TaskID *string `json:"taskid"`
-	}
-
-	err := c.Call(ctx, MethodCopyMoveStart, client.Params{
+	_, err := runTask(ctx, c, MethodCopyMoveStart, MethodCopyMoveStatus, client.Params{
 		"path": []string{p}, "dest_folder_path": dest, "remove_src": true, "accurate_progress": false,
-	}, &started)
-	if err != nil {
-		return err
-	}
-
-	if started.TaskID == nil {
-		return &client.UnexpectedReplyError{API: MethodCopyMoveStart.API, Method: MethodCopyMoveStart.Name, What: "the reply has no taskid"}
-	}
-
-	_, err = WaitTask(ctx, c, MethodCopyMoveStatus, *started.TaskID, budget)
+	}, budget)
 
 	return err
 }
@@ -80,20 +68,9 @@ func Move(ctx context.Context, c *client.Client, p, dest string, budget time.Dur
 // moves the content there. DSM reports success for a missing path, so
 // callers confirm by reading.
 func DeleteRecursive(ctx context.Context, c *client.Client, p string, budget time.Duration) error {
-	var started struct {
-		TaskID *string `json:"taskid"`
-	}
-
-	err := c.Call(ctx, MethodDeleteStart, client.Params{"path": []string{p}, "recursive": true, "accurate_progress": false}, &started)
-	if err != nil {
-		return err
-	}
-
-	if started.TaskID == nil {
-		return &client.UnexpectedReplyError{API: MethodDeleteStart.API, Method: MethodDeleteStart.Name, What: "the reply has no taskid"}
-	}
-
-	_, err = WaitTask(ctx, c, MethodDeleteStatus, *started.TaskID, budget)
+	_, err := runTask(ctx, c, MethodDeleteStart, MethodDeleteStatus, client.Params{
+		"path": []string{p}, "recursive": true, "accurate_progress": false,
+	}, budget)
 
 	return err
 }

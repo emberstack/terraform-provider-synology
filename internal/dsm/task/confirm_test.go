@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/dsmtest"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm/task"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
@@ -114,5 +115,41 @@ func TestRootWritesHoldTheirConfirmation(t *testing.T) {
 			"SYNO.Core.EventScheduler.Root.create", "SYNO.Core.EventScheduler.Root.set":
 			pending = false
 		}
+	}
+}
+
+// A confirmation needs the password the fake's user table holds for the
+// account, as a sign-in does: after someone changes it in DSM, a root write is
+// not sent until the client has the new one.
+func TestRootWriteConfirmsWithTheUserTable(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.Users = append(f.Users, map[string]any{"name": f.Username, "uid": 1026, "description": "", "email": "", "expired": "normal"})
+
+	c, _ := dsmtest.FakeClient(t, f)
+	ctx := context.Background()
+
+	// Signs in: the session outlives the password change.
+	if _, err := task.List(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+
+	f.SetUserPassword(f.Username, "changed")
+
+	spec := task.ScheduledSpec{Name: "tfacc-root", Owner: task.RootOwner, Script: "true", Schedule: weekly}
+
+	if _, err := task.CreateScheduled(ctx, c, spec); client.ErrorCode(err) != 3121 {
+		t.Fatalf("a root create confirmed with the old password answered %v, want code 3121", err)
+	}
+
+	if n := f.Calls("SYNO.Core.TaskScheduler.Root.create"); n != 0 {
+		t.Errorf("the create was sent %d times without a confirmation", n)
+	}
+
+	c.AdoptPassword(client.NewSecret("changed"))
+
+	if _, err := task.CreateScheduled(ctx, c, spec); err != nil {
+		t.Errorf("a root create confirmed with the changed password: %v", err)
 	}
 }

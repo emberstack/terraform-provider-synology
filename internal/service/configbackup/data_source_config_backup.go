@@ -4,7 +4,6 @@ package configbackup
 
 import (
 	"context"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -30,7 +29,7 @@ type configBackupDataSource struct {
 	data *kit.ProviderData
 }
 
-type configBackupModel struct {
+type configBackupDataSourceModel struct {
 	Enabled          types.Bool   `tfsdk:"enabled"`
 	EncryptionMethod types.String `tfsdk:"encryption_method"`
 	LastStatus       types.String `tfsdk:"last_status"`
@@ -65,15 +64,6 @@ func (d *configBackupDataSource) Configure(_ context.Context, req datasource.Con
 	d.data = data
 }
 
-// epoch turns DSM's epoch seconds into RFC 3339; 0 and absent are null.
-func epoch(p *int64) types.String {
-	if p == nil || *p <= 0 {
-		return types.StringNull()
-	}
-
-	return types.StringValue(time.Unix(*p, 0).UTC().Format(time.RFC3339))
-}
-
 func (d *configBackupDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	s, err := dsmconfigbackup.Get(ctx, d.data.Client)
 	if err != nil {
@@ -81,12 +71,12 @@ func (d *configBackupDataSource) Read(ctx context.Context, _ datasource.ReadRequ
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, configBackupModel{
+	resp.Diagnostics.Append(resp.State.Set(ctx, configBackupDataSourceModel{
 		Enabled:          types.BoolPointerValue(s.Enabled),
 		EncryptionMethod: types.StringPointerValue(s.EncryptionMethod),
 		LastStatus:       types.StringPointerValue(s.LastStatus),
-		LastCheckTime:    epoch(s.LastCheckTime),
-		LastSuccessTime:  epoch(s.LastSuccessTime),
+		LastCheckTime:    kit.EpochTime(s.LastCheckTime),
+		LastSuccessTime:  kit.EpochTime(s.LastSuccessTime),
 		FailReasonCode:   types.Int64PointerValue(s.FailReasonCode),
 	})...)
 }

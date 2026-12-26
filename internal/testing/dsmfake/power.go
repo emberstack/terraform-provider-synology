@@ -140,11 +140,11 @@ func (f *Fake) fanSpeed(w http.ResponseWriter, method string, form url.Values) {
 
 		switch {
 		case fc == nil:
-			f.t.Errorf("dsmfake: SYNO.Core.Hardware.FanSpeed.set to a DSM without fan control, which the provider never sends")
+			f.neverSent("SYNO.Core.Hardware.FanSpeed.set to a DSM without fan control, which the provider never sends")
 		case len(paramKeys(form)) != 1 || !ok:
 			f.t.Errorf("dsmfake: SYNO.Core.Hardware.FanSpeed.set takes dual_fan_speed alone, as a JSON string; got %v", paramKeys(form))
 		case !fc.offers(mode):
-			f.t.Errorf("dsmfake: SYNO.Core.Hardware.FanSpeed.set with %q, which this model does not offer", mode)
+			f.neverSent("SYNO.Core.Hardware.FanSpeed.set with %q, which this model does not offer", mode)
 		default:
 			fc.mode = mode
 		}
@@ -171,7 +171,7 @@ func (f *Fake) ledBrightness(w http.ResponseWriter, method string, form url.Valu
 		replyOK(w, map[string]any{"max": lc.max, "min": lc.min})
 	case "set":
 		if lc == nil {
-			f.t.Errorf("dsmfake: SYNO.Core.Hardware.Led.Brightness.set to a DSM without adjustable LEDs, which the provider never sends")
+			f.neverSent("SYNO.Core.Hardware.Led.Brightness.set to a DSM without adjustable LEDs, which the provider never sends")
 			replyFail(w, 3790)
 
 			return
@@ -184,9 +184,9 @@ func (f *Fake) ledBrightness(w http.ResponseWriter, method string, form url.Valu
 		case len(paramKeys(form)) != 2 || !ok || !sent:
 			f.t.Errorf("dsmfake: SYNO.Core.Hardware.Led.Brightness.set takes led_brightness and schedule, as DSM's form sends them; got %v", paramKeys(form))
 		case level < lc.min || level > lc.max:
-			f.t.Errorf("dsmfake: SYNO.Core.Hardware.Led.Brightness.set with %d, outside %d to %d", level, lc.min, lc.max)
+			f.neverSent("SYNO.Core.Hardware.Led.Brightness.set with %d, outside %d to %d", level, lc.min, lc.max)
 		case schedule != lc.schedule:
-			f.t.Errorf("dsmfake: SYNO.Core.Hardware.Led.Brightness.set changed the schedule, which the provider sends back unchanged")
+			f.neverSent("SYNO.Core.Hardware.Led.Brightness.set changed the schedule, which the provider sends back unchanged")
 		default:
 			lc.brightness = level
 		}
@@ -312,20 +312,4 @@ func (f *Fake) WakeOnLAN(port int64) (enabled, listed bool) {
 	enabled, listed = f.wakeOnLAN()[port]
 
 	return enabled, listed
-}
-
-// settingsHandler serves the setting groups of apis with serveSettings.
-func settingsHandler(apis map[string]API) func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
-	return func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
-		api := key[:len(key)-len(method)-1]
-		if _, ok := apis[api]; !ok {
-			return false
-		}
-
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.serveSettings(w, api, method, form)
-
-		return true
-	}
 }

@@ -8,7 +8,7 @@ import (
 	dsmiscsi "github.com/emberstack/terraform-provider-synology/internal/dsm/iscsi"
 )
 
-// unsupported reports an API the DSM does not offer, as when iSCSI Manager's
+// unsupported reports an API the DSM does not offer, as when SAN Manager's
 // service is missing: such a DSM has none of its objects.
 func unsupported(err error) bool {
 	var u *client.UnsupportedAPIError
@@ -33,7 +33,7 @@ var ISCSITargets = Kind{
 			return err
 		}
 
-		return dsmiscsi.DeleteTarget(ctx, c, t)
+		return dsmiscsi.DeleteTarget(ctx, c, t.ID)
 	},
 	Find: func(ctx context.Context, c *client.Client, name string) (bool, error) {
 		_, found, err := dsmiscsi.FindTarget(ctx, c, name)

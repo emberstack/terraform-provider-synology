@@ -10,12 +10,14 @@ import (
 
 // Password confirmation (SYNO.Core.User.PasswordConfirm auth): the signed-in
 // account's password, sent again, buys a token that a following write in the
-// same session carries as SynoConfirmPWToken. DSM's code for a wrong password
-// was never recorded; the fake answers 400, as a wrong sign-in does. Tokens
-// are single-use here, which is stricter than DSM is known to be.
+// same session carries as SynoConfirmPWToken. DSM answers a wrong password
+// with 3121 and keeps the session. Tokens are single-use here, which is
+// stricter than DSM is known to be.
 
 // ConfirmParam is the parameter a write carries its confirmation token in.
 const ConfirmParam = "SynoConfirmPWToken"
+
+const codeWrongConfirmation = 3121
 
 func init() {
 	register(map[string]API{
@@ -47,8 +49,8 @@ func (f *Fake) confirmPassword(w http.ResponseWriter, form url.Values) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if password != f.Password {
-		replyFail(w, 400)
+	if password != f.signInPassword() {
+		replyFail(w, codeWrongConfirmation)
 		return
 	}
 

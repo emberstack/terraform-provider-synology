@@ -17,14 +17,14 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-const (
-	// digestThreshold is the size above which a file is compared by DSM's
-	// MD5 instead of a download: an MD5 task costs two calls and a wait, so
-	// it is cheaper only for large files.
-	digestThreshold = 1 << 20
-	// md5Budget bounds one MD5 task.
-	md5Budget = 60 * time.Second
-)
+// digestThreshold is the size above which a file is compared by DSM's MD5
+// instead of a download: an MD5 task costs two calls and a wait, so it is
+// cheaper only for large files.
+const digestThreshold = 1 << 20
+
+// md5Budget bounds one MD5 task. It is a variable so that a test can shorten
+// it.
+var md5Budget = 60 * time.Second
 
 // md5Hex returns the lowercase hex MD5 digest of b.
 func md5Hex(b []byte) string {
@@ -68,14 +68,11 @@ func fileDigest(ctx context.Context, c *client.Client, e dsmfilestation.Entry) (
 	return md5Hex(got), nil
 }
 
-// checkFileSize reports a file the provider does not read: one whose size
-// DSM does not report, or one over the transfer limit.
+// checkFileSize reports a file over the transfer limit, which the provider
+// does not read. The download itself is bounded for one whose size DSM does
+// not report.
 func checkFileSize(e dsmfilestation.Entry, diags *diag.Diagnostics) bool {
-	switch {
-	case e.Size == nil:
-		diags.AddError("File size unknown", fmt.Sprintf("DSM did not report the size of %q, so the provider does not download it.", e.Path))
-		return false
-	case *e.Size > client.MaxTransferBytes:
+	if e.Size != nil && *e.Size > client.MaxTransferBytes {
 		diags.AddError("File too large", fmt.Sprintf("%q is larger than the %s the provider manages.", e.Path, client.SizeText(client.MaxTransferBytes)))
 		return false
 	}
@@ -168,15 +165,12 @@ func rewriteFile(ctx context.Context, c *client.Client, p string, content []byte
 		return nil
 	}
 
-	if !found {
-		refuseWhileUnavailable(ctx, c, p, diags)
+	if !found && refuseUnlessShareThere(ctx, c, p, "updated", diags) {
+		return nil
 	}
 
 	if !found || e.IsDir {
-		if !diags.HasError() {
-			diags.AddError("File is missing on DSM", fmt.Sprintf("DSM has no file at %q. Refresh to see what Terraform plans next.", p))
-		}
-
+		diags.AddError("File is missing on DSM", fmt.Sprintf("DSM has no file at %q. Refresh to see what Terraform plans next.", p))
 		return nil
 	}
 
@@ -280,31 +274,4 @@ func deleteFile(ctx context.Context, data *kit.ProviderData, p string, recorded 
 		},
 		NotStored: fmt.Sprintf("File %q is still there.", p),
 	})
-}
-
-// refuseAnotherObject reports, and returns false for, an entry at a path
-// state holds whose creation time is not the one state recorded: another
-// object took the path since state last read it, as state that was not
-// refreshed (terraform apply -refresh=false, or a tainted object's
-// replacement on another NAS) shows. Such an object is never deleted.
-func refuseAnotherObject(e dsmfilestation.Entry, recorded types.String, kind string, diags *diag.Diagnostics) bool {
-	if recorded.IsNull() || recorded.IsUnknown() || e.CrTime == nil || unixTime(*e.CrTime) == recorded.ValueString() {
-		return true
-	}
-
-	diags.AddError("Another "+kind+" is at the path",
-		fmt.Sprintf("The %s at %q was created at %s, and state records %s: it is not the %s Terraform last read, so it is not deleted. "+
-			"Plan with a refresh (not -refresh=false) to read what is there now, or forget the resource with a removed block "+
-			"(lifecycle { destroy = false }).", kind, e.Path, unixTime(*e.CrTime), recorded.ValueString(), kind))
-
-	return false
-}
-
-// sizeValue is the entry's size, or null.
-func sizeValue(e dsmfilestation.Entry) types.Int64 {
-	if e.Size == nil {
-		return types.Int64Null()
-	}
-
-	return types.Int64Value(*e.Size)
 }

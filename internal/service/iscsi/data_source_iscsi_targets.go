@@ -46,7 +46,8 @@ func (d *iscsiTargetsDataSource) Metadata(_ context.Context, req datasource.Meta
 func (d *iscsiTargetsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Lists every iSCSI target (SAN Manager > iSCSI) with its authentication mode and the LUNs it presents. Read " +
-			"only. CHAP passwords, which DSM returns, are left out. A field DSM does not return is null.",
+			"only. CHAP passwords, which DSM returns, are left out. A field DSM does not return is null, except `lun_uuids` (then " +
+			"empty) and `connected_sessions` (then 0).",
 		Attributes: map[string]schema.Attribute{
 			"targets": schema.ListNestedAttribute{
 				Description: "Targets, sorted by name.",
@@ -83,11 +84,11 @@ func authentication(t dsmiscsi.Target) types.String {
 	}
 
 	switch *t.AuthType {
-	case 0:
+	case dsmiscsi.AuthNone:
 		return types.StringValue("none")
-	case 1:
+	case dsmiscsi.AuthCHAP:
 		return types.StringValue("chap")
-	case 2:
+	case dsmiscsi.AuthMutualCHAP:
 		return types.StringValue("mutual_chap")
 	default:
 		return types.StringNull()
@@ -107,22 +108,13 @@ func (d *iscsiTargetsDataSource) Read(ctx context.Context, _ datasource.ReadRequ
 		luns, diags := types.ListValueFrom(ctx, types.StringType, t.LUNs)
 		resp.Diagnostics.Append(diags...)
 
-		user, mutual := types.StringNull(), types.StringNull()
-		if t.AuthType != nil && *t.AuthType >= 1 {
-			user = types.StringPointerValue(t.User)
-		}
-
-		if t.AuthType != nil && *t.AuthType == 2 {
-			mutual = types.StringPointerValue(t.MutualUser)
-		}
-
 		state.Targets = append(state.Targets, iscsiTargetItemModel{
 			Name:           types.StringValue(t.Name),
 			TargetID:       types.Int64Value(t.ID),
 			IQN:            types.StringPointerValue(t.IQN),
 			Authentication: authentication(t),
-			CHAPUser:       user,
-			MutualCHAPUser: mutual,
+			CHAPUser:       types.StringPointerValue(t.CHAPUser()),
+			MutualCHAPUser: types.StringPointerValue(t.MutualCHAPUser()),
 			Enabled:        types.BoolPointerValue(t.Enabled),
 			Status:         types.StringPointerValue(t.Status),
 			LUNUUIDs:       luns,

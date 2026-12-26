@@ -14,7 +14,10 @@ import (
 // fake's volumes; a deleted LUN is listed once more with status "deleting",
 // as DSM lists one while it removes it, and is gone after that. Target ids are
 // the lowest free number, so a new target may get a deleted one's id, as on
-// DSM. The fake keeps CHAP passwords but never lists them.
+// DSM. The fake keeps CHAP passwords but never lists them. A deleted LUN also
+// leaves the targets that present it, which is an assumption: no recording
+// shows it. A request without a pinned recording of DSM's answer fails the
+// test (see iscsiUnrecorded).
 
 // Codes DSM answers SYNO.Core.ISCSI.* with.
 const (
@@ -27,10 +30,18 @@ const (
 	codeISCSIIQNTaken      = 18990745
 )
 
+// The bytes DSM keeps of a LUN's description and of a CHAP user name.
+const (
+	maxISCSIDescription = 127
+	maxISCSICHAPUser    = 63
+)
+
 type fakeLUN struct {
 	uuid, name, description, location, typ string
 	size                                   int64
 	deleting                               bool
+	// held keeps a deleting LUN listed until RemoveISCSILUN.
+	held bool
 }
 
 type fakeTarget struct {
@@ -47,6 +58,8 @@ type iscsiState struct {
 	luns    map[string]*fakeLUN
 	targets map[int64]*fakeTarget
 	nextLUN int
+	// after holds what AfterISCSI queued, by api.method.
+	after map[string]func()
 }
 
 func init() {
@@ -57,22 +70,49 @@ func init() {
 		switch {
 		case strings.HasPrefix(key, "SYNO.Core.ISCSI.LUN."):
 			defer f.enterSerial(iscsiLUNWrites, key, method != "list")()
-
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.lun(w, method, form)
+			f.serveISCSI(key, func() { f.lun(w, method, form) })
 		case strings.HasPrefix(key, "SYNO.Core.ISCSI.Target."):
 			defer f.enterSerial(iscsiTargetWrites, key, method != "list")()
-
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.target(w, method, form)
+			f.serveISCSI(key, func() { f.target(w, method, form) })
 		default:
 			return false
 		}
 
 		return true
 	})
+}
+
+// serveISCSI serves a request to key under f.mu, then runs what AfterISCSI
+// queued for it.
+func (f *Fake) serveISCSI(key string, serve func()) {
+	f.mu.Lock()
+	serve()
+
+	after := f.iscsi().after
+	change := after[key]
+	delete(after, key)
+	f.mu.Unlock()
+
+	if change != nil {
+		change()
+	}
+}
+
+// AfterISCSI runs change once, right after the next request to api.method of
+// this family is served and before the provider sees the reply, as someone
+// working in SAN Manager at that moment would.
+func (f *Fake) AfterISCSI(apiMethod string, change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.iscsi().after[apiMethod] = change
+}
+
+// iscsiUnrecorded fails the test on a request without a pinned recording of
+// DSM's answer: the provider must not depend on one.
+func (f *Fake) iscsiUnrecorded(w http.ResponseWriter, what string) {
+	f.t.Errorf("dsmfake: %s; no recording of DSM's answer to that is pinned", what)
+	replyFail(w, 101)
 }
 
 // The groups of LUN writes and of target writes, mapping included.
@@ -93,7 +133,7 @@ func (f *Fake) CheckSerialISCSIWrites() {
 // iscsi returns the iSCSI state. Callers hold f.mu.
 func (f *Fake) iscsi() *iscsiState {
 	return familyState(f, "iscsi", func() *iscsiState {
-		return &iscsiState{luns: map[string]*fakeLUN{}, targets: map[int64]*fakeTarget{}}
+		return &iscsiState{luns: map[string]*fakeLUN{}, targets: map[int64]*fakeTarget{}, after: map[string]func(){}}
 	})
 }
 
@@ -106,6 +146,13 @@ func (s *iscsiState) mapped(uuid string) bool {
 	}
 
 	return false
+}
+
+// unmapEverywhere takes the LUN from every target. Callers hold f.mu.
+func (s *iscsiState) unmapEverywhere(uuid string) {
+	for _, t := range s.targets {
+		t.luns = slices.DeleteFunc(t.luns, func(u string) bool { return u == uuid })
+	}
 }
 
 func (s *iscsiState) lunNamed(name string) *fakeLUN {
@@ -136,8 +183,11 @@ func (f *Fake) lun(w http.ResponseWriter, method string, form url.Values) {
 
 			if l.deleting {
 				status = "deleting"
+
 				// Listed once more while DSM deletes it, then gone.
-				delete(s.luns, uuid)
+				if !l.held {
+					delete(s.luns, uuid)
+				}
 			}
 
 			luns = append(luns, map[string]any{
@@ -158,9 +208,11 @@ func (f *Fake) lun(w http.ResponseWriter, method string, form url.Values) {
 
 		switch {
 		case !ok1 || !ok2 || !ok3 || !ok4 || name == "" || size <= 0 || !fsKnown || !form.Has("dev_attribs"):
-			replyFail(w, 101)
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.LUN.create with a missing parameter, no size or an unknown volume")
 		case s.lunNamed(name) != nil:
 			replyFail(w, codeISCSILUNNameTaken)
+		case len(description) > maxISCSIDescription:
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.LUN.create with a description longer than DSM keeps")
 		default:
 			s.nextLUN++
 			uuid := fmt.Sprintf("00000000-0000-4000-8000-%012d", s.nextLUN)
@@ -187,14 +239,15 @@ func (f *Fake) lun(w http.ResponseWriter, method string, form url.Values) {
 		}
 
 		if form.Has("description") {
-			l.description, _ = jsonValue[string](form, "description")
+			description, _ := jsonValue[string](form, "description")
+			l.description = description[:min(len(description), maxISCSIDescription)]
 		}
 
 		replyOK(w, nil)
 	case "delete":
 		uuids, ok := jsonValue[[]string](form, "uuids")
 		if !ok || len(uuids) == 0 {
-			replyFail(w, 101)
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.LUN.delete without uuids")
 			return
 		}
 
@@ -207,10 +260,7 @@ func (f *Fake) lun(w http.ResponseWriter, method string, form url.Values) {
 
 		for _, uuid := range uuids {
 			s.luns[uuid].deleting = true
-
-			for _, t := range s.targets {
-				t.luns = slices.DeleteFunc(t.luns, func(u string) bool { return u == uuid })
-			}
+			s.unmapEverywhere(uuid)
 		}
 
 		replyOK(w, nil)
@@ -251,6 +301,9 @@ func setCHAP(t *fakeTarget, form url.Values) bool {
 			*field, _ = jsonValue[string](form, key)
 		}
 	}
+
+	// DSM cuts a longer user name.
+	t.user, t.mutualUser = t.user[:min(len(t.user), maxISCSICHAPUser)], t.mutualUser[:min(len(t.mutualUser), maxISCSICHAPUser)]
 
 	return true
 }
@@ -299,7 +352,15 @@ func (f *Fake) target(w http.ResponseWriter, method string, form url.Values) {
 		}
 
 		t := &fakeTarget{name: name, iqn: iqn}
-		if name == "" || iqn == "" || !setCHAP(t, form) {
+
+		switch {
+		case name == "" || !setCHAP(t, form):
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.Target.create without a name or with a malformed auth_type")
+			return
+		case t.authType > 0 && t.password == "":
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.Target.create with CHAP and no password")
+			return
+		case iqn == "":
 			replyFail(w, codeISCSITargetRefused)
 			return
 		}
@@ -321,15 +382,8 @@ func (f *Fake) target(w http.ResponseWriter, method string, form url.Values) {
 			next.iqn, _ = jsonValue[string](form, "iqn")
 		}
 
-		for _, other := range s.targets {
-			if other != t && other.iqn == next.iqn {
-				replyFail(w, codeISCSIIQNTaken)
-				return
-			}
-		}
-
 		if next.iqn == "" || !setCHAP(&next, form) {
-			replyFail(w, codeISCSITargetRefused)
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.Target.set with an empty iqn or a malformed auth_type")
 			return
 		}
 
@@ -339,6 +393,11 @@ func (f *Fake) target(w http.ResponseWriter, method string, form url.Values) {
 		t := s.targetFrom(form)
 		if t == nil {
 			replyFail(w, codeISCSITargetMissing)
+			return
+		}
+
+		if t.sessions > 0 {
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.Target.delete of a target with a connected initiator")
 			return
 		}
 
@@ -353,10 +412,11 @@ func (f *Fake) target(w http.ResponseWriter, method string, form url.Values) {
 			replyFail(w, codeISCSITargetMissing)
 			return
 		case !ok:
-			replyFail(w, 101)
+			f.iscsiUnrecorded(w, "SYNO.Core.ISCSI.Target."+method+" without lun_uuids")
 			return
 		}
 
+		// DSM lets several targets present one LUN.
 		for _, uuid := range uuids {
 			if l := s.luns[uuid]; l == nil || l.deleting {
 				replyFail(w, codeISCSILUNNotFound)
@@ -430,7 +490,20 @@ func (f *Fake) ReplaceISCSILUN(name string) {
 	}
 }
 
-// RemoveISCSILUN deletes the LUN named name outside Terraform.
+// StartDeletingISCSILUN puts the LUN named name in the state DSM lists a LUN
+// in while it deletes it, until RemoveISCSILUN ends that.
+func (f *Fake) StartDeletingISCSILUN(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	s := f.iscsi()
+	if l := s.lunNamed(name); l != nil {
+		l.deleting, l.held = true, true
+		s.unmapEverywhere(l.uuid)
+	}
+}
+
+// RemoveISCSILUN deletes the LUN named name outside Terraform, at once.
 func (f *Fake) RemoveISCSILUN(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -438,10 +511,7 @@ func (f *Fake) RemoveISCSILUN(name string) {
 	s := f.iscsi()
 	if l := s.lunNamed(name); l != nil {
 		delete(s.luns, l.uuid)
-
-		for _, t := range s.targets {
-			t.luns = slices.DeleteFunc(t.luns, func(u string) bool { return u == l.uuid })
-		}
+		s.unmapEverywhere(l.uuid)
 	}
 }
 
@@ -561,19 +631,21 @@ func (f *Fake) MapISCSILUN(target, uuid string) {
 	}
 }
 
-// TurnOffISCSITargetCHAP turns CHAP off for the target named name, as a
-// change made in DSM.
-func (f *Fake) TurnOffISCSITargetCHAP(name string) {
+// SetISCSITargetAuth sets the authentication of the target named name, as a
+// change made in DSM: authType is DSM's auth_type, 0, 1 or 2. The passwords it
+// holds stay.
+func (f *Fake) SetISCSITargetAuth(name string, authType int64, user, mutualUser string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if t := f.iscsi().targetNamed(name); t != nil {
-		t.authType = 0
+		t.authType, t.user, t.mutualUser = authType, user, mutualUser
 	}
 }
 
 // SetISCSITargetSessions sets how many initiators are connected to the
-// target named name.
+// target named name. The shape of a session is unrecorded; the provider only
+// counts them.
 func (f *Fake) SetISCSITargetSessions(name string, n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -33,6 +33,9 @@ var smbOperationTypes = func() map[string]attr.Type {
 	return out
 }()
 
+// levelsPart is TransferLogLevels' index in transferLogSpec.parts.
+const levelsPart = 1
+
 func smbOperationsField() field {
 	attrs := map[string]schema.Attribute{}
 	for _, op := range smbOperations {
@@ -40,7 +43,7 @@ func smbOperationsField() field {
 	}
 
 	return field{
-		name: "smb_operations", part: 1,
+		name: "smb_operations", partIndex: levelsPart,
 		attr: schema.SingleNestedAttribute{
 			Description: "Which SMB operations the log records while `smb` is on. Set all seven together. DSM restarts SMB when they change.",
 			Attributes:  attrs,
@@ -51,7 +54,7 @@ func smbOperationsField() field {
 			},
 		},
 		// DSM answers each level as the string "0" or "1".
-		decode: func(o dsm.Object) attr.Value {
+		decode: lenient(func(o dsm.Object) attr.Value {
 			vals := map[string]attr.Value{}
 
 			for _, op := range smbOperations {
@@ -64,7 +67,7 @@ func smbOperationsField() field {
 			}
 
 			return types.ObjectValueMust(smbOperationTypes, vals)
-		},
+		}),
 		encode: func(v attr.Value, _ values) map[string]any {
 			level := map[string]any{}
 
@@ -83,24 +86,26 @@ func smbOperationsField() field {
 
 var transferLogSpec = &spec{
 	typeName: "fileservice_transfer_log",
-	group:    "transfer_log",
+	id:       "transfer_log",
 	kind:     "file transfer log settings",
 	description: "File transfer logging (Control Panel > File Services > each service's Enable Transfer Log), which DSM's " +
 		"Log Center shows. DSM's own TFTP page sets `tftp` together with `synology_fileservice_tftp`'s `log_enabled`; " +
 		"they are separate settings in DSM.",
 	lock:   dsmfileservice.APITransferLog,
 	budget: readBackBudget,
-	parts:  []part{{group: dsmfileservice.TransferLog}, {group: dsmfileservice.TransferLogLevels}},
+	parts:  []dsmfileservice.Group{dsmfileservice.TransferLog, dsmfileservice.TransferLogLevels},
 	fields: []field{
-		boolField("smb", 0, "cifs", "Whether SMB transfers are logged."),
-		boolField("afp", 0, "afp", "Whether AFP transfers are logged."),
-		boolField("ftp", 0, "ftp", "Whether FTP, FTPS and SFTP transfers are logged."),
-		boolField("tftp", 0, "tftp", "Whether TFTP transfers are logged."),
-		boolField("file_station", 0, "filestation", "Whether File Station transfers are logged."),
-		boolField("webdav", 0, "webdav", "Whether WebDAV transfers are logged."),
+		boolField("smb", "cifs", "Whether SMB transfers are logged."),
+		boolField("afp", "afp", "Whether AFP transfers are logged."),
+		boolField("ftp", "ftp", "Whether FTP, FTPS and SFTP transfers are logged."),
+		boolField("tftp", "tftp", "Whether TFTP transfers are logged."),
+		boolField("file_station", "filestation", "Whether File Station transfers are logged."),
+		boolField("webdav", "webdav", "Whether WebDAV transfers are logged."),
 		smbOperationsField(),
 	},
 }
 
 // NewFileServiceTransferLogResource returns the synology_fileservice_transfer_log resource.
-func NewFileServiceTransferLogResource() resource.Resource { return newSettings(transferLogSpec)() }
+func NewFileServiceTransferLogResource() resource.Resource {
+	return &settingsResource{s: transferLogSpec}
+}

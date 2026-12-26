@@ -11,21 +11,26 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 )
 
-// GiB is the unit of LUN sizes in DSM's iSCSI Manager.
+// GiB is the unit of LUN sizes in SAN Manager. The API takes bytes.
 const GiB = int64(1) << 30
 
 // LUN statuses the provider acts on.
 const (
-	StatusNormal   = "normal"
-	StatusDeleting = "deleting"
+	statusNormal   = "normal"
+	statusDeleting = "deleting"
 )
 
-// LUN types. The provider creates only TypeThin, a thin LUN on a Btrfs volume.
-// TypeThick is a name DSM's type list carries; what DSM creates under it is
-// unverified, so the provider never creates one.
+// TypeThin is the only LUN type the provider creates: a thin LUN on a Btrfs
+// volume. What DSM creates under the other names of its type list, such as
+// BLUN_THICK, is unverified.
+const TypeThin = "BLUN"
+
+// What a target's auth_type asks of initiators: nothing, CHAP, or CHAP both
+// ways.
 const (
-	TypeThin  = "BLUN"
-	TypeThick = "BLUN_THICK"
+	AuthNone       = int64(0)
+	AuthCHAP       = int64(1)
+	AuthMutualCHAP = int64(2)
 )
 
 // LUN is one iSCSI LUN. UUID and Name are always set; other fields DSM did
@@ -49,17 +54,12 @@ type LUN struct {
 // Busy reports a LUN DSM is still working on: locked for an action, or in a
 // status other than normal.
 func (l LUN) Busy() bool {
-	return (l.ActionLocked != nil && *l.ActionLocked) || l.Status == nil || *l.Status != StatusNormal
+	return (l.ActionLocked != nil && *l.ActionLocked) || l.Status == nil || *l.Status != statusNormal
 }
 
 // Deleting reports a LUN DSM is deleting.
 func (l LUN) Deleting() bool {
-	return l.Status != nil && *l.Status == StatusDeleting
-}
-
-// IsMapped reports a LUN some target presents.
-func (l LUN) IsMapped() bool {
-	return l.Mapped != nil && *l.Mapped
+	return l.Status != nil && *l.Status == statusDeleting
 }
 
 // Target is one iSCSI target. ID and Name are always set.
@@ -67,8 +67,10 @@ type Target struct {
 	ID   int64
 	Name string
 	IQN  *string
-	// AuthType is 0 (none), 1 (CHAP) or 2 (mutual CHAP).
-	AuthType   *int64
+	// AuthType is AuthNone, AuthCHAP or AuthMutualCHAP.
+	AuthType *int64
+	// User and MutualUser are the names DSM lists, also for a mode that does
+	// not use them: see CHAPUser and MutualCHAPUser.
 	User       *string
 	MutualUser *string
 	Enabled    *bool
@@ -79,9 +81,29 @@ type Target struct {
 	Sessions int
 }
 
-// IDString is the target id as the writes take it.
-func (t Target) IDString() string {
-	return strconv.FormatInt(t.ID, 10)
+// CHAPUser is the user initiators authenticate with, or nil when the target
+// asks for none.
+func (t Target) CHAPUser() *string {
+	if t.AuthType == nil || (*t.AuthType != AuthCHAP && *t.AuthType != AuthMutualCHAP) {
+		return nil
+	}
+
+	return t.User
+}
+
+// MutualCHAPUser is the user the target authenticates to initiators with, or
+// nil when it does not.
+func (t Target) MutualCHAPUser() *string {
+	if t.AuthType == nil || *t.AuthType != AuthMutualCHAP {
+		return nil
+	}
+
+	return t.MutualUser
+}
+
+// targetParam is a target id as the writes take it.
+func targetParam(id int64) string {
+	return strconv.FormatInt(id, 10)
 }
 
 // ListLUNs returns every LUN, sorted by name. Each is registered with the
@@ -90,7 +112,7 @@ func ListLUNs(ctx context.Context, c *client.Client) ([]LUN, error) {
 	var top dsm.Object
 
 	err := c.Call(ctx, MethodLUNList, client.Params{
-		"types":      LUNTypes,
+		"types":      lunTypes,
 		"additional": []string{"is_action_locked", "is_mapped", "allocated_size", "status"},
 	}, &top)
 	if err != nil {
@@ -210,26 +232,17 @@ func ListTargets(ctx context.Context, c *client.Client) ([]Target, error) {
 			MutualUser: o.String("mutual_user"),
 			Enabled:    o.Bool("is_enabled"),
 			Status:     o.String("status"),
-			LUNs:       []string{},
 		}
 
-		c.SeeID(targetAPI, t.IDString(), t.Name)
-
-		var mapped []dsm.Object
-		if raw, ok := o["mapped_luns"]; ok && json.Unmarshal(raw, &mapped) == nil {
-			for _, m := range mapped {
-				if uuid := m.String("lun_uuid"); uuid != nil {
-					t.LUNs = append(t.LUNs, *uuid)
-				}
-			}
+		if t.LUNs, err = mappedLUNs(o); err != nil {
+			return nil, err
 		}
 
-		slices.Sort(t.LUNs)
-
-		var sessions []json.RawMessage
-		if raw, ok := o["connected_sessions"]; ok && json.Unmarshal(raw, &sessions) == nil {
-			t.Sessions = len(sessions)
+		if t.Sessions, err = connectedSessions(o); err != nil {
+			return nil, err
 		}
+
+		c.SeeID(targetAPI, targetParam(t.ID), t.Name)
 
 		out = append(out, t)
 	}
@@ -237,6 +250,50 @@ func ListTargets(ctx context.Context, c *client.Client) ([]Target, error) {
 	slices.SortFunc(out, func(a, b Target) int { return strings.Compare(a.Name, b.Name) })
 
 	return out, nil
+}
+
+// mappedLUNs reads the uuids of the LUNs a listed target presents, sorted. An
+// absent list reads as empty: whether DSM lists one for every target was not
+// recorded. A list the provider cannot read is an error, because it would
+// otherwise pass for a target that presents nothing.
+func mappedLUNs(target dsm.Object) ([]string, error) {
+	var mapped []dsm.Object
+
+	if raw, ok := target["mapped_luns"]; ok {
+		if err := json.Unmarshal(raw, &mapped); err != nil {
+			return nil, &client.UnexpectedReplyError{API: targetAPI, Method: MethodTargetList.Name, What: "a target's mapped_luns is not an array of objects"}
+		}
+	}
+
+	uuids := make([]string, 0, len(mapped))
+
+	for _, m := range mapped {
+		uuid := m.String("lun_uuid")
+		if uuid == nil || *uuid == "" {
+			return nil, &client.UnexpectedReplyError{API: targetAPI, Method: MethodTargetList.Name, What: "a mapped LUN lacks its lun_uuid"}
+		}
+
+		uuids = append(uuids, *uuid)
+	}
+
+	slices.Sort(uuids)
+
+	return uuids, nil
+}
+
+// connectedSessions counts the sessions of a listed target. An absent list
+// reads as none, as for mappedLUNs. The items are not looked into: DSM was
+// never recorded listing one.
+func connectedSessions(target dsm.Object) (int, error) {
+	var sessions []json.RawMessage
+
+	if raw, ok := target["connected_sessions"]; ok {
+		if err := json.Unmarshal(raw, &sessions); err != nil {
+			return 0, &client.UnexpectedReplyError{API: targetAPI, Method: MethodTargetList.Name, What: "a target's connected_sessions is not an array"}
+		}
+	}
+
+	return len(sessions), nil
 }
 
 // FindTarget returns the target named exactly name, or found=false.

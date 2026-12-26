@@ -35,7 +35,6 @@ const (
 	secAPIAdvisorConf     = "SYNO.SecurityAdvisor.Conf"
 	secAPIChecklist       = "SYNO.SecurityAdvisor.Conf.Checklist"
 	secAPIChecklistAlert  = "SYNO.SecurityAdvisor.Conf.Checklist.Alert"
-	secAPIConnection      = "SYNO.Core.CurrentConnection"
 )
 
 // secEntry is one Auto Block list entry.
@@ -64,9 +63,6 @@ type securityState struct {
 	// churn is how many more list reads of a later page drop the list's
 	// first entry first.
 	churn int
-	// sessionFrom is where the connection list shows the signed-in
-	// account's web sessions come from; "" lists none.
-	sessionFrom string
 }
 
 func init() {
@@ -76,7 +72,7 @@ func init() {
 	for _, name := range []string{
 		secAPIFirewall, secAPIFirewallConf, secAPIFirewallProfile, secAPIFirewallAdapter, secAPIGeoip, secAPIPortInfo,
 		secAPIAutoBlock, secAPIAutoBlockRules, secAPISmartBlock, secAPIScanConf, secAPIAdvisorConf,
-		secAPIChecklist, secAPIChecklistAlert, secAPIConnection,
+		secAPIChecklist, secAPIChecklistAlert,
 	} {
 		apis[name] = entry
 	}
@@ -144,9 +140,8 @@ func (f *Fake) security() *securityState {
 				"home":    secChecklist(true),
 				"company": secChecklist(true),
 			},
-			alerts:      map[string]map[string]any{"brute_force_attack/BruteForceAttack": {"thresh_fails": 10, "thresh_minutes": 5}},
-			clock:       1767225600,
-			sessionFrom: "127.0.0.1",
+			alerts: map[string]map[string]any{"brute_force_attack/BruteForceAttack": {"thresh_fails": 10, "thresh_minutes": 5}},
+			clock:  1767225600,
 		}
 	})
 }
@@ -242,39 +237,6 @@ func (f *Fake) ChurnAutoBlockLists(times int) {
 	defer f.mu.Unlock()
 
 	f.security().churn = times
-}
-
-// SetSessionAddress sets where DSM's connection list shows the signed-in
-// account's web sessions come from (127.0.0.1 unless set); "" lists none.
-func (f *Fake) SetSessionAddress(from string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.security().sessionFrom = from
-}
-
-// secConnections answers the current connections: the signed-in account's
-// web sessions from one address, and another account's from elsewhere.
-func (f *Fake) secConnections(w http.ResponseWriter, s *securityState, form url.Values) {
-	if form.Get("offset") != "0" || form.Get("limit") != "-1" {
-		f.t.Errorf("dsmfake: CurrentConnection get with offset %q and limit %q; the provider reads every entry", form.Get("offset"), form.Get("limit"))
-	}
-
-	entry := func(who, from string) map[string]any {
-		return map[string]any{
-			"can_be_kicked": true, "descr": "DiskStation Manager", "did": "fakedid", "first_login_time": "2026/01/01 00:00:00",
-			"from": from, "is_amfa": false, "is_current_connected": false, "is_otp_trusted": false, "location": "",
-			"pid": 1, "protocol": "HTTP/HTTPS", "time": "2026/01/01 00:00:00", "type": "HTTP/HTTPS", "user_agent": "",
-			"user_can_be_disabled": true, "who": who,
-		}
-	}
-
-	items := []map[string]any{entry("admin", "192.0.2.99")}
-	if s.sessionFrom != "" {
-		items = append(items, entry(f.Username, s.sessionFrom))
-	}
-
-	replyOK(w, map[string]any{"items": items, "systime": "Thu Jan  1 00:00:00 2026\n", "total": len(items)})
 }
 
 // SetFirewallProfile adds or replaces a firewall profile: its adapters, each
@@ -418,8 +380,6 @@ func (f *Fake) securityServe(w http.ResponseWriter, api, method string, form url
 		f.secDoS(w, s, method, form, p)
 	case secAPIAutoBlockRules + ".list", secAPIAutoBlockRules + ".get", secAPIAutoBlockRules + ".create", secAPIAutoBlockRules + ".delete":
 		f.secRules(w, s, method, p)
-	case secAPIConnection + ".get":
-		f.secConnections(w, s, form)
 	case secAPIScanConf + ".set":
 		f.secScanSet(w, s, p)
 	case secAPIAdvisorConf + ".set":
@@ -570,8 +530,10 @@ func (f *Fake) secRules(w http.ResponseWriter, s *securityState, method string, 
 		ip, _ := p["ip"].(string)
 
 		for _, name := range []string{"allow", "deny"} {
-			if slices.ContainsFunc(s.lists[name], func(e secEntry) bool { return e.ip == ip }) {
-				replyOK(w, map[string]any{"type": name})
+			if i := slices.IndexFunc(s.lists[name], func(e secEntry) bool { return e.ip == ip }); i >= 0 {
+				e := s.lists[name][i]
+				replyOK(w, map[string]any{"type": name, "record_date": e.created, "expire_date": e.expires})
+
 				return
 			}
 		}
@@ -626,6 +588,10 @@ func (f *Fake) secRules(w http.ResponseWriter, s *securityState, method string, 
 			return
 		}
 
+		if method == "create" {
+			ip = secListed(ip)
+		}
+
 		ips = append(ips, ip)
 	}
 
@@ -667,7 +633,7 @@ func (f *Fake) secRules(w http.ResponseWriter, s *securityState, method string, 
 		s.clock++
 
 		e := secEntry{ip: ip, created: s.clock}
-		if list == "deny" && days > 0 {
+		if days > 0 {
 			e.expires = s.clock + int64(days)*86400
 		}
 
@@ -686,6 +652,20 @@ func secValidAddress(ip string) bool {
 	_, err := netip.ParsePrefix(ip)
 
 	return err == nil
+}
+
+// secListed is ip as DSM lists it: IPv6 in lower case and compressed, a
+// subnet's host bits kept.
+func secListed(ip string) string {
+	if a, err := netip.ParseAddr(ip); err == nil {
+		return a.String()
+	}
+
+	if p, err := netip.ParsePrefix(ip); err == nil {
+		return p.String()
+	}
+
+	return ip
 }
 
 // secScanSet stores Input's argGroup and schedule; the schedule must carry

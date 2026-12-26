@@ -3,12 +3,12 @@
 page_title: "synology_package_catalog Data Source - Synology DSM"
 subcategory: ""
 description: |-
-  Lists the packages Synology's catalogue offers this DSM, as Package Center > All Packages shows them. DSM fetches the catalogue from Synology, so it needs Internet access. A field DSM does not return is null.
+  Lists the packages Synology's catalogue offers this DSM, as Package Center > All Packages shows them. DSM fetches the catalogue from Synology, so it needs Internet access.
 ---
 
 # synology_package_catalog (Data Source)
 
-Lists the packages Synology's catalogue offers this DSM, as Package Center > All Packages shows them. DSM fetches the catalogue from Synology, so it needs Internet access. A field DSM does not return is null.
+Lists the packages Synology's catalogue offers this DSM, as Package Center > All Packages shows them. DSM fetches the catalogue from Synology, so it needs Internet access.
 
 ## Example Usage
 
@@ -44,10 +44,10 @@ Read-Only:
 - `beta` (Boolean) Whether the version is a beta.
 - `conflicts_with` (List of String) The packages it cannot be installed next to, sorted.
 - `depends_on` (List of String) The packages it needs installed, sorted.
-- `display_name` (String) The package's name as Package Center shows it.
-- `install_type` (String) `system` for a package DSM itself depends on.
+- `display_name` (String) The package's name as Package Center shows it; empty when the catalogue gives none.
+- `install_type` (String) `system` for a package DSM itself depends on; null when the catalogue gives none.
 - `name` (String) The package's id, the `name` of a `synology_package`.
-- `paid` (Boolean) Whether the package must be bought.
+- `paid` (Boolean) Whether the package must be bought. The catalogue does not say so outright: the provider takes a `type` other than 0 for a package that must be bought. `synology_package` installs only the others.
 - `quick_install` (Boolean) Whether DSM installs the package without its installation wizard; `synology_package` installs only those.
-- `size` (Number) The package file's size, in bytes.
+- `size` (Number) The package file's size, in bytes; null when the catalogue gives none.
 - `version` (String) The version the catalogue offers.

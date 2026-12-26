@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 )
 
 // Set writes the update policy, the schedule, or both, whichever is not nil;
@@ -18,7 +19,7 @@ func Set(ctx context.Context, c *client.Client, policy *string, schedule *Schedu
 	}
 
 	if schedule != nil {
-		p["schedule"] = map[string]any{"week_day": FormatDays(schedule.Days), "hour": schedule.Hour, "minute": schedule.Minute}
+		p["schedule"] = map[string]any{"week_day": dsm.FormatDays(schedule.Days), "hour": schedule.Hour, "minute": schedule.Minute}
 	}
 
 	return c.Call(ctx, MethodSettingSet, p, nil)

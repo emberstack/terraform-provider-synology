@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.Core.BandwidthControl.Protocol",
+  "error_code": 5300,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "policy",
+    "protocol",
+    "schedule_plan",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "msg": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

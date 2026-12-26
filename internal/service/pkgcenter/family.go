@@ -18,7 +18,7 @@ var Family = kit.Family{
 	},
 	DataSources: []func() datasource.DataSource{
 		NewPackageCatalogDataSource,
-		NewPackageEulaDataSource,
+		NewPackageEULADataSource,
 		NewPackagesDataSource,
 	},
 }

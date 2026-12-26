@@ -201,13 +201,13 @@ func TestWriteGuardKinds(t *testing.T) {
 		"documentation IPv6 CIDR":  {check(client.IsDocAddress, 0), client.Params{"p": "2001:db8:1::/48"}, true},
 		"CIDR wider than the net":  {check(client.IsDocAddress, 0), client.Params{"p": "192.0.2.0/8"}, false},
 		"IPv6 CIDR wider":          {check(client.IsDocAddress, 0), client.Params{"p": "2001:db8::/16"}, false},
-		"real address":             {check(client.IsDocAddress, 0), client.Params{"p": "8.8.4.4"}, false},
+		"real address":             {check(client.IsDocAddress, 0), client.Params{"p": "172.17.0.4"}, false},
 		"neighbouring address":     {check(client.IsDocAddress, 0), client.Params{"p": "192.0.3.1"}, false},
 		"mapped IPv4":              {check(client.IsDocAddress, 0), client.Params{"p": "::ffff:192.0.2.1"}, false},
 		"address with a zone":      {check(client.IsDocAddress, 0), client.Params{"p": "2001:db8::1%eth0"}, false},
 		"not an address":           {check(client.IsDocAddress, 0), client.Params{"p": "dsm.test"}, false},
 		"list of doc addresses":    {addresses, client.Params{"p": []string{"192.0.2.1", "2001:db8::2"}}, true},
-		"list with a real address": {addresses, client.Params{"p": []string{"192.0.2.1", "8.8.8.8"}}, false},
+		"list with a real address": {addresses, client.Params{"p": []string{"192.0.2.1", "172.17.0.8"}}, false},
 
 		"leaf with a path":   {leaf, client.Params{"n": "tfacc-a", "p": "a/b"}, false},
 		"leaf":               {leaf, client.Params{"n": "tfacc-a", "p": "anything"}, true},
@@ -286,20 +286,23 @@ func TestWriteGuardMessages(t *testing.T) {
 		p    client.Params
 		want string
 	}{
-		"name":     {byName, client.Params{"p": []map[string]any{{"name": "production"}}}, `write guard: target "production" does not start with "tfacc-"; refusing to send`},
-		"selector": {byName, client.Params{"p": []any{}}, `write guard: "[].name" in parameter "p" selects nothing; refusing to send`},
-		"missing":  {plain, client.Params{}, `write guard: parameter "p" is missing; refusing to send`},
-		"no check": {guardMethod(false), client.Params{}, `write guard: the method names no target parameter; refusing to send`},
-		"settings": {guardMethod(true), client.Params{}, `write guard: settings writes are not allowed on this DSM; refusing to send`},
-		"secret":   {plain, client.Params{"p": client.NewSecret("hunter2")}, `write guard: "p" cannot be read; refusing to send`},
+		"name":     {byName, client.Params{"p": []map[string]any{{"name": "production"}}}, `write guard: target "production" does not start with "tfacc-"`},
+		"selector": {byName, client.Params{"p": []any{}}, `write guard: "[].name" in parameter "p" selects nothing`},
+		"missing":  {plain, client.Params{}, `write guard: parameter "p" is missing`},
+		"no check": {guardMethod(false), client.Params{}, `write guard: the method names no target parameter`},
+		"settings": {guardMethod(true), client.Params{}, `write guard: settings writes are not allowed on this DSM`},
+		"secret":   {plain, client.Params{"p": client.NewSecret("hunter2")}, `write guard: "p" cannot be read`},
 	}
+
+	// Each says which setting is on: nobody but an acceptance run sets it.
+	const suffix = "; refusing to send while SYNOLOGY_ACC_WRITE_PREFIX, the acceptance tests' setting, is set"
 
 	for label, tc := range cases {
 		err := c.Call(ctx, tc.m, tc.p, nil)
 
 		var requestErr *client.RequestError
-		if !errors.As(err, &requestErr) || !strings.HasSuffix(err.Error(), tc.want) {
-			t.Errorf("%s: %v; want it to end %q", label, err, tc.want)
+		if !errors.As(err, &requestErr) || !strings.HasSuffix(err.Error(), tc.want+suffix) {
+			t.Errorf("%s: %v; want it to end %q", label, err, tc.want+suffix)
 		}
 
 		if strings.Contains(fmt.Sprint(err), "hunter2") {

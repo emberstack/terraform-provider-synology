@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 )
@@ -22,6 +23,11 @@ func AddError(diags *diag.Diagnostics, summary string, err error) {
 // AddWarning is AddError for an error that did not stop the operation.
 func AddWarning(diags *diag.Diagnostics, summary string, err error) {
 	diags.AddWarning(summary, detail(err))
+}
+
+// AddAttributeError is AddError for an error in the attribute at p.
+func AddAttributeError(diags *diag.Diagnostics, p path.Path, summary string, err error) {
+	diags.AddAttributeError(p, summary, detail(err))
 }
 
 func detail(err error) string {

@@ -31,12 +31,6 @@ type Network struct {
 	Containers []string
 }
 
-// BuiltinNetwork reports the networks Docker makes itself, which no one may
-// create, change or delete.
-func BuiltinNetwork(name string) bool {
-	return name == "bridge" || name == "host" || name == "none"
-}
-
 // Networks returns every Docker network, sorted by name. The reply has no
 // total, so the array itself must be there.
 func Networks(ctx context.Context, c *client.Client) ([]Network, error) {
@@ -59,28 +53,43 @@ func Networks(ctx context.Context, c *client.Client) ([]Network, error) {
 	networks := make([]Network, 0, len(items))
 
 	for _, o := range items {
-		id, name := o.String("id"), o.String("name")
-		if id == nil || *id == "" || name == nil || *name == "" {
-			return nil, unexpected(MethodNetworkList, "a network lacks its id or name")
+		n, err := decodeNetwork(o)
+		if err != nil {
+			return nil, err
 		}
 
-		n := Network{
-			ID: *id, Name: *name, Driver: str(o.String("driver")), Subnet: str(o.String("subnet")), IPRange: str(o.String("iprange")),
-			Gateway: str(o.String("gateway")), IPv6: truth(o.Bool("enable_ipv6")),
-			IPv6Subnet: o.String("ipv6_subnet"), IPv6IPRange: o.String("ipv6_iprange"), IPv6Gateway: o.String("ipv6_gateway"),
-		}
-
-		if raw, ok := o["containers"]; ok {
-			_ = json.Unmarshal(raw, &n.Containers)
-		}
-
-		slices.Sort(n.Containers)
 		networks = append(networks, n)
 	}
 
 	slices.SortFunc(networks, func(a, b Network) int { return strings.Compare(a.Name, b.Name) })
 
 	return networks, nil
+}
+
+// decodeNetwork reads one item of the network list. What the provider connects
+// and disconnects is decided from the members, so a member list that does not
+// decode is an error; null is none.
+func decodeNetwork(o dsm.Object) (Network, error) {
+	id, name := o.String("id"), o.String("name")
+	if id == nil || *id == "" || name == nil || *name == "" {
+		return Network{}, unexpected(MethodNetworkList, "a network lacks its id or name")
+	}
+
+	n := Network{
+		ID: *id, Name: *name, Driver: dsm.Deref(o.String("driver")), Subnet: dsm.Deref(o.String("subnet")), IPRange: dsm.Deref(o.String("iprange")),
+		Gateway: dsm.Deref(o.String("gateway")), IPv6: dsm.IsTrue(o.Bool("enable_ipv6")),
+		IPv6Subnet: o.String("ipv6_subnet"), IPv6IPRange: o.String("ipv6_iprange"), IPv6Gateway: o.String("ipv6_gateway"),
+	}
+
+	if raw, ok := o["containers"]; ok {
+		if err := json.Unmarshal(raw, &n.Containers); err != nil {
+			return Network{}, unexpected(MethodNetworkList, "a network's containers are not a list of strings")
+		}
+	}
+
+	slices.Sort(n.Containers)
+
+	return n, nil
 }
 
 // FindNetwork returns the network named exactly name, or found=false when the
@@ -146,103 +155,33 @@ func CreateNetwork(ctx context.Context, c *client.Client, spec NetworkSpec) erro
 	return c.Call(ctx, MethodNetworkCreate, p, nil)
 }
 
-// MembershipError is a set DSM could not apply to every container: it names
-// the containers it failed to connect or disconnect.
-type MembershipError struct {
-	Network         string
-	Connect, Detach []string
-}
-
-func (e *MembershipError) Error() string {
-	var parts []string
-	if len(e.Connect) > 0 {
-		parts = append(parts, "could not connect "+strings.Join(e.Connect, ", "))
-	}
-
-	if len(e.Detach) > 0 {
-		parts = append(parts, "could not disconnect "+strings.Join(e.Detach, ", "))
-	}
-
-	return fmt.Sprintf("DSM %s on Docker network %q", strings.Join(parts, " and "), e.Network)
-}
-
-// SafeError marks the message as fit to show: it holds container names only.
-func (e *MembershipError) SafeError() {}
-
 // SetNetworkContainers makes containers the network's complete member list:
-// DSM connects and disconnects containers to match. A container DSM could
-// not move is reported as a MembershipError. The write guard checks the names
-// the request carries; the members the list leaves out, which DSM
-// disconnects, are read first and must pass the guard too.
+// DSM connects and disconnects containers to match. DSM answers
+// CodeNetworkMembership when it could not move every container, and applies the
+// rest. The write guard checks the names the request carries; while it is on,
+// the members the list leaves out, which DSM disconnects, are read first and
+// must pass it too.
 func SetNetworkContainers(ctx context.Context, c *client.Client, name string, containers []string) error {
 	if containers == nil {
 		containers = []string{}
 	}
 
-	current, _, err := FindNetwork(ctx, c, name)
-	if err != nil {
-		return err
-	}
+	if c.WriteGuarded() {
+		current, _, err := FindNetwork(ctx, c, name)
+		if err != nil {
+			return err
+		}
 
-	for _, m := range current.Containers {
-		if !slices.Contains(containers, m) && !c.WriteAdmitsName(m) {
-			return &client.RequestError{API: MethodNetworkSet.API, Method: MethodNetworkSet.Name,
-				What: fmt.Sprintf("write guard: the set would disconnect container %q, whose name lacks the write prefix; refusing to send", m)}
+		for _, m := range current.Containers {
+			if !slices.Contains(containers, m) && !c.WriteAdmitsName(m) {
+				return &client.RequestError{API: MethodNetworkSet.API, Method: MethodNetworkSet.Name,
+					What: fmt.Sprintf("write guard: the set would disconnect container %q, whose name lacks the write prefix; "+
+						"refusing to send while SYNOLOGY_ACC_WRITE_PREFIX, the acceptance tests' setting, is set", m)}
+			}
 		}
 	}
 
-	var data json.RawMessage
-
-	if err := c.Call(ctx, MethodNetworkSet, client.Params{"networkName": name, "containers": containers}, &data); err != nil {
-		return err
-	}
-
-	var reply struct {
-		AddFailed    []json.RawMessage `json:"add_failed"`
-		RemoveFailed []json.RawMessage `json:"remove_failed"`
-	}
-
-	if len(data) > 0 {
-		_ = json.Unmarshal(data, &reply)
-	}
-
-	if len(reply.AddFailed) == 0 && len(reply.RemoveFailed) == 0 {
-		return nil
-	}
-
-	return &MembershipError{Network: name, Connect: failedNames(reply.AddFailed), Detach: failedNames(reply.RemoveFailed)}
-}
-
-// failedNames reads the names of a set's failed lists, whose items are
-// {container, statusCode, errMsg} objects; a name or {name} is read too.
-func failedNames(items []json.RawMessage) []string {
-	out := make([]string, 0, len(items))
-
-	for _, raw := range items {
-		var name string
-		if json.Unmarshal(raw, &name) == nil {
-			out = append(out, name)
-			continue
-		}
-
-		var o struct {
-			Container string `json:"container"`
-			Name      string `json:"name"`
-		}
-
-		switch {
-		case json.Unmarshal(raw, &o) != nil:
-			out = append(out, "(unnamed)")
-		case o.Container != "":
-			out = append(out, o.Container)
-		case o.Name != "":
-			out = append(out, o.Name)
-		default:
-			out = append(out, "(unnamed)")
-		}
-	}
-
-	return out
+	return c.Call(ctx, MethodNetworkSet, client.Params{"networkName": name, "containers": containers}, nil)
 }
 
 // RemoveError is a network DSM did not remove: remove succeeds as a call
@@ -257,7 +196,7 @@ func (e *RemoveError) Error() string {
 	case 404:
 		return fmt.Sprintf("Docker has no network %q", e.Network)
 	case 403, 409:
-		return fmt.Sprintf("Docker refused to remove network %q (HTTP %d): containers are still connected to it", e.Network, e.Status)
+		return fmt.Sprintf("Docker refused to remove network %q (HTTP %d), for example because containers are connected to it or it is one of Docker's own", e.Network, e.Status)
 	default:
 		return fmt.Sprintf("Docker refused to remove network %q (HTTP %d)", e.Network, e.Status)
 	}
@@ -300,16 +239,4 @@ func RemoveNetwork(ctx context.Context, c *client.Client, name string) error {
 
 func unexpected(m client.Method, what string) error {
 	return &client.UnexpectedReplyError{API: m.API, Method: m.Name, What: what}
-}
-
-func str(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
-}
-
-func truth(p *bool) bool {
-	return p != nil && *p
 }

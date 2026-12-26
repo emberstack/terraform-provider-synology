@@ -3,6 +3,8 @@ package fileservice
 import (
 	"context"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -38,55 +40,50 @@ type values map[string]attr.Value
 // field is one attribute of a settings resource.
 type field struct {
 	name string
-	// part is the index of the part (API) the attribute lives in.
-	part int
-	attr schema.Attribute
+	// partIndex is the index in spec.parts of the setting group the attribute
+	// lives in: 0, the first one, unless the field says otherwise.
+	partIndex int
+	attr      schema.Attribute
 	// decode reads the attribute from the part's get reply. A key DSM does
-	// not return reads as null.
-	decode func(o dsm.Object) attr.Value
+	// not return reads as null. Only a list in the configuration's hands
+	// (entries) can fail, on an entry that cannot be read.
+	decode func(o dsm.Object) (attr.Value, error)
 	// encode returns the DSM keys that make DSM show v; nil for a
 	// read-only attribute. want holds every configured attribute.
 	encode func(v attr.Value, want values) map[string]any
 	// check returns why a configured, known value is invalid, or "".
 	check func(v attr.Value) string
-	// authoritative marks a list the configuration holds whole: written
-	// whole, it would drop entries DSM gained after the plan, so an update
-	// refuses while DSM's list differs from the one in state.
-	authoritative bool
+	// entries is set for a list the configuration holds whole, and names each
+	// entry of one, such as "user anna". Such a list is written whole, which
+	// removes the entries the configuration does not hold, so a write the
+	// plan did not show is refused (unplannedRemoval).
+	entries func(v attr.Value) []string
 }
 
 func (f field) managed() bool { return f.encode != nil }
-
-// part is one setting group a resource reads and writes.
-type part struct {
-	group dsmfileservice.Group
-	// always are keys every write of the part carries; when the write does
-	// not set them, they carry DSM's current value, read under the lock.
-	always []string
-}
 
 // spec describes one settings resource.
 type spec struct {
 	// typeName follows the provider's name, such as "fileservice_smb".
 	typeName string
-	// group is the id and the only import ID, such as "smb".
-	group string
+	// id is the resource's id and its only import ID, such as "smb".
+	id string
 	// kind names the group in messages, such as "SMB service".
 	kind        string
 	description string
 	// lock is the in-process lock key held from the first read to the last.
 	lock   string
 	budget time.Duration
-	parts  []part
+	// parts are the setting groups the resource reads and writes.
+	parts  []dsmfileservice.Group
 	fields []field
 	// validate checks rules between configured values: every attribute the
 	// configuration sets, known or not. A rule with an unknown value waits
 	// for the apply, where every value is known.
 	validate func(cfg values, diags *diag.Diagnostics)
 	// prepare runs inside the lock when a write is due, before it is sent,
-	// with DSM's current values; an error stops the write. creating is true
-	// on create.
-	prepare func(ctx context.Context, c *client.Client, want values, cur reading, creating bool) error
+	// with DSM's current values; an error stops the write.
+	prepare func(ctx context.Context, c *client.Client, want values, cur reading) error
 	// companion adds keys to a write of part i, such as a value DSM resets
 	// when another key changes, with DSM's current reading.
 	companion func(i int, write map[string]any, want values, cur reading)
@@ -102,7 +99,7 @@ func (s *spec) read(ctx context.Context, c *client.Client) (reading, error) {
 	r := reading{vals: values{}}
 
 	for _, p := range s.parts {
-		o, err := dsmfileservice.Get(ctx, c, p.group)
+		o, err := dsmfileservice.Get(ctx, c, p)
 		if err != nil {
 			return reading{}, err
 		}
@@ -111,14 +108,19 @@ func (s *spec) read(ctx context.Context, c *client.Client) (reading, error) {
 	}
 
 	for _, f := range s.fields {
-		r.vals[f.name] = f.decode(r.raw[f.part])
+		v, err := f.decode(r.raw[f.partIndex])
+		if err != nil {
+			return reading{}, err
+		}
+
+		r.vals[f.name] = v
 	}
 
 	return r, nil
 }
 
-// set reports whether the configuration sets name, known or not.
-func (v values) set(name string) bool {
+// isConfigured reports whether the configuration sets name, known or not.
+func (v values) isConfigured(name string) bool {
 	x, ok := v[name]
 	return ok && x != nil && !x.IsNull()
 }
@@ -127,7 +129,7 @@ func (v values) set(name string) bool {
 // value.
 func (v values) known(name string) (attr.Value, bool) {
 	x, ok := v[name]
-	if !ok || x == nil || x.IsNull() || x.IsUnknown() {
+	if !ok || x == nil || !kit.Known(x) {
 		return nil, false
 	}
 
@@ -166,33 +168,59 @@ func shows(r reading, want values) bool {
 	return true
 }
 
-// changedSincePlan refuses to write an authoritative list DSM changed after
-// the plan: prior is the state the plan was made against. A list the write
-// leaves as it is, or one state does not hold, is not checked.
-func (s *spec) changedSincePlan(cur reading, want, prior values) error {
+// unplannedRemoval refuses to write a list the configuration holds whole when
+// that would remove entries the plan did not show. prior is the state the plan
+// was made against, nil on create: a list DSM changed since is refused, and so
+// is one the state does not hold while DSM has entries the configuration does
+// not. A list DSM's reply lacks is never written: what the write would remove is
+// not known. A list the write does not change is not checked.
+func (s *spec) unplannedRemoval(cur reading, want, prior values) error {
 	for _, f := range s.fields {
-		if !f.authoritative {
+		if f.entries == nil {
 			continue
 		}
+
+		have := cur.vals[f.name]
 
 		v, ok := want[f.name]
-		if !ok || cur.vals[f.name].Equal(v) {
+		if !ok || have.Equal(v) {
 			continue
 		}
 
-		p, ok := prior[f.name]
-		if !ok || p == nil || p.IsNull() || p.IsUnknown() || cur.vals[f.name].Equal(p) {
+		if have.IsNull() {
+			return kit.Problemf("DSM's reply does not hold its %s (%s), so writing the configured list whole could remove entries "+
+				"nobody has seen. Nothing was written.", s.kind, f.name)
+		}
+
+		if p, ok := prior.known(f.name); ok {
+			if !have.Equal(p) {
+				return kit.Problemf("DSM's %s (%s) changed after the plan was made, so writing the configured list whole would drop a change "+
+					"nobody reviewed. Run terraform plan again.", s.kind, f.name)
+			}
+
 			continue
 		}
 
-		return problem("DSM's %s (%s) changed after the plan was made, so writing the configured list whole would drop a change "+
-			"nobody reviewed. Run terraform plan again.", s.kind, f.name)
+		listed := f.entries(v)
+		extra := slices.DeleteFunc(f.entries(have), func(e string) bool { return slices.Contains(listed, e) })
+
+		if len(extra) == 0 {
+			continue
+		}
+
+		if prior != nil {
+			return kit.Problemf("DSM's %s (%s) already hold %s, which the configuration does not list and the plan did not show. "+
+				"Run terraform plan again.", s.kind, f.name, strings.Join(extra, ", "))
+		}
+
+		return kit.Problemf("DSM's %s (%s) already hold %s, which the configuration does not list. A new resource cannot show their "+
+			"removal in its plan; import the resource with the ID %s instead, or add them.", s.kind, f.name, strings.Join(extra, ", "), s.id)
 	}
 
 	return nil
 }
 
-// writes builds the writes, per part, that make DSM show want.
+// writes builds the changes, per part, that make DSM show want.
 func (s *spec) writes(cur reading, want values) map[int]map[string]any {
 	out := map[int]map[string]any{}
 
@@ -202,26 +230,16 @@ func (s *spec) writes(cur reading, want values) map[int]map[string]any {
 			continue
 		}
 
-		if out[f.part] == nil {
-			out[f.part] = map[string]any{}
+		if out[f.partIndex] == nil {
+			out[f.partIndex] = map[string]any{}
 		}
 
-		maps.Copy(out[f.part], f.encode(v, want))
+		maps.Copy(out[f.partIndex], f.encode(v, want))
 	}
 
 	for i, w := range out {
 		if s.companion != nil {
 			s.companion(i, w, want, cur)
-		}
-
-		for _, key := range s.parts[i].always {
-			if _, set := w[key]; set {
-				continue
-			}
-
-			if raw, ok := cur.raw[i][key]; ok {
-				w[key] = raw
-			}
 		}
 	}
 
@@ -242,28 +260,24 @@ var (
 	_ resource.ResourceWithValidateConfig = (*settingsResource)(nil)
 )
 
-func newSettings(s *spec) func() resource.Resource {
-	return func() resource.Resource { return &settingsResource{s: s} }
-}
-
 func (r *settingsResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_" + r.s.typeName
 }
 
 func (r *settingsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	attrs := map[string]schema.Attribute{"id": kit.SettingsIDAttribute(r.s.group)}
+	attrs := map[string]schema.Attribute{"id": kit.SettingsIDAttribute(r.s.id)}
 	for _, f := range r.s.fields {
 		attrs[f.name] = f.attr
 	}
 
 	resp.Schema = schema.Schema{
-		Description: r.s.description + " " + kit.SettingsDescription(r.s.group),
+		Description: r.s.description + " " + kit.SettingsDescription(r.s.id),
 		Attributes:  attrs,
 	}
 }
 
 func (r *settingsResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
-	resp.IdentitySchema = kit.SettingsIdentitySchema(r.s.group)
+	resp.IdentitySchema = kit.SettingsIdentitySchema(r.s.id)
 }
 
 func (r *settingsResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -277,7 +291,7 @@ func attributes(ctx context.Context, get func(context.Context, any) diag.Diagnos
 	var obj types.Object
 
 	diags.Append(get(ctx, &obj)...)
-	if diags.HasError() || obj.IsNull() || obj.IsUnknown() {
+	if diags.HasError() || !kit.Known(obj) {
 		return nil
 	}
 
@@ -304,25 +318,25 @@ func (r *settingsResource) ValidateConfig(ctx context.Context, req resource.Vali
 		return
 	}
 
-	set := values{}
+	r.s.check(cfg, &resp.Diagnostics)
+}
 
-	for _, f := range r.s.fields {
-		v := cfg[f.name]
-		if v == nil || v.IsNull() {
+// check reports what is wrong with a configuration's values: each known one on
+// its own, then the rules between them.
+func (s *spec) check(cfg values, diags *diag.Diagnostics) {
+	for _, f := range s.fields {
+		v, ok := cfg.known(f.name)
+		if !ok || f.check == nil {
 			continue
 		}
 
-		set[f.name] = v
-
-		if f.check != nil && !v.IsUnknown() {
-			if why := f.check(v); why != "" {
-				resp.Diagnostics.AddAttributeError(path.Root(f.name), "Invalid "+f.name, why)
-			}
+		if why := f.check(v); why != "" {
+			diags.AddAttributeError(path.Root(f.name), "Invalid "+f.name, why)
 		}
 	}
 
-	if r.s.validate != nil {
-		r.s.validate(set, &resp.Diagnostics)
+	if s.validate != nil {
+		s.validate(cfg, diags)
 	}
 }
 
@@ -348,12 +362,12 @@ func (r *settingsResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 
 	for _, f := range r.s.fields {
 		if _, ok := want[f.name]; ok && !plan[f.name].Equal(state[f.name]) {
-			changed[f.part] = true
+			changed[f.partIndex] = true
 		}
 	}
 
 	for _, f := range r.s.fields {
-		if _, ok := want[f.name]; ok || !changed[f.part] {
+		if _, ok := want[f.name]; ok || !changed[f.partIndex] {
 			continue
 		}
 
@@ -377,7 +391,7 @@ func (r *settingsResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	r.apply(ctx, r.s.configured(cfg), nil, true, &resp.State, resp.Identity, &resp.Diagnostics)
+	r.apply(ctx, r.s.configured(cfg), nil, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
 func (r *settingsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -389,24 +403,19 @@ func (r *settingsResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	r.apply(ctx, r.s.configured(cfg), prior, false, &resp.State, resp.Identity, &resp.Diagnostics)
+	r.apply(ctx, r.s.configured(cfg), prior, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
 // apply makes DSM show want. prior is the state an update's plan was made
 // against; nil on create.
-func (r *settingsResource) apply(ctx context.Context, want, prior values, creating bool, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+func (r *settingsResource) apply(ctx context.Context, want, prior values, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
 	c := r.data.Client
 	s := r.s
-
-	var lock func() func()
-	if s.lock != "" {
-		lock = func() func() { return dsmfileservice.Lock(c, s.lock) }
-	}
 
 	got, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[reading]{
 		Kind:   s.kind,
 		Budget: r.data.Budget(s.budget),
-		Lock:   lock,
+		Lock:   func() func() { return dsm.Serialize(c, s.lock) },
 		Read:   func(ctx context.Context) (reading, error) { return s.read(ctx, c) },
 		Write: func(ctx context.Context, cur reading) (bool, error) {
 			writes := s.writes(cur, want)
@@ -414,19 +423,19 @@ func (r *settingsResource) apply(ctx context.Context, want, prior values, creati
 				return false, nil
 			}
 
-			if err := s.changedSincePlan(cur, want, prior); err != nil {
+			if err := s.unplannedRemoval(cur, want, prior); err != nil {
 				return false, err
 			}
 
 			if s.prepare != nil {
-				if err := s.prepare(ctx, c, want, cur, creating); err != nil {
+				if err := s.prepare(ctx, c, want, cur); err != nil {
 					return false, err
 				}
 			}
 
-			for i := range s.parts {
+			for i, p := range s.parts {
 				if w, ok := writes[i]; ok {
-					if err := dsmfileservice.Set(ctx, c, s.parts[i].group, w); err != nil {
+					if err := dsmfileservice.Write(ctx, c, p, cur.raw[i], w); err != nil {
 						return true, err
 					}
 				}
@@ -453,8 +462,8 @@ func (r *settingsResource) setState(ctx context.Context, vals values, state *tfs
 		diags.Append(state.SetAttribute(ctx, path.Root(f.name), v)...)
 	}
 
-	diags.Append(state.SetAttribute(ctx, path.Root("id"), types.StringValue(r.s.group))...)
-	kit.SetSettingsIdentity(ctx, identity, r.s.group, diags)
+	diags.Append(state.SetAttribute(ctx, path.Root("id"), types.StringValue(r.s.id))...)
+	kit.SetSettingsIdentity(ctx, identity, r.s.id, diags)
 }
 
 func (r *settingsResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
@@ -472,10 +481,5 @@ func (r *settingsResource) Delete(context.Context, resource.DeleteRequest, *reso
 }
 
 func (r *settingsResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	kit.ImportSettings(ctx, r.s.group, req, resp)
-}
-
-// problem is a refusal the provider finds itself before writing.
-func problem(format string, args ...any) error {
-	return kit.Problemf(format, args...)
+	kit.ImportSettings(ctx, r.s.id, req, resp)
 }

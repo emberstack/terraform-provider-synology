@@ -1,15 +1,20 @@
 package resourcemonitor_test
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	"github.com/emberstack/terraform-provider-synology/internal/service/resourcemonitor"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
@@ -174,21 +179,106 @@ func TestResourceMonitorAlarmCreateFailures(t *testing.T) {
 func TestResourceMonitorAlarmValidation(t *testing.T) {
 	t.Parallel()
 
-	f := dsmfake.New(t)
+	str := func(v string) tftypes.Value { return tftypes.NewValue(tftypes.String, v) }
+	number := func(v int) tftypes.Value { return tftypes.NewValue(tftypes.Number, v) }
 
-	for body, want := range map[string]string{
-		"  metric    = \"cpu\"\n  threshold = 50\n":                           `cpu threshold from 60 to 99`,
-		"  metric    = \"disk\"\n  threshold = 50\n":                          `metric must be one of`,
-		"  metric    = \"memory\"\n  threshold = 50\n  severity = \"info\"\n": `severity must be`,
-	} {
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: acctest.FakeFactories(f),
-			Steps:                    []resource.TestStep{{Config: alarmConfig(f, body), ExpectError: regexp.MustCompile(want)}},
-		})
+	cases := map[string]struct {
+		values map[string]tftypes.Value
+		want   string
+	}{
+		"valid":     {map[string]tftypes.Value{"metric": str("cpu"), "threshold": number(60)}, ""},
+		"threshold": {map[string]tftypes.Value{"metric": str("cpu"), "threshold": number(-1)}, "threshold must not be negative."},
+		"metric":    {map[string]tftypes.Value{"metric": str("disk"), "threshold": number(50)}, "metric must be one of"},
+		"severity":  {map[string]tftypes.Value{"metric": str("memory"), "threshold": number(50), "severity": str("info")}, "severity must be"},
 	}
 
-	if n := f.Calls(ruleAPI + ".list"); n != 0 {
-		t.Errorf("%d list calls; validation must not reach DSM", n)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r, ok := resourcemonitor.NewResourceMonitorAlarmResource().(fwresource.ResourceWithValidateConfig)
+			if !ok {
+				t.Fatal("the resource does not validate its configuration")
+			}
+
+			ctx := context.Background()
+
+			var s fwresource.SchemaResponse
+
+			r.Schema(ctx, fwresource.SchemaRequest{}, &s)
+
+			typ, ok := s.Schema.Type().TerraformType(ctx).(tftypes.Object)
+			if !ok {
+				t.Fatal("the schema's type is not an object")
+			}
+
+			attrs := map[string]tftypes.Value{}
+
+			for name, at := range typ.AttributeTypes {
+				attrs[name] = tftypes.NewValue(at, nil)
+				if v, ok := tc.values[name]; ok {
+					attrs[name] = v
+				}
+			}
+
+			var resp fwresource.ValidateConfigResponse
+
+			config := tfsdk.Config{Schema: s.Schema, Raw: tftypes.NewValue(typ, attrs)}
+			r.ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: config}, &resp)
+
+			errs := resp.Diagnostics.Errors()
+
+			switch {
+			case tc.want == "" && len(errs) > 0:
+				t.Errorf("unexpected errors: %v", errs)
+			case tc.want != "" && (len(errs) != 1 || !strings.Contains(errs[0].Detail(), tc.want)):
+				t.Errorf("errors %v, want one that says %q", errs, tc.want)
+			}
+		})
+	}
+}
+
+// A rule on a resource the provider does not know is not imported.
+func TestResourceMonitorAlarmNotManaged(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	id := f.AddAlarmRule(9, 90, 0, true)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:        alarmConfig(f, "  metric    = \"cpu\"\n  threshold = 90\n"),
+			ResourceName:  "synology_resource_monitor_alarm.test",
+			ImportState:   true,
+			ImportStateId: id,
+			ExpectError:   regexp.MustCompile(`is\s+not\s+a\s+rule\s+on\s+a\s+system\s+resource`),
+		}},
+	})
+}
+
+// A rule deleted in DSM between the plan and its apply is not written.
+func TestResourceMonitorAlarmGoneAfterPlan(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: alarmConfig(f, "  metric    = \"cpu\"\n  threshold = 95\n")},
+			{
+				Config: alarmConfig(f, "  metric    = \"cpu\"\n  threshold = 90\n"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { f.RemoveAlarmRule("0_general_0_0") })},
+				},
+				ExpectError: regexp.MustCompile(`"0_general_0_0"\s+was\s+deleted\s+outside\s+Terraform`),
+			},
+		},
+	})
+
+	if n := f.Calls(ruleAPI + ".set"); n != 1 {
+		t.Errorf("%d set calls, want the create only", n)
 	}
 }
 

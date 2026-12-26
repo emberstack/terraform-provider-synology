@@ -7,9 +7,8 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 )
 
-// devAttribs are the device attributes DSM's iSCSI Manager gives a thin LUN on
-// Btrfs: write-same, compare-and-write and extended copy on, unmap off,
-// snapshots on.
+// devAttribs are the device attributes SAN Manager gives a thin LUN on Btrfs:
+// write-same, compare-and-write and extended copy on, unmap off, snapshots on.
 func devAttribs() []map[string]any {
 	return []map[string]any{
 		{"dev_attrib": "emulate_tpws", "enable": 1},
@@ -23,7 +22,8 @@ func devAttribs() []map[string]any {
 // CreateLUN creates a thin LUN of size bytes on the Btrfs volume location and
 // returns its uuid. The uuid is registered with the write guard under name.
 // LUN writes are serialised: DSM hands out LUN ids by itself, and a delete
-// runs on while DSM lists the LUN as deleting.
+// runs on while DSM lists the LUN as deleting. What DSM does with writes that
+// overlap was not recorded.
 func CreateLUN(ctx context.Context, c *client.Client, name, description, location string, size int64) (string, error) {
 	defer dsm.Serialize(c, lunAPI)()
 
@@ -65,8 +65,9 @@ func SetLUN(ctx context.Context, c *client.Client, uuid, description string, siz
 	return c.Call(ctx, MethodLUNSet, p, nil)
 }
 
-// DeleteLUN deletes a LUN, never ignoring DSM's soft feasibility warnings.
-// DSM lists it with status deleting until it is gone.
+// DeleteLUN deletes a LUN, also one a target presents, but never ignores
+// DSM's soft feasibility warnings. DSM lists it with status deleting until it
+// is gone.
 func DeleteLUN(ctx context.Context, c *client.Client, uuid string) error {
 	defer dsm.Serialize(c, lunAPI)()
 
@@ -76,7 +77,7 @@ func DeleteLUN(ctx context.Context, c *client.Client, uuid string) error {
 // CHAP is a target's authentication. A password left zero is not sent, so
 // DSM keeps the one it has.
 type CHAP struct {
-	// AuthType is 0 (none), 1 (CHAP) or 2 (mutual CHAP).
+	// AuthType is AuthNone, AuthCHAP or AuthMutualCHAP.
 	AuthType       int64
 	User           string
 	Password       client.Secret
@@ -84,13 +85,19 @@ type CHAP struct {
 	MutualPassword client.Secret
 }
 
+// HasPassword reports whether a write of a sends a password, which no read
+// can confirm.
+func (a CHAP) HasPassword() bool {
+	return !a.Password.IsZero() || !a.MutualPassword.IsZero()
+}
+
 func (a CHAP) params(p client.Params) {
 	p["auth_type"] = a.AuthType
-	if a.AuthType >= 1 {
+	if a.AuthType != AuthNone {
 		p["user"] = a.User
 	}
 
-	if a.AuthType == 2 {
+	if a.AuthType == AuthMutualCHAP {
 		p["mutual_user"] = a.MutualUser
 	}
 
@@ -105,7 +112,8 @@ func (a CHAP) params(p client.Params) {
 
 // CreateTarget creates a target and returns its id, registered with the write
 // guard under name. Target writes are serialised: DSM hands out ids by
-// itself and reuses them.
+// itself and reuses them. What it does with writes that overlap was not
+// recorded.
 func CreateTarget(ctx context.Context, c *client.Client, name, iqn string, auth CHAP) (int64, error) {
 	defer dsm.Serialize(c, targetAPI)()
 
@@ -124,41 +132,40 @@ func CreateTarget(ctx context.Context, c *client.Client, name, iqn string, auth 
 		return 0, &client.UnexpectedReplyError{API: targetAPI, Method: MethodTargetCreate.Name, What: "the reply has no target_id"}
 	}
 
-	t := Target{ID: *data.ID, Name: name}
-	c.SeeID(targetAPI, t.IDString(), name)
+	c.SeeID(targetAPI, targetParam(*data.ID), name)
 
 	return *data.ID, nil
 }
 
 // SetTarget writes a target's IQN and authentication. DSM keeps what the
 // request leaves out.
-func SetTarget(ctx context.Context, c *client.Client, t Target, iqn string, auth CHAP) error {
+func SetTarget(ctx context.Context, c *client.Client, id int64, iqn string, auth CHAP) error {
 	defer dsm.Serialize(c, targetAPI)()
 
-	p := client.Params{"target_id": t.IDString(), "iqn": iqn}
+	p := client.Params{"target_id": targetParam(id), "iqn": iqn}
 	auth.params(p)
 
 	return c.Call(ctx, MethodTargetSet, p, nil)
 }
 
 // DeleteTarget deletes a target.
-func DeleteTarget(ctx context.Context, c *client.Client, t Target) error {
+func DeleteTarget(ctx context.Context, c *client.Client, id int64) error {
 	defer dsm.Serialize(c, targetAPI)()
 
-	return c.Call(ctx, MethodTargetDelete, client.Params{"target_id": t.IDString()}, nil)
+	return c.Call(ctx, MethodTargetDelete, client.Params{"target_id": targetParam(id)}, nil)
 }
 
 // MapLUNs makes the target present the LUNs. Mapping writes are serialised
 // with the other target writes.
-func MapLUNs(ctx context.Context, c *client.Client, t Target, uuids []string) error {
+func MapLUNs(ctx context.Context, c *client.Client, id int64, uuids []string) error {
 	defer dsm.Serialize(c, targetAPI)()
 
-	return c.Call(ctx, MethodTargetMapLUN, client.Params{"target_id": t.IDString(), "lun_uuids": uuids}, nil)
+	return c.Call(ctx, MethodTargetMapLUN, client.Params{"target_id": targetParam(id), "lun_uuids": uuids}, nil)
 }
 
 // UnmapLUNs stops the target presenting the LUNs.
-func UnmapLUNs(ctx context.Context, c *client.Client, t Target, uuids []string) error {
+func UnmapLUNs(ctx context.Context, c *client.Client, id int64, uuids []string) error {
 	defer dsm.Serialize(c, targetAPI)()
 
-	return c.Call(ctx, MethodTargetUnmapLUN, client.Params{"target_id": t.IDString(), "lun_uuids": uuids}, nil)
+	return c.Call(ctx, MethodTargetUnmapLUN, client.Params{"target_id": targetParam(id), "lun_uuids": uuids}, nil)
 }

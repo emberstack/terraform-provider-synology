@@ -17,7 +17,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -25,21 +24,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
-	dsmgroup "github.com/emberstack/terraform-provider-synology/internal/dsm/group"
 	dsmspeedlimit "github.com/emberstack/terraform-provider-synology/internal/dsm/speedlimit"
-	dsmuser "github.com/emberstack/terraform-provider-synology/internal/dsm/user"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
+	"github.com/emberstack/terraform-provider-synology/internal/service/principal"
 )
 
 // readBackBudget bounds how long a read-back waits for DSM to show a write.
 const readBackBudget = 30 * time.Second
 
-// maxRate is the largest limit DSM's UI takes: nine digits, in KB/s.
-const maxRate = 999999999
-
-// minFileStationRate is the smallest File Station limit other than 0 that
-// DSM's UI takes, in KB/s.
-const minFileStationRate = 10
+// maxRate is the largest limit DSM can hold, in KB/s: it refuses 2^31.
+const maxRate = 1<<31 - 1
 
 var schedulePattern = regexp.MustCompile(`^[0-2]{168}$`)
 
@@ -47,7 +41,6 @@ var (
 	_ resource.ResourceWithConfigure      = (*speedLimitResource)(nil)
 	_ resource.ResourceWithImportState    = (*speedLimitResource)(nil)
 	_ resource.ResourceWithIdentity       = (*speedLimitResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*speedLimitResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*speedLimitResource)(nil)
 )
 
@@ -81,7 +74,7 @@ type speedLimitIdentityModel struct {
 }
 
 // The principal types and the owner types DSM keys limits by.
-var ownerTypes = map[string]string{"user": dsmspeedlimit.OwnerUser, "group": dsmspeedlimit.OwnerGroup}
+var ownerTypes = map[string]string{principal.TypeUser: dsmspeedlimit.OwnerUser, principal.TypeGroup: dsmspeedlimit.OwnerGroup}
 
 func (r *speedLimitResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_speed_limit"
@@ -90,12 +83,11 @@ func (r *speedLimitResource) Metadata(_ context.Context, req resource.MetadataRe
 func (r *speedLimitResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The speed limit of one local user or group for one file service (Control Panel > User & Group > Speed Limit). " +
-			"A limit applies only while the service's own speed-limit switch is on (`synology_speed_limit_service`); the provider " +
-			"warns while it is off. Creating refuses a principal that already has an enabled or scheduled limit for the service " +
-			"(import it instead). Destroying the resource leaves the limit `disabled` with every rate 0 and DSM's default " +
-			"schedule, because DSM cannot return a limit to never set. The provider's own account, and File Station " +
-			"limits on groups it belongs to, are refused. DSM drops the limits of a deleted principal, so the resource is bound " +
-			"to the principal's ID (`principal_id`), not only its name.",
+			"A limit applies only while the service's own speed-limit switch is on (`synology_speed_limit_service`). " +
+			"Creating refuses a principal that already has an enabled or scheduled limit for the service (import it instead). " +
+			"Destroying the resource leaves the limit `disabled` with every rate 0 and DSM's default schedule, because DSM " +
+			"cannot return a limit to never set. DSM drops the limits of a deleted principal, so the resource is bound to the " +
+			"principal's ID (`principal_id`), not only its name.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "`<principal_type>:<name>:<service>`.",
@@ -122,12 +114,10 @@ func (r *speedLimitResource) Schema(_ context.Context, _ resource.SchemaRequest,
 					"chooses for each hour; `disabled` keeps the values without applying them.",
 				Required: true,
 			},
-			"upload_kbps":   rateAttribute("Upload limit in KB/s for `enabled`, and the first pair of `scheduled`. 0 means no limit. Defaults to 0."),
-			"download_kbps": rateAttribute("Download limit in KB/s for `enabled`, and the first pair of `scheduled`. 0 means no limit. Defaults to 0."),
-			"custom_upload_kbps": rateAttribute("Upload limit in KB/s of the second pair `scheduled` can choose. 0 means no limit. " +
-				"Defaults to 0."),
-			"custom_download_kbps": rateAttribute("Download limit in KB/s of the second pair `scheduled` can choose. 0 means no limit. " +
-				"Defaults to 0."),
+			"upload_kbps":          rateAttribute("Upload limit for `enabled`, and in the first pair of `scheduled`"),
+			"download_kbps":        rateAttribute("Download limit for `enabled`, and in the first pair of `scheduled`"),
+			"custom_upload_kbps":   rateAttribute("Upload limit in the second pair `scheduled` can choose"),
+			"custom_download_kbps": rateAttribute("Download limit in the second pair `scheduled` can choose"),
 			"schedule": schema.StringAttribute{
 				Description: "For `scheduled`: 168 digits, one per hour of the week, as DSM's schedule editor stores them; each " +
 					"chooses which pair of limits applies in that hour. Defaults to DSM's own default, 168 times `1`.",
@@ -135,21 +125,16 @@ func (r *speedLimitResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Computed: true,
 				Default:  stringdefault.StaticString(dsmspeedlimit.DefaultSchedule),
 			},
-			"principal_id": schema.Int64Attribute{
-				Description: "The user's uid or the group's gid. When DSM lists the principal with another ID, it was deleted and " +
-					"created again outside Terraform, and DSM dropped the old one's limits: the resource leaves state with a warning, " +
-					"and the next plan shows creating the limit for the new principal. An apply whose plan was made before the " +
-					"change is refused.",
-				Computed:      true,
-				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseNonNullStateForUnknown()},
-			},
+			"principal_id": principal.IDAttribute("limit"),
 		},
 	}
 }
 
-func rateAttribute(description string) schema.Int64Attribute {
+// rateAttribute is one of the four rates. Their names end in kbps, but DSM
+// counts kilobytes; the names are in released state, so the description says it.
+func rateAttribute(what string) schema.Int64Attribute {
 	return schema.Int64Attribute{
-		Description: description + " A File Station limit is 0 or at least 10 KB/s.",
+		Description: what + ", in kilobytes per second (KB/s), not kilobits. 0 means no limit. Defaults to 0.",
 		Optional:    true,
 		Computed:    true,
 		Default:     int64default.StaticInt64(0),
@@ -179,123 +164,41 @@ func (r *speedLimitResource) ValidateConfig(ctx context.Context, req resource.Va
 		return
 	}
 
-	oneOf := func(attribute string, v types.String, allowed ...string) {
-		if !v.IsNull() && !v.IsUnknown() && !slices.Contains(allowed, v.ValueString()) {
-			resp.Diagnostics.AddAttributeError(path.Root(attribute), "Invalid "+attribute,
-				fmt.Sprintf("%s must be one of %s; got %q.", attribute, strings.Join(allowed, ", "), v.ValueString()))
-		}
-	}
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("principal_type"), kit.StringPtr(config.PrincipalType), principal.TypeUser, principal.TypeGroup)
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("service"), kit.StringPtr(config.Service), dsmspeedlimit.Protocols...)
+	// DSM answers success for another policy and does not store the limit.
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("policy"), kit.StringPtr(config.Policy), dsmspeedlimit.PolicyEnabled, dsmspeedlimit.PolicyScheduled, dsmspeedlimit.PolicyDisabled)
 
-	oneOf("principal_type", config.PrincipalType, "user", "group")
-	oneOf("service", config.Service, dsmspeedlimit.Protocols...)
-	oneOf("policy", config.Policy, dsmspeedlimit.PolicyEnabled, dsmspeedlimit.PolicyScheduled, dsmspeedlimit.PolicyDisabled)
-
-	fileStation := !config.Service.IsNull() && !config.Service.IsUnknown() && config.Service.ValueString() == "FileStation"
-
-	for attribute, v := range map[string]types.Int64{
-		"upload_kbps": config.UploadKBps, "download_kbps": config.DownloadKBps,
-		"custom_upload_kbps": config.CustomUploadKBps, "custom_download_kbps": config.CustomDownloadKBps,
+	for _, rate := range []struct {
+		attribute string
+		value     types.Int64
+	}{
+		{"upload_kbps", config.UploadKBps},
+		{"download_kbps", config.DownloadKBps},
+		{"custom_upload_kbps", config.CustomUploadKBps},
+		{"custom_download_kbps", config.CustomDownloadKBps},
 	} {
-		if v.IsNull() || v.IsUnknown() {
+		attribute := rate.attribute
+		if !kit.Known(rate.value) {
 			continue
 		}
 
-		switch n := v.ValueInt64(); {
-		case n < 0 || n > maxRate:
+		if n := rate.value.ValueInt64(); n < 0 || n > maxRate {
 			resp.Diagnostics.AddAttributeError(path.Root(attribute), "Invalid "+attribute,
 				fmt.Sprintf("%s must be from 0 to %d KB/s; got %d.", attribute, maxRate, n))
-		case fileStation && n > 0 && n < minFileStationRate:
-			resp.Diagnostics.AddAttributeError(path.Root(attribute), "Invalid "+attribute,
-				fmt.Sprintf("A File Station limit is 0 (no limit) or at least %d KB/s, as DSM's own dialog requires; got %d.", minFileStationRate, n))
 		}
 	}
 
-	if v := config.Schedule; !v.IsNull() && !v.IsUnknown() && !schedulePattern.MatchString(v.ValueString()) {
+	if v := config.Schedule; kit.Known(v) && !schedulePattern.MatchString(v.ValueString()) {
 		resp.Diagnostics.AddAttributeError(path.Root("schedule"), "Invalid schedule",
 			"schedule must be 168 digits from 0 to 2, one per hour of the week.")
 	}
 }
 
-// refusal returns an error for a limit that could slow the provider's own
-// account: any limit on it, and File Station limits on its groups, which
-// throttle every upload and download it makes. Group membership is read
-// from DSM.
-func (r *speedLimitResource) refusal(ctx context.Context, typ, name, service string) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	if r.data == nil || r.data.Client == nil {
-		return diags
-	}
-
-	c := r.data.Client
-
-	switch typ {
-	case "user":
-		if dsmuser.IsSessionUser(c, name) {
-			diags.AddAttributeError(path.Root("name"), "The provider's own account is never limited",
-				fmt.Sprintf("%q is the account the provider signs in with; a limit would slow every later run.", name))
-		}
-	case "group":
-		if service != "FileStation" {
-			return diags
-		}
-
-		members, err := dsmgroup.Members(ctx, c, name)
-		if err != nil {
-			if client.ErrorCode(err) != dsmgroup.CodeNotFound {
-				kit.AddError(&diags, "Reading DSM group members", err)
-			}
-
-			return diags
-		}
-
-		if slices.ContainsFunc(members, func(m string) bool { return dsmuser.IsSessionUser(c, m) }) {
-			diags.AddAttributeError(path.Root("name"), "The provider's own account is never limited",
-				fmt.Sprintf("The provider's own account is a member of %q, so a File Station limit on it would slow every upload and download the provider makes.", name))
-		}
-	}
-
-	return diags
-}
-
-func (r *speedLimitResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-
-	var plan speedLimitResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || plan.PrincipalType.IsUnknown() || plan.Name.IsUnknown() || plan.Service.IsUnknown() {
-		return
-	}
-
-	resp.Diagnostics.Append(r.refusal(ctx, plan.PrincipalType.ValueString(), plan.Name.ValueString(), plan.Service.ValueString())...)
-}
-
-// findPrincipal returns the uid or gid of the principal, deciding absence
-// from the complete user or group list.
-func findPrincipal(ctx context.Context, c *client.Client, typ, name string) (int64, bool, error) {
-	if typ == "group" {
-		g, found, err := dsmgroup.Find(ctx, c, name)
-		if err != nil || !found {
-			return 0, found, err
-		}
-
-		return *g.GID, true, nil
-	}
-
-	u, found, err := dsmuser.Find(ctx, c, name)
-	if err != nil || !found {
-		return 0, found, err
-	}
-
-	return *u.UID, true, nil
-}
-
 // readLimit reads the principal's ID and its limit for the service, and
 // found=false when the principal is gone.
 func readLimit(ctx context.Context, c *client.Client, typ, name, service string) (dsmspeedlimit.Limit, int64, bool, error) {
-	id, found, err := findPrincipal(ctx, c, typ, name)
+	id, found, err := principal.FindID(ctx, c, typ, name)
 	if err != nil || !found {
 		return dsmspeedlimit.Limit{}, 0, false, err
 	}
@@ -310,31 +213,6 @@ func readLimit(ctx context.Context, c *client.Client, typ, name, service string)
 	}
 
 	return l, id, true, nil
-}
-
-// replaced reports whether DSM's principal carries another ID than state:
-// same name, another account. State without an ID (import, or written
-// before the attribute existed) binds on the next read.
-func replaced(state speedLimitResourceModel, id int64) bool {
-	return !state.PrincipalID.IsNull() && !state.PrincipalID.IsUnknown() && state.PrincipalID.ValueInt64() != id
-}
-
-// idName is what DSM calls a principal's ID.
-func idName(typ string) string {
-	if typ == "group" {
-		return "gid"
-	}
-
-	return "uid"
-}
-
-// replacedSummary heads the diagnostics about a replaced principal.
-func replacedSummary(typ string) string {
-	if typ == "group" {
-		return "Group was replaced outside Terraform"
-	}
-
-	return "User was replaced outside Terraform"
 }
 
 func limitFrom(m speedLimitResourceModel) dsmspeedlimit.Limit {
@@ -360,11 +238,6 @@ func (r *speedLimitResource) Create(ctx context.Context, req resource.CreateRequ
 
 	typ, name, service := plan.PrincipalType.ValueString(), plan.Name.ValueString(), plan.Service.ValueString()
 
-	resp.Diagnostics.Append(r.refusal(ctx, typ, name, service)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
 	c := r.data.Client
 
 	have, id, found, err := readLimit(ctx, c, typ, name, service)
@@ -385,7 +258,10 @@ func (r *speedLimitResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	r.write(ctx, id, have, limitFrom(plan), &resp.State, resp.Identity, &resp.Diagnostics, "Setting DSM speed limit")
+	last := r.write(ctx, typ, have, limitFrom(plan), "Setting DSM speed limit", &resp.Diagnostics)
+	if last.Policy != dsmspeedlimit.PolicyNone {
+		setLimitState(ctx, &resp.State, resp.Identity, typ, id, last, &resp.Diagnostics)
+	}
 }
 
 func (r *speedLimitResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -397,26 +273,20 @@ func (r *speedLimitResource) Read(ctx context.Context, req resource.ReadRequest,
 
 	typ, name, service := state.PrincipalType.ValueString(), state.Name.ValueString(), state.Service.ValueString()
 
-	if ownerTypes[typ] == "" || !slices.Contains(dsmspeedlimit.Protocols, service) {
-		resp.Diagnostics.AddError("Invalid import ID",
-			fmt.Sprintf("principal_type must be user or group, and service one of %s; got %q and %q.", strings.Join(dsmspeedlimit.Protocols, ", "), typ, service))
-		return
-	}
-
 	have, id, found, err := readLimit(ctx, r.data.Client, typ, name, service)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM speed limit", err)
 		return
 	}
 
-	if found && replaced(state, id) {
-		resp.Diagnostics.AddWarning(replacedSummary(typ),
-			fmt.Sprintf("DSM's %s %q has %s %d, but state has %d: it was deleted and created again, and DSM dropped the old one's limits. "+
-				"The %s limit is forgotten, and the next plan shows creating it for the new %s.",
-				typ, name, idName(typ), id, state.PrincipalID.ValueInt64(), service, typ))
+	p := principal.Principal{Type: typ, Name: name, ID: id}
+	replaced := found && p.Replaced(state.PrincipalID)
+
+	if replaced {
+		resp.Diagnostics.Append(p.ForgottenWarning(state.PrincipalID, service+" speed limit"))
 	}
 
-	if !found || replaced(state, id) || have.Policy == dsmspeedlimit.PolicyNone {
+	if !found || replaced || have.Policy == dsmspeedlimit.PolicyNone {
 		if resp.Identity != nil {
 			resp.Diagnostics.Append(resp.Identity.Set(ctx, speedLimitIdentityModel{PrincipalType: state.PrincipalType, Name: state.Name, Service: state.Service})...)
 		}
@@ -441,11 +311,6 @@ func (r *speedLimitResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	typ, name, service := state.PrincipalType.ValueString(), state.Name.ValueString(), state.Service.ValueString()
 
-	resp.Diagnostics.Append(r.refusal(ctx, typ, name, service)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
 	have, id, found, err := readLimit(ctx, r.data.Client, typ, name, service)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM speed limit before update", err)
@@ -457,28 +322,21 @@ func (r *speedLimitResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	if replaced(state, id) {
-		resp.Diagnostics.AddError(replacedSummary(typ),
-			fmt.Sprintf("DSM's %s %q has %s %d, but state has %d: it was deleted and created again outside Terraform after the plan "+
-				"was made, and DSM dropped the old one's limits. The provider will not give the new %s a limit planned for the old one. "+
-				"Run terraform plan again: the refresh forgets the old limit, and the plan shows creating it for the new %s.",
-				typ, name, idName(typ), id, state.PrincipalID.ValueInt64(), typ, typ))
-
+	if p := (principal.Principal{Type: typ, Name: name, ID: id}); p.Replaced(state.PrincipalID) {
+		resp.Diagnostics.Append(p.ChangedAfterPlanError(state.PrincipalID, service+" speed limit"))
 		return
 	}
 
-	r.write(ctx, id, have, limitFrom(plan), &resp.State, resp.Identity, &resp.Diagnostics, "Updating DSM speed limit")
+	last := r.write(ctx, typ, have, limitFrom(plan), "Updating DSM speed limit", &resp.Diagnostics)
+	if last.Policy != dsmspeedlimit.PolicyNone {
+		setLimitState(ctx, &resp.State, resp.Identity, typ, id, last, &resp.Diagnostics)
+	}
 }
 
-// write sets the whole row, reads it back, and warns while the service's
-// switch is off. State takes the last read, also after a failed write.
-func (r *speedLimitResource) write(ctx context.Context, id int64, have, want dsmspeedlimit.Limit, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics, summary string) {
+// write sets the whole row and reads it back. It returns the limit last read,
+// also after a failed write: that is what state takes, unless DSM still has none.
+func (r *speedLimitResource) write(ctx context.Context, typ string, have, want dsmspeedlimit.Limit, summary string, diags *diag.Diagnostics) dsmspeedlimit.Limit {
 	c := r.data.Client
-	typ := "user"
-	if want.OwnerType == dsmspeedlimit.OwnerGroup {
-		typ = "group"
-	}
-
 	last := have
 
 	if have != want {
@@ -500,19 +358,7 @@ func (r *speedLimitResource) write(ctx context.Context, id int64, have, want dsm
 		})
 	}
 
-	if last.Policy != dsmspeedlimit.PolicyNone {
-		setLimitState(ctx, state, identity, typ, id, last, diags)
-	}
-
-	if want.Policy == dsmspeedlimit.PolicyDisabled {
-		return
-	}
-
-	if s, err := dsmspeedlimit.ProtocolGet(ctx, c, want.Protocol); err == nil && s.Policy == dsmspeedlimit.PolicyDisabled {
-		diags.AddWarning("The service's speed limits are off",
-			fmt.Sprintf("DSM stores the limit, but applies no %s limit while that service's speed-limit switch is off. Turn it on with "+
-				"synology_speed_limit_service or in DSM.", want.Protocol))
-	}
+	return last
 }
 
 func (r *speedLimitResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -533,11 +379,8 @@ func (r *speedLimitResource) Delete(ctx context.Context, req resource.DeleteRequ
 
 	// DSM drops a deleted principal's limits: those of one created again
 	// under the name are someone else's.
-	if found && replaced(state, id) {
-		resp.Diagnostics.AddWarning(replacedSummary(typ),
-			fmt.Sprintf("DSM's %s %q has %s %d, but state has %d: it was deleted and created again outside Terraform, and DSM dropped "+
-				"the limit Terraform managed. The new %s's %s limit is left as it is.", typ, name, idName(typ), id, state.PrincipalID.ValueInt64(), typ, service))
-
+	if p := (principal.Principal{Type: typ, Name: name, ID: id}); found && p.Replaced(state.PrincipalID) {
+		resp.Diagnostics.Append(p.LeftAloneWarning(state.PrincipalID, service+" speed limit"))
 		return
 	}
 
@@ -570,7 +413,7 @@ func (r *speedLimitResource) ImportState(ctx context.Context, req resource.Impor
 
 	if req.ID != "" {
 		parts := strings.Split(req.ID, ":")
-		if len(parts) != 3 || parts[1] == "" {
+		if len(parts) != 3 {
 			resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("The import ID is <principal_type>:<name>:<service>, such as user:alice:FTP; got %q.", req.ID))
 			return
 		}
@@ -584,6 +427,13 @@ func (r *speedLimitResource) ImportState(ctx context.Context, req resource.Impor
 		}
 
 		typ, name, service = identity.PrincipalType.ValueString(), identity.Name.ValueString(), identity.Service.ValueString()
+	}
+
+	if !principal.ValidType(typ) || name == "" || !slices.Contains(dsmspeedlimit.Protocols, service) {
+		resp.Diagnostics.AddError("Invalid import ID",
+			fmt.Sprintf("principal_type must be user or group, name the user or group, and service one of %s; got %q, %q and %q.",
+				strings.Join(dsmspeedlimit.Protocols, ", "), typ, name, service))
+		return
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("principal_type"), types.StringValue(typ))...)

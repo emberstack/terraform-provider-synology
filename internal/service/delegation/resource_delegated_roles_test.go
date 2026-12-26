@@ -17,9 +17,7 @@ func rolesFake(t *testing.T) *dsmfake.Fake {
 	t.Helper()
 
 	f := dsmfake.New(t)
-	f.Users = append(f.Users,
-		map[string]any{"name": "tfacc-u", "uid": 1100, "description": "", "email": "", "expired": "normal"},
-		map[string]any{"name": f.Username, "uid": 1026, "description": "", "email": "", "expired": "normal"})
+	f.Users = append(f.Users, map[string]any{"name": "tfacc-u", "uid": 1100, "description": "", "email": "", "expired": "normal"})
 	f.Groups = append(f.Groups, map[string]any{"name": "tfacc-g", "gid": 65600, "description": ""})
 
 	return f
@@ -133,24 +131,34 @@ func TestDelegatedRolesCreateNeverAdopts(t *testing.T) {
 	}
 }
 
+// DSM stores a role it does not list, and so does the provider: a later DSM may
+// ship more roles.
+func TestDelegatedRolesUnlistedRole(t *testing.T) {
+	t.Parallel()
+
+	f := rolesFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             dsmRoles(f, "user", "tfacc-u", ""),
+		Steps: []resource.TestStep{{
+			Config: rolesConfig(f, "user", "tfacc-u", "service", "unlisted_role"),
+			Check:  dsmRoles(f, "user", "tfacc-u", "service,unlisted_role"),
+		}},
+	})
+}
+
 func TestDelegatedRolesRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := rolesFake(t)
-	f.Users = append(f.Users, map[string]any{"name": "tfacc-admin", "uid": 1101, "description": "", "email": "", "expired": "normal"})
-	f.SetMembers("administrators", "admin", f.Username, "tfacc-admin")
 
 	cases := []struct {
 		config string
 		want   string
 	}{
-		{rolesConfig(f, "user", "tfacc-u", "bogus_role"), `Unknown role`},
+		{rolesConfig(f, "user", "tfacc-u", "service", ""), `Empty role`},
 		{rolesConfig(f, "users", "tfacc-u", "service"), `Invalid principal_type`},
-		{rolesConfig(f, "group", "administrators", "service"), `already holds every administrative right`},
-		{rolesConfig(f, "user", "admin", "service"), `built-in DSM account`},
-		{rolesConfig(f, "user", "GUEST", "service"), `built-in DSM account`},
-		{rolesConfig(f, "user", f.Username, "service"), `the account the provider signs in with`},
-		{rolesConfig(f, "user", "tfacc-admin", "service"), `member of administrators`},
 		{rolesConfig(f, "user", "tfacc-nobody", "service"), `No such user`},
 	}
 
@@ -195,16 +203,21 @@ func TestDelegatedRolesInvalidImportID(t *testing.T) {
 
 	f := rolesFake(t)
 
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
+	// No type, a type that is none, and no name.
+	ids := []string{"tfacc-u", "users:tfacc-u", "user:"}
+
+	steps := make([]resource.TestStep, 0, len(ids))
+	for _, id := range ids {
+		steps = append(steps, resource.TestStep{
 			Config:        rolesConfig(f, "user", "tfacc-u", "service"),
 			ResourceName:  "synology_delegated_roles.test",
 			ImportState:   true,
-			ImportStateId: "tfacc-u",
+			ImportStateId: id,
 			ExpectError:   regexp.MustCompile(`Invalid import ID`),
-		}},
-	})
+		})
+	}
+
+	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: steps})
 }
 
 // A change made in DSM between the plan and the apply stops the apply.

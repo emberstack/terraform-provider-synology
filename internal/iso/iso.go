@@ -121,6 +121,33 @@ func CheckPath(p string) string {
 	return ""
 }
 
+// CheckTree returns the first of paths, in sorted order, that cannot lie in one
+// image with the others, and why, or "" twice: a path given twice, or one below
+// a path that is a file. Each path passes CheckPath.
+func CheckTree(paths []string) (p, why string) {
+	sorted := slices.Sorted(slices.Values(paths))
+
+	files := make(map[string]bool, len(sorted))
+
+	for _, p := range sorted {
+		if files[p] {
+			return p, "is given twice"
+		}
+
+		files[p] = true
+	}
+
+	for _, p := range sorted {
+		for folder := path.Dir(p); folder != "." && folder != "/"; folder = path.Dir(folder) {
+			if files[folder] {
+				return p, fmt.Sprintf("lies below %q, which is a file", folder)
+			}
+		}
+	}
+
+	return "", ""
+}
+
 // node is a folder or file of the tree being written.
 type node struct {
 	name     string // as given (Joliet)
@@ -138,30 +165,52 @@ type node struct {
 	jsize   uint32
 }
 
+// BuildError is why Build refuses its input. Its message holds paths, sizes and
+// fixed text, never a file's content.
+type BuildError struct {
+	what string
+}
+
+func buildErrorf(format string, args ...any) *BuildError {
+	return &BuildError{what: fmt.Sprintf(format, args...)}
+}
+
+func (e *BuildError) Error() string { return e.what }
+
+// SafeError marks the message as free of secrets.
+func (e *BuildError) SafeError() {}
+
 // Build returns the image of files with the volume label. Folders are made
 // for every path's parents. It refuses an invalid label or path, a path given
 // twice, and a file where a folder is needed.
 func Build(label string, files []File) ([]byte, error) {
 	if why := CheckLabel(label); why != "" {
-		return nil, fmt.Errorf("volume label %s", why)
+		return nil, buildErrorf("volume label %s", why)
 	}
 
-	root := &node{dir: true}
+	paths := make([]string, 0, len(files))
 
 	for _, f := range files {
 		if why := CheckPath(f.Path); why != "" {
-			return nil, fmt.Errorf("path %q %s", f.Path, why)
+			return nil, buildErrorf("path %q %s", f.Path, why)
 		}
 
 		// ISO 9660 records a file's size in 32 bits; the conversions below
 		// rely on this check.
 		if uint64(len(f.Data)) > math.MaxUint32 {
-			return nil, fmt.Errorf("path %q holds %d bytes; an ISO 9660 file holds less than 4 GiB", f.Path, len(f.Data))
+			return nil, buildErrorf("path %q holds %d bytes; an ISO 9660 file holds less than 4 GiB", f.Path, len(f.Data))
 		}
 
-		if err := root.add(strings.Split(f.Path, "/"), f.Data); err != nil {
-			return nil, fmt.Errorf("path %q %w", f.Path, err)
-		}
+		paths = append(paths, f.Path)
+	}
+
+	if p, why := CheckTree(paths); why != "" {
+		return nil, buildErrorf("path %q %s", p, why)
+	}
+
+	root := &node{dir: true}
+	for _, f := range files {
+		root.add(strings.Split(f.Path, "/"), f.Data)
 	}
 
 	root.nameAll()
@@ -239,32 +288,23 @@ func sectors(n uint32) uint32 {
 	return (n + sector - 1) / sector
 }
 
-func (d *node) add(segments []string, data []byte) error {
-	for _, c := range d.children {
-		if c.name != segments[0] {
-			continue
-		}
-
-		if len(segments) == 1 {
-			return fmt.Errorf("is given twice, or names a folder another path needs")
-		}
-
-		if !c.dir {
-			return fmt.Errorf("lies below %q, which is a file", c.name)
-		}
-
-		return c.add(segments[1:], data)
-	}
-
+// add puts the file at the path segments below d, in a tree CheckTree accepts.
+func (d *node) add(segments []string, data []byte) {
 	if len(segments) == 1 {
 		d.children = append(d.children, &node{name: segments[0], data: data, parent: d})
-		return nil
+		return
+	}
+
+	for _, c := range d.children {
+		if c.name == segments[0] {
+			c.add(segments[1:], data)
+			return
+		}
 	}
 
 	child := &node{name: segments[0], dir: true, parent: d}
 	d.children = append(d.children, child)
-
-	return child.add(segments[1:], data)
+	child.add(segments[1:], data)
 }
 
 // nameAll gives every node below d a unique Level 1 name.

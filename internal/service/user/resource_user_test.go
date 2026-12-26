@@ -1,6 +1,7 @@
 package user_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -334,114 +335,10 @@ func TestUserDeletionProtection(t *testing.T) {
 	})
 }
 
-func TestUserBuiltInIsNeverDeleted(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	f.Users = []map[string]any{{"name": "admin", "uid": 1024, "description": "System default user", "email": "", "expired": "now"}}
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{
-				Config: acctest.FakeConfig(f, `
-import {
-  to = synology_user.admin
-  id = "admin"
-}
-
-resource "synology_user" "admin" {
-  name                = "admin"
-  description         = "System default user"
-  deletion_protection = false
-}
-`),
-			},
-			{
-				Config:      acctest.FakeConfig(f, ``),
-				ExpectError: regexp.MustCompile(`This user is never deleted`),
-			},
-			{
-				Config: acctest.FakeConfig(f, `
-removed {
-  from = synology_user.admin
-
-  lifecycle {
-    destroy = false
-  }
-}
-`),
-			},
-		},
-	})
-
-	if f.User("admin") == nil {
-		t.Fatal("admin was deleted")
-	}
-}
-
-// The account the provider signs in with is never re-passworded or deleted.
-func TestUserSessionAccountIsGuarded(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	f.Users = []map[string]any{{"name": f.Username, "uid": 1026, "description": "", "email": "", "expired": "normal"}}
-	f.SetUserPassword(f.Username, f.Password)
-
-	session := func(extra string) string {
-		return acctest.FakeConfig(f, `
-import {
-  to = synology_user.me
-  id = "`+f.Username+`"
-}
-
-resource "synology_user" "me" {
-  name                = "`+f.Username+`"
-  deletion_protection = false
-`+extra+`
-}
-`)
-	}
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{Config: session(``)},
-			{
-				Config:      session(`  password_wo = "new"` + "\n" + `  password_wo_version = 1`),
-				ExpectError: regexp.MustCompile(`The provider's own password is never changed`),
-			},
-			{
-				Config:      acctest.FakeConfig(f, ``),
-				ExpectError: regexp.MustCompile(`This user is never deleted`),
-			},
-			{
-				Config: acctest.FakeConfig(f, `
-removed {
-  from = synology_user.me
-
-  lifecycle {
-    destroy = false
-  }
-}
-`),
-			},
-		},
-	})
-
-	if f.Calls("SYNO.Core.User.set") != 0 || f.Calls("SYNO.Core.User.delete") != 0 {
-		t.Fatal("a write was sent for the provider's own account")
-	}
-
-	if !f.UserPassword(f.Username, f.Password) {
-		t.Fatal("the provider's own password was changed")
-	}
-}
-
 // A name taken between the existence check and the create (DSM code 3107)
 // belongs to someone else: nothing enters state, even though a user with that
 // name exists afterwards.
-func TestUserRefusedCreateIsNotAdopted(t *testing.T) {
+func TestUserCreateRaceIsNotAdopted(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -481,8 +378,32 @@ func TestUserRefusedCreateIsNotAdopted(t *testing.T) {
 	}
 }
 
+// priorNull fails unless the plan's prior state holds address with attribute
+// null.
+type priorNull struct{ address, attribute string }
+
+func (p priorNull) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	if req.Plan.PriorState == nil || req.Plan.PriorState.Values == nil || req.Plan.PriorState.Values.RootModule == nil {
+		resp.Error = fmt.Errorf("the plan has no prior state")
+		return
+	}
+
+	for _, r := range req.Plan.PriorState.Values.RootModule.Resources {
+		if r.Address == p.address {
+			if v := r.AttributeValues[p.attribute]; v != nil {
+				resp.Error = fmt.Errorf("%s.%s is %v in state, want null", p.address, p.attribute, v)
+			}
+
+			return
+		}
+	}
+
+	resp.Error = fmt.Errorf("%s is not in state", p.address)
+}
+
 // A create whose outcome is unknown is re-read, saved and reported, never sent
-// again.
+// again. The write carried the password but returned an error, so the user is
+// saved without a password version: once untainted, it gets its password again.
 func TestUserCreateWithLostReplyIsNotResent(t *testing.T) {
 	t.Parallel()
 
@@ -516,6 +437,7 @@ func TestUserCreateWithLostReplyIsNotResent(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PostApplyPreRefresh: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction("synology_user.test", plancheck.ResourceActionDestroyBeforeCreate),
+						priorNull{"synology_user.test", "password_wo_version"},
 					},
 				},
 			},
@@ -565,6 +487,118 @@ func TestUserFailedRotationKeepsVersion(t *testing.T) {
 				),
 			},
 		},
+	})
+}
+
+// A rotation whose reply was lost may have reached DSM or not: the password
+// cannot be read back, so the prior version stays and the next apply sends it
+// again.
+func TestUserRotationWithLostReplyKeepsVersion(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	config := func(password string, version int) string {
+		return userConfig(f, fmt.Sprintf(`
+  name                = "tfacc-rotlost"
+  password_wo         = %q
+  password_wo_version = %d
+  deletion_protection = false
+`, password, version))
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config("pw-one", 1)},
+			{
+				PreConfig:   func() { f.LoseReplyOnce("SYNO.Core.User.set") },
+				Config:      config("pw-two", 2),
+				ExpectError: regexp.MustCompile(`The password may not have changed`),
+			},
+			{
+				Config: config("pw-two", 2),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("synology_user.test", plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_user.test", "password_wo_version", "2"),
+					userPassword(f, "tfacc-rotlost", "pw-two"),
+					func(*terraform.State) error {
+						if got := f.Calls("SYNO.Core.User.set"); got != 2 {
+							return fmt.Errorf("%d set calls, want 2", got)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+// Taking password_wo and its version out of the configuration sends no
+// password. When the reply to another change in that apply is lost although
+// DSM made the change, state still takes the planned version, null.
+func TestUserVersionRemovedWithLostReply(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: userConfig(f, `
+  name                = "tfacc-unversioned"
+  password_wo         = "pw"
+  password_wo_version = 1
+  deletion_protection = false
+`)},
+			{
+				PreConfig: func() { f.LoseReplyOnce("SYNO.Core.User.set") },
+				Config: userConfig(f, `
+  name                = "tfacc-unversioned"
+  description         = "changed"
+  deletion_protection = false
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_user.test", "description", "changed"),
+					resource.TestCheckNoResourceAttr("synology_user.test", "password_wo_version"),
+					userPassword(f, "tfacc-unversioned", "pw"),
+				),
+			},
+		},
+	})
+}
+
+// A read-back that fails after the user was seen, but not as configured,
+// reports the failed read and saves the user: the post-test destroy only
+// removes it if it was saved.
+func TestUserCreateReadBackFailure(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             userGone(f, "tfacc-unread"),
+		Steps: []resource.TestStep{{
+			PreConfig: func() {
+				// The first list is the existence check, the second the first
+				// read-back, which shows the account enabled. The third fails.
+				f.SetUserFlagOnRead(2, "tfacc-unread", "expired", dsmuser.ExpiredNormal)
+				f.FailOnce("SYNO.Core.User.list", 0)
+				f.FailOnce("SYNO.Core.User.list", 0)
+				f.FailOnce("SYNO.Core.User.list", 105)
+			},
+			Config: userConfig(f, `
+  name                = "tfacc-unread"
+  password_wo         = "pw"
+  password_wo_version = 1
+  deletion_protection = false
+  disabled            = true
+`),
+			ExpectError: regexp.MustCompile(`Reading DSM user after create`),
+		}},
 	})
 }
 

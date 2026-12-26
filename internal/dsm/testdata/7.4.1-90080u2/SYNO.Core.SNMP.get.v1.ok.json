@@ -20,6 +20,7 @@
       "name": "string",
       "node0_name": "string",
       "node1_name": "string",
+      "privacy_type": "string",
       "rocommunity": "string",
       "rouser": "string"
     },

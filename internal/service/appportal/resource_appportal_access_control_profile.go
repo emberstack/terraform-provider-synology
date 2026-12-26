@@ -23,20 +23,20 @@ import (
 )
 
 var (
-	_ resource.ResourceWithConfigure      = (*accessControlProfileResource)(nil)
-	_ resource.ResourceWithImportState    = (*accessControlProfileResource)(nil)
-	_ resource.ResourceWithIdentity       = (*accessControlProfileResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*accessControlProfileResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*accessControlProfileResource)(nil)
+	_ resource.ResourceWithConfigure      = (*appPortalAccessControlProfileResource)(nil)
+	_ resource.ResourceWithImportState    = (*appPortalAccessControlProfileResource)(nil)
+	_ resource.ResourceWithIdentity       = (*appPortalAccessControlProfileResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*appPortalAccessControlProfileResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*appPortalAccessControlProfileResource)(nil)
 )
 
 // NewAppPortalAccessControlProfileResource returns the
 // synology_appportal_access_control_profile resource.
 func NewAppPortalAccessControlProfileResource() resource.Resource {
-	return &accessControlProfileResource{}
+	return &appPortalAccessControlProfileResource{}
 }
 
-type accessControlProfileResource struct {
+type appPortalAccessControlProfileResource struct {
 	data *kit.ProviderData
 }
 
@@ -51,17 +51,18 @@ type accessRuleModel struct {
 	Allow   types.Bool   `tfsdk:"allow"`
 }
 
-func (r *accessControlProfileResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *appPortalAccessControlProfileResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_appportal_access_control_profile"
 }
 
-func (r *accessControlProfileResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *appPortalAccessControlProfileResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An access control profile of DSM's Login Portal (Control Panel > Login Portal > Advanced > Access Control " +
 			"Profile): an ordered list of addresses to allow or deny, which reverse proxy rules refer to. DSM applies the rules top to " +
-			"bottom; a client no rule matches is allowed. Creating refuses a name another profile has (import it instead). DSM deletes " +
-			"a profile rules still refer to and leaves them pointing at nothing, so the provider refuses to delete a profile a reverse " +
-			"proxy rule or an application uses, and names them.",
+			"bottom; a client no rule matches is allowed. A name another profile has is refused (import that profile instead), so " +
+			"handing a name from one managed profile to another takes two applies. DSM deletes a profile that is still used and " +
+			"leaves its users without access control, so the provider refuses to delete a profile a reverse proxy rule or an " +
+			"application uses, and names them.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "DSM's UUID for the profile.",
@@ -71,7 +72,7 @@ func (r *accessControlProfileResource) Schema(_ context.Context, _ resource.Sche
 			"name": schema.StringAttribute{
 				Description: "Profile name, unique among profiles.",
 				Required:    true,
-				Validators:  []validator.String{lengthBetween{1, 64}},
+				Validators:  []validator.String{kit.NotEmpty{}},
 			},
 			"rules": schema.ListNestedAttribute{
 				Description: "Rules, applied in order.",
@@ -90,7 +91,7 @@ func (r *accessControlProfileResource) Schema(_ context.Context, _ resource.Sche
 	}
 }
 
-func (r *accessControlProfileResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *appPortalAccessControlProfileResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"id": identityschema.StringAttribute{Description: "DSM's UUID for the profile.", RequiredForImport: true},
@@ -98,43 +99,23 @@ func (r *accessControlProfileResource) IdentitySchema(_ context.Context, _ resou
 	}
 }
 
-func (r *accessControlProfileResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *appPortalAccessControlProfileResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func rulesOf(ctx context.Context, v types.List, diags *diag.Diagnostics) ([]accessRuleModel, bool) {
-	var rules []accessRuleModel
-	if !known(v) {
-		return nil, false
-	}
-
-	diags.Append(v.ElementsAs(ctx, &rules, false)...)
-
-	for _, rule := range rules {
-		if rule.Address.IsUnknown() || rule.Allow.IsUnknown() {
-			return rules, false
-		}
-	}
-
-	return rules, true
-}
-
-func (r *accessControlProfileResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *appPortalAccessControlProfileResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config accessControlProfileModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	var rules []accessRuleModel
-	if known(config.Rules) {
-		resp.Diagnostics.Append(config.Rules.ElementsAs(ctx, &rules, false)...)
-	}
+	rules, _ := objectsOf[accessRuleModel](ctx, config.Rules, &resp.Diagnostics)
 
 	for i, rule := range rules {
-		if known(rule.Address) {
+		if kit.Known(rule.Address) {
 			if why := checkAddress(rule.Address.ValueString()); why != "" {
 				resp.Diagnostics.AddAttributeError(path.Root("rules").AtListIndex(i).AtName("address"), "Invalid address",
 					fmt.Sprintf("%q %s; use null for every address.", rule.Address.ValueString(), why))
@@ -143,16 +124,8 @@ func (r *accessControlProfileResource) ValidateConfig(ctx context.Context, req r
 	}
 }
 
-func (r *accessControlProfileResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if r.data == nil {
-		return
-	}
-
-	c := r.data.Client
-
-	// A profile in use is refused when it is deleted, not at plan time: a
-	// rule destroyed in the same run stops using it first.
-	if req.Plan.Raw.IsNull() {
+func (r *appPortalAccessControlProfileResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || r.data == nil {
 		return
 	}
 
@@ -160,15 +133,15 @@ func (r *accessControlProfileResource) ModifyPlan(ctx context.Context, req resou
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	// A new profile's name is checked when it is created: at plan time an
 	// object this apply replaces still holds it.
-	if resp.Diagnostics.HasError() || !known(plan.Name) || req.State.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
+	if resp.Diagnostics.HasError() || !kit.Known(plan.Name) || req.State.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
 		return
 	}
 
-	r.checkName(ctx, c, plan.Name.ValueString(), plan.ID.ValueString(), &resp.Diagnostics)
+	r.checkName(ctx, r.data.Client, plan.Name.ValueString(), plan.ID.ValueString(), &resp.Diagnostics)
 }
 
 // checkName reports another profile named name.
-func (r *accessControlProfileResource) checkName(ctx context.Context, c *client.Client, name, self string, diags *diag.Diagnostics) {
+func (r *appPortalAccessControlProfileResource) checkName(ctx context.Context, c *client.Client, name, self string, diags *diag.Diagnostics) {
 	profiles, err := dsmappportal.Profiles(ctx, c)
 	if err != nil {
 		kit.AddError(diags, "Reading DSM access control profiles", err)
@@ -183,8 +156,10 @@ func (r *accessControlProfileResource) checkName(ctx context.Context, c *client.
 	}
 }
 
-// refuseInUse reports the rules and applications that use the profile id.
-func (r *accessControlProfileResource) refuseInUse(ctx context.Context, c *client.Client, id, name string, diags *diag.Diagnostics) {
+// refuseProfileInUse reports the rules and applications that use the profile
+// id. DSM deletes it all the same: they keep its id, and then every client may
+// use them.
+func refuseProfileInUse(ctx context.Context, c *client.Client, id, name string, diags *diag.Diagnostics) {
 	rules, err := dsmappportal.Rules(ctx, c)
 	if err != nil {
 		kit.AddError(diags, "Reading DSM reverse proxy rules", err)
@@ -194,7 +169,7 @@ func (r *accessControlProfileResource) refuseInUse(ctx context.Context, c *clien
 	var users []string
 
 	for _, rule := range rules {
-		if rule.Profile != nil && *rule.Profile == id {
+		if rule.ProfileID != nil && *rule.ProfileID == id {
 			users = append(users, fmt.Sprintf("reverse proxy rule %q", rule.Description))
 		}
 	}
@@ -206,22 +181,22 @@ func (r *accessControlProfileResource) refuseInUse(ctx context.Context, c *clien
 	}
 
 	for _, a := range apps {
-		if a.Profile != nil && *a.Profile == id {
+		if a.ProfileID != nil && *a.ProfileID == id {
 			users = append(users, fmt.Sprintf("application %q", a.DisplayName))
 		}
 	}
 
 	if len(users) > 0 {
 		diags.AddError("Access control profile is in use",
-			fmt.Sprintf("Access control profile %q is used by %s. DSM would delete it and leave them pointing at nothing; change them first.",
+			fmt.Sprintf("Access control profile %q is used by %s. DSM would delete it and leave them without access control; change them first.",
 				name, strings.Join(users, ", ")))
 	}
 }
 
 func profileFrom(ctx context.Context, m accessControlProfileModel, diags *diag.Diagnostics) dsmappportal.Profile {
-	rules, _ := rulesOf(ctx, m.Rules, diags)
-
 	p := dsmappportal.Profile{UUID: m.ID.ValueString(), Name: m.Name.ValueString(), Rules: []dsmappportal.AccessRule{}}
+
+	rules, _ := objectsOf[accessRuleModel](ctx, m.Rules, diags)
 	for _, rule := range rules {
 		p.Rules = append(p.Rules, dsmappportal.AccessRule{Address: rule.Address.ValueString(), Allow: rule.Allow.ValueBool()})
 	}
@@ -258,7 +233,7 @@ func findProfileByName(ctx context.Context, c *client.Client, name string) (dsma
 	return dsmappportal.Profile{}, false, nil
 }
 
-func (r *accessControlProfileResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *appPortalAccessControlProfileResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan accessControlProfileModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
@@ -312,7 +287,7 @@ func (r *accessControlProfileResource) Create(ctx context.Context, req resource.
 	}
 }
 
-func (r *accessControlProfileResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *appPortalAccessControlProfileResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state accessControlProfileModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -341,7 +316,7 @@ func (r *accessControlProfileResource) Read(ctx context.Context, req resource.Re
 	r.save(ctx, &resp.State, resp.Identity, p, &resp.Diagnostics)
 }
 
-func (r *accessControlProfileResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *appPortalAccessControlProfileResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state accessControlProfileModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -404,7 +379,7 @@ func (r *accessControlProfileResource) Update(ctx context.Context, req resource.
 	r.save(ctx, &resp.State, resp.Identity, last, &resp.Diagnostics)
 }
 
-func (r *accessControlProfileResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *appPortalAccessControlProfileResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state accessControlProfileModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -414,15 +389,16 @@ func (r *accessControlProfileResource) Delete(ctx context.Context, req resource.
 	c := r.data.Client
 	id := state.ID.ValueString()
 
-	r.refuseInUse(ctx, c, id, state.Name.ValueString(), &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
 	if _, found, err := dsmappportal.FindProfile(ctx, c, id); err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM access control profile before delete", err)
 		return
 	} else if !found {
+		return
+	}
+
+	// Checked here, not in the plan: a rule the same run destroys or changes
+	// stops using the profile first.
+	if refuseProfileInUse(ctx, c, id, state.Name.ValueString(), &resp.Diagnostics); resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -438,7 +414,7 @@ func (r *accessControlProfileResource) Delete(ctx context.Context, req resource.
 	})
 }
 
-func (r *accessControlProfileResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *appPortalAccessControlProfileResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("id"), path.Root("id"), req, resp)
 }
 
@@ -462,12 +438,12 @@ func profileRulesValue(p dsmappportal.Profile, diags *diag.Diagnostics) types.Li
 	return list
 }
 
-func (r *accessControlProfileResource) save(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, p dsmappportal.Profile, diags *diag.Diagnostics) {
+func (r *appPortalAccessControlProfileResource) save(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, p dsmappportal.Profile, diags *diag.Diagnostics) {
 	m := accessControlProfileModel{ID: types.StringValue(p.UUID), Name: types.StringValue(p.Name), Rules: profileRulesValue(p, diags)}
 
 	diags.Append(state.Set(ctx, m)...)
 
 	if identity != nil {
-		diags.Append(identity.Set(ctx, reverseProxyIdentityModel{ID: types.StringValue(p.UUID)})...)
+		diags.Append(identity.Set(ctx, uuidIdentityModel{ID: types.StringValue(p.UUID)})...)
 	}
 }

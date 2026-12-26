@@ -1,10 +1,8 @@
 package power_test
 
 import (
-	"context"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,26 +14,6 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
-
-func holds(f *dsmfake.Fake, api, key string, want any) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if got := f.Settings(api)[key]; fmt.Sprint(got) != fmt.Sprint(want) {
-			return fmt.Errorf("DSM %s %s = %v, want %v", api, key, got, want)
-		}
-
-		return nil
-	}
-}
-
-func sent(f *dsmfake.Fake, apiMethod string, want ...string) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if got := f.LastKeys(apiMethod); !slices.Equal(got, want) {
-			return fmt.Errorf("the last %s sent %v, want %v", apiMethod, got, want)
-		}
-
-		return nil
-	}
-}
 
 const (
 	recoveryAPI    = "SYNO.Core.Hardware.PowerRecovery"
@@ -49,13 +27,13 @@ func TestPowerRecovery(t *testing.T) {
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		CheckDestroy:             holds(f, recoveryAPI, "rc_power_config", true),
+		CheckDestroy:             acctest.FakeHolds(f, recoveryAPI, "rc_power_config", true),
 		Steps: []resource.TestStep{
 			{
 				Config: acctest.FakeConfig(f, `resource "synology_power_recovery" "test" { restore_power = true }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_power_recovery.test", "id", "power_recovery"),
-					holds(f, recoveryAPI, "rc_power_config", true),
+					acctest.FakeHolds(f, recoveryAPI, "rc_power_config", true),
 				),
 			},
 			{ResourceName: "synology_power_recovery.test", ImportState: true, ImportStateId: "power_recovery", ImportStateVerify: true},
@@ -85,10 +63,10 @@ resource "synology_power_disk_hibernation" "test" {
 }
 `),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					holds(f, hibernationAPI, "internal_hd_idletime", 20),
-					holds(f, hibernationAPI, "usb_idletime", 30),
-					holds(f, hibernationAPI, "enable_log", true),
-					sent(f, hibernationAPI+".set", "enable_log", "internal_hd_idletime", "usb_idletime"),
+					acctest.FakeHolds(f, hibernationAPI, "internal_hd_idletime", 20),
+					acctest.FakeHolds(f, hibernationAPI, "usb_idletime", 30),
+					acctest.FakeHolds(f, hibernationAPI, "enable_log", true),
+					acctest.FakeSent(f, hibernationAPI+".set", "enable_log", "internal_hd_idletime", "usb_idletime"),
 				),
 			},
 			{
@@ -100,10 +78,10 @@ resource "synology_power_disk_hibernation" "test" {
 }
 `),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					holds(f, hibernationAPI, "internal_hd_idletime", 60),
-					holds(f, hibernationAPI, "enable_log", true),
-					sent(f, hibernationAPI+".set", "internal_hd_idletime"),
-					holds(f, hibernationAPI, "auto_poweroff_enable", false),
+					acctest.FakeHolds(f, hibernationAPI, "internal_hd_idletime", 60),
+					acctest.FakeHolds(f, hibernationAPI, "enable_log", true),
+					acctest.FakeSent(f, hibernationAPI+".set", "internal_hd_idletime"),
+					acctest.FakeHolds(f, hibernationAPI, "auto_poweroff_enable", false),
 				),
 			},
 			{ResourceName: "synology_power_disk_hibernation.test", ImportState: true, ImportStateId: "disk_hibernation", ImportStateVerify: true},
@@ -119,28 +97,14 @@ func TestPowerDiskHibernationValidation(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
-			Config:      acctest.FakeConfig(f, `resource "synology_power_disk_hibernation" "test" { internal_idle_minutes = 25 }`),
-			ExpectError: regexp.MustCompile(`internal_idle_minutes must be one of 0, 10, 15`),
+			Config:      acctest.FakeConfig(f, `resource "synology_power_disk_hibernation" "test" { internal_idle_minutes = -1 }`),
+			ExpectError: regexp.MustCompile(`internal_idle_minutes must not be negative`),
 		}},
 	})
 
 	if n := f.Calls(hibernationAPI + ".get"); n != 0 {
 		t.Errorf("%d get calls; validation must not reach DSM", n)
 	}
-}
-
-// changeAfterPlan changes a DSM setting once the plan is made, as DSM itself
-// does when one setting forces another (the hibernation log is kept off
-// while both idle times are 0), or as a change in DSM between a saved plan
-// and its apply does.
-type changeAfterPlan struct {
-	f        *dsmfake.Fake
-	api, key string
-	value    any
-}
-
-func (c changeAfterPlan) CheckPlan(context.Context, plancheck.CheckPlanRequest, *plancheck.CheckPlanResponse) {
-	c.f.ChangeSetting(c.api, c.key, c.value)
 }
 
 // The configuration manages the idle times only. When an update is due, the
@@ -165,7 +129,7 @@ func TestPowerDiskHibernationUnmanagedChangeDuringApply(t *testing.T) {
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectUnknownValue("synology_power_disk_hibernation.test", tfjsonpath.New("log_enabled")),
 						plancheck.ExpectUnknownValue("synology_power_disk_hibernation.test", tfjsonpath.New("usb_idle_minutes")),
-						changeAfterPlan{f: f, api: hibernationAPI, key: "enable_log", value: false},
+						acctest.BetweenPlanAndApply(func() { f.ChangeSetting(hibernationAPI, "enable_log", false) }),
 					},
 				},
 				Check: resource.TestCheckResourceAttr("synology_power_disk_hibernation.test", "log_enabled", "false"),
@@ -194,8 +158,8 @@ func TestPowerRecoveryKeepsWakeOnLAN(t *testing.T) {
 		Steps: []resource.TestStep{{
 			Config: acctest.FakeConfig(f, `resource "synology_power_recovery" "test" { restore_power = true }`),
 			Check: resource.ComposeAggregateTestCheckFunc(
-				holds(f, recoveryAPI, "rc_power_config", true),
-				sent(f, recoveryAPI+".set", "rc_power_config", "wol1", "wol2"),
+				acctest.FakeHolds(f, recoveryAPI, "rc_power_config", true),
+				acctest.FakeSent(f, recoveryAPI+".set", "rc_power_config", "wol1", "wol2"),
 				func(*terraform.State) error {
 					if on, listed := f.WakeOnLAN(1); !on || !listed {
 						return fmt.Errorf("port 1's Wake-on-LAN switch is %t (listed %t), want it kept on", on, listed)
@@ -241,16 +205,6 @@ func ledIs(f *dsmfake.Fake, want int64) resource.TestCheckFunc {
 	}
 }
 
-func calls(f *dsmfake.Fake, apiMethod string, want int) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if got := f.Calls(apiMethod); got != want {
-			return fmt.Errorf("%d %s calls, want %d", got, apiMethod, want)
-		}
-
-		return nil
-	}
-}
-
 // A NAS with Cool mode and an eight-level LED slider: the mode and the
 // brightness are written, the schedule goes back unchanged, and a setting
 // left unset is not managed. Destroy leaves both as they are.
@@ -277,8 +231,8 @@ resource "synology_power_hardware" "test" {
 					resource.TestCheckResourceAttr("synology_power_hardware.test", "fan_speed_mode", "coolfan"),
 					resource.TestCheckResourceAttr("synology_power_hardware.test", "led_brightness", "3"),
 					fanIs(f, "coolfan"), ledIs(f, 3),
-					sent(f, fanAPI+".set", "dual_fan_speed"),
-					sent(f, ledAPI+".set", "led_brightness", "schedule"),
+					acctest.FakeSent(f, fanAPI+".set", "dual_fan_speed"),
+					acctest.FakeSent(f, ledAPI+".set", "led_brightness", "schedule"),
 				),
 			},
 			{ResourceName: "synology_power_hardware.test", ImportState: true, ImportStateId: "hardware", ImportStateVerify: true},
@@ -292,7 +246,7 @@ resource "synology_power_hardware" "test" {
 				Config: acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 0 }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					ledIs(f, 0), fanIs(f, "coolfan"),
-					calls(f, fanAPI+".set", 1),
+					acctest.FakeCalls(f, fanAPI+".set", 1),
 					resource.TestCheckResourceAttr("synology_power_hardware.test", "fan_speed_mode", "coolfan"),
 				),
 			},
@@ -313,11 +267,11 @@ func TestPowerHardwareDrift(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
-			{Config: config, Check: calls(f, fanAPI+".set", 0)},
+			{Config: config, Check: acctest.FakeCalls(f, fanAPI+".set", 0)},
 			{
 				PreConfig: func() { f.SetFanControl("yes", 1|2|8, "quietfan") },
 				Config:    config,
-				Check:     resource.ComposeAggregateTestCheckFunc(fanIs(f, "coolfan"), calls(f, fanAPI+".set", 1)),
+				Check:     resource.ComposeAggregateTestCheckFunc(fanIs(f, "coolfan"), acctest.FakeCalls(f, fanAPI+".set", 1)),
 			},
 		},
 	})
@@ -368,7 +322,7 @@ func TestPowerHardwareFanModesOffered(t *testing.T) {
 	}
 }
 
-// A fan mode or level outside what any model offers is refused at plan time,
+// A fan mode no model offers and a negative level are refused at plan time,
 // and a brightness above the model's slider before anything is sent. The
 // last step's configuration is valid, for the destroy that ends the test.
 func TestPowerHardwareRefusals(t *testing.T) {
@@ -383,11 +337,11 @@ func TestPowerHardwareRefusals(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { fan_speed_mode = "cool" }`),
-				ExpectError: regexp.MustCompile(`fan_speed_mode must be one of fullfan, coolfan, quietfan, quietstopfan,\s+highfan,\s+lowfan`),
+				ExpectError: regexp.MustCompile(`fan_speed_mode must be one of "fullfan", "coolfan", "quietfan",\s+"quietstopfan", "highfan", "lowfan"; got "cool"`),
 			},
 			{
-				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 8 }`),
-				ExpectError: regexp.MustCompile(`led_brightness must be from 0 to 7`),
+				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = -1 }`),
+				ExpectError: regexp.MustCompile(`led_brightness must not be negative`),
 			},
 			{
 				Config:      acctest.FakeConfig(f, `resource "synology_power_hardware" "test" { led_brightness = 5 }`),

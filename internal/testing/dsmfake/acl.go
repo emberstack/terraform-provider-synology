@@ -27,7 +27,7 @@ func init() {
 		"SYNO.Core.ACL": {Path: "entry.cgi", MinVersion: 1, MaxVersion: 2, RequestFormat: "JSON"},
 	}, func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
 		switch key {
-		case "SYNO.Core.ACL.get", "SYNO.Core.ACL.set", "SYNO.Core.ACL.check_self_denied", "SYNO.Core.ACL.status", "SYNO.Core.ACL.stop":
+		case "SYNO.Core.ACL.get", "SYNO.Core.ACL.set", "SYNO.Core.ACL.status", "SYNO.Core.ACL.stop":
 		default:
 			return false
 		}
@@ -48,7 +48,11 @@ type aclNode struct {
 
 type aclState struct {
 	nodes map[string]*aclNode
-	sets  int
+	// locked holds the paths get reports as not editable.
+	locked map[string]bool
+	sets   int
+	// unfinished makes status answer that a set's task still runs.
+	unfinished bool
 	// tasks holds the set tasks: whether each was stopped.
 	tasks map[string]bool
 	// failed holds the code a failed task's status answers.
@@ -62,7 +66,7 @@ type aclState struct {
 }
 
 func newACLState() *aclState {
-	return &aclState{nodes: map[string]*aclNode{}, tasks: map[string]bool{}, failed: map[string]int{}}
+	return &aclState{nodes: map[string]*aclNode{}, locked: map[string]bool{}, tasks: map[string]bool{}, failed: map[string]int{}}
 }
 
 var aclFlags = []string{
@@ -85,17 +89,17 @@ func adminsEntry() map[string]any {
 
 // aclNAS turns a path on the volume into its NAS path, or "" when it names
 // nothing the fake has. Callers hold f.mu.
-func (f *Fake) aclNAS(real string) string {
+func (f *Fake) aclNAS(path string) string {
 	for _, sh := range f.Shares {
 		vol, _ := sh["vol_path"].(string)
 		name, _ := sh["name"].(string)
 		root := vol + "/" + name
 
-		if real == root {
+		if path == root {
 			return "/" + name
 		}
 
-		if rest, ok := strings.CutPrefix(real, root+"/"); ok {
+		if rest, ok := strings.CutPrefix(path, root+"/"); ok {
 			nas := "/" + name + "/" + rest
 			if n := f.fs[nas]; n != nil {
 				return nas
@@ -151,7 +155,7 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 	key := "SYNO.Core.ACL." + method
 	s := familyState(f, "acl", newACLState)
 
-	// A set's task finishes at once.
+	// A set's task finishes at once, unless a test keeps it running.
 	if method == "status" || method == "stop" {
 		id := f.jsonString(key, "task_id", form)
 		if _, ok := s.tasks[id]; !ok {
@@ -170,24 +174,27 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 		switch {
 		case s.tasks[id]:
 			replyFail(w, 117)
-		case s.failed[id] != 0:
+		case s.failed[id] == codeACLBadPrincipal:
 			replyFail(w, s.failed[id])
+		case s.failed[id] != 0:
+			// Only FailNextACLTask sets another code.
+			replyFault(w, s.failed[id])
 		default:
-			replyOK(w, map[string]any{"finished": true})
+			replyOK(w, map[string]any{"finished": !s.unfinished})
 		}
 
 		return
 	}
 
-	real := f.jsonString(key, "file_path", form)
+	path := f.jsonString(key, "file_path", form)
 
-	nas := f.aclNAS(real)
+	nas := f.aclNAS(path)
 	if nas == "" {
 		// A missing path inside a shared folder DSM has answers 6200;
 		// anything else is not a path on a volume.
 		code := codeACLBadPath
 		for _, sh := range f.Shares {
-			if vol, _ := sh["vol_path"].(string); strings.HasPrefix(real, vol+"/"+fmt.Sprint(sh["name"])+"/") {
+			if vol, _ := sh["vol_path"].(string); strings.HasPrefix(path, vol+"/"+fmt.Sprint(sh["name"])+"/") {
 				code = codeACLNoPath
 			}
 		}
@@ -197,8 +204,7 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 		return
 	}
 
-	switch method {
-	case "get":
+	if method == "get" {
 		if s.pending != nil {
 			if s.after == 0 {
 				s.pending()
@@ -218,7 +224,7 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 		}
 
 		replyOK(w, map[string]any{
-			"acl": entries, "acl_editable": true, "change_permission": true, "is_acl": true, "is_inherited": f.aclOf(nas).inherited,
+			"acl": entries, "acl_editable": !s.locked[nas], "change_permission": true, "is_acl": true, "is_inherited": f.aclOf(nas).inherited,
 		})
 
 		return
@@ -230,7 +236,7 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 		}
 	}
 
-	if f.jsonString(key, "files", form) != real || f.jsonString(key, "dirPaths", form) != nas {
+	if f.jsonString(key, "files", form) != path || f.jsonString(key, "dirPaths", form) != nas {
 		f.t.Errorf("dsmfake: %s files or dirPaths name another path than file_path", key)
 	}
 
@@ -247,10 +253,8 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 	_ = json.Unmarshal([]byte(form.Get("acl_recur")), &recur)
 
 	if recur {
-		f.t.Errorf("dsmfake: %s with acl_recur; the provider never rewrites descendants", key)
+		f.neverSent("%s with acl_recur; the provider never rewrites descendants", key)
 	}
-
-	denied := false
 
 	for _, r := range rules {
 		ownerType, _ := r["owner_type"].(string)
@@ -274,13 +278,7 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 			}
 
 			if !known {
-				// check_self_denied refuses it; set starts a task that
-				// fails with the same code.
-				if method == "check_self_denied" {
-					replyFail(w, codeACLBadPrincipal)
-					return
-				}
-
+				// DSM takes the set and fails its task.
 				s.sets++
 				id := fmt.Sprintf("tf-test/setacl%04d", s.sets)
 				s.tasks[id] = false
@@ -290,18 +288,6 @@ func (f *Fake) acl(w http.ResponseWriter, method string, form url.Values) {
 				return
 			}
 		}
-
-		// DSM reports a deny of reading for everyone, or for the signed-in
-		// account, as locking it out; a deny of writing only it does not.
-		perm, _ := r["permission"].(map[string]any)
-		if r["permission_type"] == "deny" && perm["read_data"] == true && (ownerType == "everyone" || (ownerType == "user" && ownerName == f.Username)) {
-			denied = true
-		}
-	}
-
-	if method == "check_self_denied" {
-		replyOK(w, map[string]any{"is_denied": denied})
-		return
 	}
 
 	stored := make([]map[string]any, 0, len(rules))
@@ -336,6 +322,23 @@ func (f *Fake) SetACL(nas string, inherited bool, explicit []map[string]any) {
 
 	n := f.aclOf(nas)
 	n.explicit, n.inherited = explicit, inherited
+}
+
+// LockACL makes DSM report a NAS path's ACL as not editable.
+func (f *Fake) LockACL(nas string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	familyState(f, "acl", newACLState).locked[nas] = true
+}
+
+// KeepACLTasksRunning makes every ACL set apply its entries while its task
+// never reports that it finished.
+func (f *Fake) KeepACLTasksRunning() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	familyState(f, "acl", newACLState).unfinished = true
 }
 
 // FailNextACLTask makes the task of the next ACL set fail with code, without

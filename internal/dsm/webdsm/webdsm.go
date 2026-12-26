@@ -11,11 +11,9 @@ import (
 type Web struct {
 	HTTPPort  int64
 	HTTPSPort int64
-	// FQDN is DSM's custom domain, or nil.
-	FQDN *string
 }
 
-// GetWeb reads DSM's own ports and domain.
+// GetWeb reads DSM's own ports.
 func GetWeb(ctx context.Context, c *client.Client) (Web, error) {
 	var data dsm.Object
 
@@ -28,12 +26,7 @@ func GetWeb(ctx context.Context, c *client.Client) (Web, error) {
 		return Web{}, &client.UnexpectedReplyError{API: MethodWebGet.API, Method: MethodWebGet.Name, What: "the reply lacks http_port or https_port"}
 	}
 
-	w := Web{HTTPPort: *http, HTTPSPort: *https}
-	if fqdn := data.String("fqdn"); fqdn != nil && *fqdn != "" {
-		w.FQDN = fqdn
-	}
-
-	return w, nil
+	return Web{HTTPPort: *http, HTTPSPort: *https}, nil
 }
 
 // External is the address DSM puts in the links it generates, such as in

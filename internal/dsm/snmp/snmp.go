@@ -7,7 +7,8 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 )
 
-// The SNMPv3 protocols DSM offers.
+// The SNMPv3 protocols DSM offers. Its API also stores SHA256 and AES256,
+// which its UI does not offer; whether the agent then answers was not tried.
 var (
 	AuthProtocols    = []string{"MD5", "SHA"}
 	PrivacyProtocols = []string{"DES", "AES"}

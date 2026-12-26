@@ -51,7 +51,7 @@ resource "synology_share_nfs_privileges" "media" {
 Required:
 
 - `access` (String) `read_only` or `read_write`.
-- `client` (String) Clients the rule admits: `*`, an IP address, a network such as `192.0.2.0/24` or `192.0.2.0/255.255.255.0`, a host name, or a wildcard host name such as `*.example.com`. Each client may appear once.
+- `client` (String) Clients the rule admits: `*`, an IP address, a network such as `192.0.2.0/24` or `192.0.2.0/255.255.255.0`, a host name, a wildcard such as `*.example.com` or `192.0.2.*`, or a netgroup such as `@hosts`. DSM stores a name or address it cannot use without an error.
 
 Optional:
 

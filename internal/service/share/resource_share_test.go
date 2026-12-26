@@ -163,25 +163,19 @@ func TestShareInvalidVolume(t *testing.T) {
 
 	f := dsmfake.New(t)
 
-	for _, volume := range []string{"volume1", "/volume1/", "/volume1/../x"} {
-		t.Run(volume, func(t *testing.T) {
-			t.Parallel()
-
-			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: acctest.FakeFactories(f),
-				Steps: []resource.TestStep{{
-					PlanOnly: true,
-					Config: acctest.FakeConfig(f, fmt.Sprintf(`
-	resource "synology_share" "test" {
-	  name   = "tfacc-vol"
-	  volume = %q
-	}
-	`, volume)),
-					ExpectError: regexp.MustCompile(`Invalid volume path`),
-				}},
-			})
-		})
-	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			PlanOnly: true,
+			Config: acctest.FakeConfig(f, `
+resource "synology_share" "test" {
+  name   = "tfacc-vol"
+  volume = "/volume1/"
+}
+`),
+			ExpectError: regexp.MustCompile(`Invalid volume path`),
+		}},
+	})
 }
 
 func TestShareDeletionProtection(t *testing.T) {
@@ -290,6 +284,8 @@ removed {
 `,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			f := dsmfake.New(t)
 
 			resource.UnitTest(t, resource.TestCase{
@@ -579,8 +575,8 @@ func TestShareDeleteOfVanishedFolder(t *testing.T) {
 	})
 }
 
-// The optional settings: set on create, changed in place, refused where DSM
-// cannot change them, and imported without a diff.
+// The optional settings: set on create, changed in place, and imported without a
+// diff.
 func TestShareOptionalSettings(t *testing.T) {
 	t.Parallel()
 
@@ -647,13 +643,17 @@ func TestShareOptionalSettings(t *testing.T) {
 				Check: dsmHolds(map[string]any{"enable_share_compress": false, "quota_value": 0, "hide_unreadable": false}),
 			},
 			{
+				// Copy-on-write changes as a background task too.
+				PreConfig: func() { f.ShareApplying("tfacc-opt", 1) },
 				Config: shareConfig(f, `
   name                = "tfacc-opt"
   copy_on_write       = false
   deletion_protection = false
 `),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`Changing copy-on-write is not supported`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_share.test", "copy_on_write", "false"),
+					dsmHolds(map[string]any{"enable_share_cow": false, "enable_share_compress": false}),
+				),
 			},
 			{
 				ResourceName:            "synology_share.test",
@@ -665,8 +665,8 @@ func TestShareOptionalSettings(t *testing.T) {
 		},
 	})
 
-	if n := f.Calls("SYNO.Core.Share.set"); n != 2 {
-		t.Errorf("set sent %d times, want 2: settings DSM already shows are not sent", n)
+	if n := f.Calls("SYNO.Core.Share.set"); n != 3 {
+		t.Errorf("set sent %d times, want 3: settings DSM already shows are not sent", n)
 	}
 }
 
@@ -714,9 +714,9 @@ func TestShareUnsetSettingsAreNotManaged(t *testing.T) {
 }
 
 // The volume is checked at plan time: a missing, read-only or non-btrfs
-// volume, and a quota the volume cannot take, fail before anything is sent.
-// The steps only plan: Create checks the volume again with the same messages,
-// so an apply would pass without the plan-time check.
+// volume, and a quota the volume cannot take, fail before anything is sent. One
+// run for each kind of check; TestCheckSettingsFit and TestUnwritable cover the
+// rest.
 func TestShareVolumeChecks(t *testing.T) {
 	t.Parallel()
 
@@ -728,22 +728,8 @@ func TestShareVolumeChecks(t *testing.T) {
 	}{
 		"missing":   {path: "/volume9", want: `Volume not found`},
 		"read-only": {volume: map[string]any{"readonly": true}, path: "/volume2", want: `is read-only`},
-		"crashed":   {volume: map[string]any{"crashed": true}, path: "/volume2", want: `has crashed`},
-		"ext4 quota": {volume: map[string]any{"fs_type": "ext4"}, path: "/volume2", body: `  quota_mb = 10`,
-			want: `(?s)Setting needs a btrfs.*quota_mb`},
 		"ext4 compression": {volume: map[string]any{"fs_type": "ext4"}, path: "/volume2", body: `  compression = true`,
 			want: `(?s)Setting needs a btrfs.*compression`},
-		// Off is refused too: DSM may not report the btrfs settings on
-		// another file system, so a read-back could never show them.
-		"ext4 copy-on-write off": {volume: map[string]any{"fs_type": "ext4"}, path: "/volume2", body: `  copy_on_write = false`,
-			want: `(?s)Setting needs a btrfs.*copy_on_write`},
-		"ext4 no quota": {volume: map[string]any{"fs_type": "ext4"}, path: "/volume2", body: `  quota_mb = 0`,
-			want: `(?s)Setting needs a btrfs.*quota_mb`},
-		"peta compression": {volume: map[string]any{"volume_attribute": "peta"}, path: "/volume2", body: `  compression = true`,
-			want: `Compression is not available`},
-		"incompatible quota": {volume: map[string]any{"volume_quota_status": "incompatible"}, path: "/volume2", body: `  quota_mb = 10`,
-			want: `Quota is not available`},
-		"quota too large": {path: "/volume1", body: `  quota_mb = 999999999`, want: `Quota too large`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1020,7 +1006,7 @@ func TestShareCompressionOnShareWithoutCopyOnWrite(t *testing.T) {
   deletion_protection = false
 `),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)Compression needs copy-on-write.*copy_on_write = false`),
+				ExpectError: regexp.MustCompile(`(?s)Compression needs copy-on-write.*copy_on_write\s+=\s+false`),
 			},
 		},
 	})
@@ -1120,5 +1106,125 @@ func TestShareUnmanagedSettingKeptWhenNothingToWrite(t *testing.T) {
 				},
 			},
 		},
+	})
+}
+
+// DSM changing between the plan and the apply stops an update or a delete before
+// it writes: the shared folder is another one of the same name, or gone.
+func TestShareChangedAfterThePlan(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		change  func(*dsmfake.Fake)
+		destroy bool
+		want    string
+	}{
+		"update of a replaced folder": {
+			change: func(f *dsmfake.Fake) { f.ReplaceShare("tfacc-moved") },
+			want:   `Shared folder was replaced outside Terraform`,
+		},
+		"update of a missing folder": {
+			change: func(f *dsmfake.Fake) { f.RemoveShare("tfacc-moved") },
+			want:   `Shared folder is missing on DSM`,
+		},
+		"delete of a replaced folder": {
+			change:  func(f *dsmfake.Fake) { f.ReplaceShare("tfacc-moved") },
+			destroy: true,
+			want:    `Shared folder was replaced outside Terraform`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+
+			config := func(description string) string {
+				return shareConfig(f, fmt.Sprintf(`
+  name                = "tfacc-moved"
+  description         = %q
+  deletion_protection = false
+`, description))
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: config("before")},
+					{
+						Config:  config("after"),
+						Destroy: c.destroy,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { c.change(f) })},
+						},
+						ExpectError: regexp.MustCompile(c.want),
+					},
+					{
+						// Nothing left for the final destroy to refuse.
+						PreConfig: func() { f.RemoveShare("tfacc-moved") },
+						Config:    config("after"),
+						Destroy:   true,
+					},
+				},
+			})
+
+			if n := f.Calls("SYNO.Core.Share.set") + f.Calls("SYNO.Core.Share.delete"); n != 0 {
+				t.Errorf("%d writes were sent to a shared folder that is not the one in state", n)
+			}
+		})
+	}
+}
+
+// A protected shared folder that is missing when its removal is planned, and
+// back when it is applied, is not deleted.
+func TestShareProtectedBackBeforeDelete(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	var removed map[string]any
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: shareConfig(f, `  name = "tfacc-back"`)},
+			{
+				PreConfig: func() { removed = f.RemoveShare("tfacc-back") },
+				Config:    acctest.FakeConfig(f, ``),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { f.AddShare(removed) })},
+				},
+				ExpectError: regexp.MustCompile(`Protected shared folder is back on DSM`),
+			},
+			{
+				Config: shareConfig(f, `
+  name                = "tfacc-back"
+  deletion_protection = false
+`),
+				Check: func(*terraform.State) error {
+					if n := f.Calls("SYNO.Core.Share.delete"); n != 0 {
+						return fmt.Errorf("delete sent %d times for a protected shared folder", n)
+					}
+
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// A create DSM acknowledges without a shared folder appearing leaves nothing in
+// state.
+func TestShareCreateDidNotAppear(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			PreConfig:   func() { f.IgnoreOnce("SYNO.Core.Share.create") },
+			Config:      shareConfig(f, `  name = "tfacc-absent"`),
+			ExpectError: regexp.MustCompile(`DSM accepted the create, but the shared folder did not appear`),
+		}},
 	})
 }

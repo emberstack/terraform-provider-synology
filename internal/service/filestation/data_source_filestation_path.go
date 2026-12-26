@@ -105,7 +105,7 @@ func (d *fileStationPathDataSource) Schema(_ context.Context, _ datasource.Schem
 				Optional:    true,
 			},
 			"compute_folder_size": schema.BoolAttribute{
-				Description: "Compute `folder_size`, `file_count` and `folder_count` for a folder: DSM walks the whole tree below it.",
+				Description: "Compute `folder_size`, `file_count` and `folder_count` for a folder: DSM walks the whole tree below it. For a file, they are its own size, 1 and 0.",
 				Optional:    true,
 			},
 			"check_writable": schema.BoolAttribute{
@@ -156,13 +156,13 @@ func (d *fileStationPathDataSource) ValidateConfig(ctx context.Context, req data
 		return
 	}
 
-	if !config.Path.IsNull() && !config.Path.IsUnknown() {
+	if kit.Known(config.Path) {
 		if why := client.CheckNASPath(config.Path.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(path.Root("path"), "Invalid path", "path "+why+".")
 		}
 	}
 
-	if !config.WaitTimeout.IsNull() && !config.WaitTimeout.IsUnknown() {
+	if kit.Known(config.WaitTimeout) {
 		if dur, err := time.ParseDuration(config.WaitTimeout.ValueString()); err != nil || dur <= 0 {
 			resp.Diagnostics.AddAttributeError(path.Root("wait_timeout"), "Invalid wait_timeout", "wait_timeout must be a positive Go duration, such as 90s or 10m.")
 		}
@@ -277,11 +277,6 @@ func (d *fileStationPathDataSource) fill(ctx context.Context, c *client.Client, 
 	}
 
 	if m.ComputeFolderSize.ValueBool() {
-		if !e.IsDir {
-			diags.AddAttributeError(path.Root("compute_folder_size"), "Not a folder", fmt.Sprintf("%q is a file; compute_folder_size applies to folders.", e.Path))
-			return
-		}
-
 		size, err := dsmfilestation.FolderSize(ctx, c, e.Path, wait)
 		if err != nil {
 			kit.AddError(diags, "Counting the folder on DSM", err)

@@ -1,26 +1,24 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 var unsafeFileChars = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
-// downloadShape is what a download recording keeps besides the request keys:
-// the reply's media type, whether it named an attachment, and whether the
-// client took the body for file content.
-type downloadShape struct {
-	mediaType   string
-	disposition bool
-	file        bool
-}
+// shapeMu serializes the recorder's read, merge and write of a file: every
+// client in the process may record into the same directory.
+var shapeMu sync.Mutex
 
 // recordShape writes the structure of one exchange to ShapeDir: the request's
 // parameter names and the response with every value replaced by its JSON type.
@@ -34,40 +32,46 @@ type downloadShape struct {
 // http-<status> for anything else, so a failed call never overwrites the
 // recording of a successful one.
 //
-// dl is set for downloads: it adds the two headers the client decides by, and
-// when the body is a file, records its length only, never its content. keyed
-// are the method's KeyedShapes.
-func (c *Client) recordShape(api, method string, version int, status int, requestKeys []string, body []byte, dl *downloadShape, keyed []string) {
+// For a download it adds the two headers the client decides by, and when the
+// body is a file, that it had a length, never its content.
+//
+// A recording that cannot be written does not fail the call: the first one is
+// logged.
+func (c *Client) recordShape(ctx context.Context, ex exchange, resp *http.Response, body []byte) {
 	if c.shapeDir == "" {
 		return
 	}
 
-	keys := slices.Clone(requestKeys)
+	m, status := ex.m, resp.StatusCode
+
+	keys := slices.Clone(ex.keys)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 
 	doc := map[string]any{
-		"api":          api,
-		"method":       method,
-		"version":      version,
+		"api":          m.API,
+		"method":       m.Name,
+		"version":      ex.version,
 		"http_status":  status,
 		"request_keys": keys,
 	}
 
 	outcome := fmt.Sprintf("http-%d", status)
 
-	if dl != nil {
-		doc["response_headers"] = map[string]any{"content_type": dl.mediaType, "content_disposition": dl.disposition}
+	var reply downloadReply
+	if ex.download {
+		reply = newDownloadReply(resp)
+		doc["response_headers"] = map[string]any{"content_type": reply.mediaType, "content_disposition": reply.attachment}
 	}
 
 	var parsed any
-	if dl != nil && dl.file {
+	if reply.isFile {
 		doc["response"] = map[string]any{"file_bytes": "number"}
 		outcome = "file"
 	} else if err := json.Unmarshal(body, &parsed); err == nil {
 		shape := shapeOf(parsed)
 		if top, ok := shape.(map[string]any); ok && top["data"] != nil {
-			for _, p := range keyed {
+			for _, p := range m.KeyedShapes {
 				top["data"] = collapseKeys(top["data"], p)
 			}
 		}
@@ -75,13 +79,14 @@ func (c *Client) recordShape(api, method string, version int, status int, reques
 		doc["response"] = shape
 
 		var env envelope
-		if json.Unmarshal(body, &env) == nil && env.Success != nil && status >= 200 && status <= 299 {
-			if *env.Success {
+		if json.Unmarshal(body, &env) == nil && env.Success != nil && isSuccess(resp) {
+			switch {
+			case *env.Success:
 				outcome = "ok"
-			} else if env.Error != nil {
+			case env.Error != nil:
 				outcome = fmt.Sprintf("err-%d", env.Error.Code)
 				doc["error_code"] = env.Error.Code
-			} else {
+			default:
 				outcome = "err"
 			}
 		}
@@ -89,44 +94,103 @@ func (c *Client) recordShape(api, method string, version int, status int, reques
 		doc["response"] = map[string]any{"non_json_bytes": "number"}
 	}
 
-	if err := os.MkdirAll(c.shapeDir, 0o700); err != nil {
-		return
+	name := unsafeFileChars.ReplaceAllString(fmt.Sprintf("%s.%s.v%d.%s.json", m.API, m.Name, ex.version, outcome), "_")
+
+	if err := writeShape(c.shapeDir, name, doc); err != nil && c.log != nil {
+		c.shapeFailure.Do(func() {
+			c.log(ctx, "cannot record DSM reply shapes", map[string]any{"directory": c.shapeDir, "error": err.Error()})
+		})
+	}
+}
+
+// writeShape writes doc to the file name in dir, merged into an earlier
+// recording of the same outcome. The file is replaced in one step: another
+// process may be reading it.
+func writeShape(dir, name string, doc map[string]any) error {
+	shapeMu.Lock()
+	defer shapeMu.Unlock()
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 
-	name := unsafeFileChars.ReplaceAllString(fmt.Sprintf("%s.%s.v%d.%s.json", api, method, version, outcome), "_")
-	file := filepath.Join(c.shapeDir, name)
+	raw, err := encodeShape(doc)
+	if err != nil {
+		return err
+	}
 
-	c.shapeMu.Lock()
-	defer c.shapeMu.Unlock()
+	file := filepath.Join(dir, name)
 
-	// Merge into an earlier recording of the same outcome, so a later call
-	// with a smaller reply (an empty errors array, say) does not hide what an
-	// earlier one showed.
 	if existing, err := os.ReadFile(file); err == nil { //nolint:gosec // A file the recorder named, in the directory SYNOLOGY_RECORD_SHAPES names.
-		var previous map[string]any
-		if json.Unmarshal(existing, &previous) == nil {
-			if prevResponse, ok := previous["response"]; ok {
-				doc["response"] = mergeShapes(prevResponse, doc["response"])
-			}
-
-			if prevKeys, ok := previous["request_keys"].([]any); ok {
-				for _, k := range prevKeys {
-					if s, ok := k.(string); ok && !slices.Contains(keys, s) {
-						keys = append(keys, s)
-					}
-				}
-				slices.Sort(keys)
-				doc["request_keys"] = keys
-			}
+		if merged, err := MergeRecordings(existing, raw); err == nil {
+			raw = merged
 		}
 	}
 
-	raw, err := json.MarshalIndent(doc, "", "  ")
+	temp, err := os.CreateTemp(dir, name+".*.tmp")
 	if err != nil {
-		return
+		return err
 	}
 
-	_ = os.WriteFile(file, append(raw, '\n'), 0o600)
+	_, err = temp.Write(raw)
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err == nil {
+		err = os.Rename(temp.Name(), file)
+	}
+
+	if err != nil {
+		_ = os.Remove(temp.Name())
+	}
+
+	return err
+}
+
+// MergeRecordings returns the recording next with what earlier, a recording of
+// the same outcome, shows besides: request keys, and keys and types of the
+// reply. So a later call with a smaller reply (an empty errors array, say) does
+// not hide what an earlier one showed.
+func MergeRecordings(earlier, next []byte) ([]byte, error) {
+	var previous struct {
+		RequestKeys []string `json:"request_keys"`
+		Response    any      `json:"response"`
+	}
+	if err := json.Unmarshal(earlier, &previous); err != nil {
+		return nil, err
+	}
+
+	var keys struct {
+		RequestKeys []string `json:"request_keys"`
+	}
+	if err := json.Unmarshal(next, &keys); err != nil {
+		return nil, err
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(next, &doc); err != nil {
+		return nil, err
+	}
+
+	all := slices.Concat(keys.RequestKeys, previous.RequestKeys)
+	slices.Sort(all)
+	doc["request_keys"] = slices.Compact(all)
+
+	if previous.Response != nil {
+		doc["response"] = mergeShapes(previous.Response, doc["response"])
+	}
+
+	return encodeShape(doc)
+}
+
+func encodeShape(doc map[string]any) ([]byte, error) {
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+
+	return append(raw, '\n'), nil
 }
 
 // shapeOf replaces every scalar in v with its JSON type name. An array becomes
@@ -163,6 +227,10 @@ func shapeOf(v any) any {
 	}
 }
 
+// NullableKey marks, beside an object's own keys, that DSM also answered null
+// in its place. No DSM reply has a key of this name.
+const NullableKey = "?"
+
 // collapseKeys replaces the object at dotted path p inside shape with one key,
 // "*", holding the merge of its values. Arrays on the way are passed through;
 // a path that does not lead to an object leaves shape as it is.
@@ -182,6 +250,10 @@ func collapseKeys(shape any, p string) any {
 
 			var merged any
 			for _, key := range slices.Sorted(maps.Keys(x)) {
+				if key == NullableKey {
+					continue
+				}
+
 				if merged == nil {
 					merged = x[key]
 					continue
@@ -190,7 +262,16 @@ func collapseKeys(shape any, p string) any {
 				merged = mergeShapes(merged, x[key])
 			}
 
-			return map[string]any{"*": merged}
+			out := map[string]any{}
+			if merged != nil {
+				out["*"] = merged
+			}
+
+			if null, ok := x[NullableKey]; ok {
+				out[NullableKey] = null
+			}
+
+			return out
 		}
 
 		head, rest, _ := strings.Cut(p, ".")
@@ -204,8 +285,9 @@ func collapseKeys(shape any, p string) any {
 	}
 }
 
-// mergeShapes unions two shapes: object keys from both, and differing scalar
-// types joined as "number|string".
+// mergeShapes unions two shapes: object keys from both, an object that is null
+// elsewhere marked with NullableKey, and differing scalar types joined as
+// "number|string". Any other mix is "mixed".
 func mergeShapes(a, b any) any {
 	aMap, aIsMap := a.(map[string]any)
 	bMap, bIsMap := b.(map[string]any)
@@ -225,6 +307,14 @@ func mergeShapes(a, b any) any {
 		}
 
 		return out
+	}
+
+	if aIsMap && b == "null" {
+		return nullable(aMap)
+	}
+
+	if bIsMap && a == "null" {
+		return nullable(bMap)
 	}
 
 	aList, aIsList := a.([]any)
@@ -260,4 +350,12 @@ func mergeShapes(a, b any) any {
 	}
 
 	return "mixed"
+}
+
+// nullable is the object shape with NullableKey set.
+func nullable(shape map[string]any) map[string]any {
+	out := maps.Clone(shape)
+	out[NullableKey] = "null"
+
+	return out
 }

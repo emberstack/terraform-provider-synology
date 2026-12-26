@@ -3,6 +3,8 @@ package security
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -47,20 +49,20 @@ func DoS(ctx context.Context, c *client.Client, adapters []string) (map[string]b
 	return out, nil
 }
 
-// DoSAdapters returns the firewall adapters DoS protection takes, sorted:
-// the network interfaces DSM has. DSM answers CodeBadParameter to a get for
-// any other adapter (global, vpn, an interface the model lacks), so each is
-// asked on its own.
-func DoSAdapters(ctx context.Context, c *client.Client) ([]string, error) {
+// DoSAdapters returns the firewall adapters DoS protection takes, the network
+// interfaces DSM has, each with whether it is on. DSM answers
+// CodeBadParameter to a get for any other adapter (global, vpn, an interface
+// the model lacks), so each is asked on its own.
+func DoSAdapters(ctx context.Context, c *client.Client) (map[string]bool, error) {
 	names, err := AdapterNames(ctx, c)
 	if err != nil {
 		return nil, err
 	}
 
-	var out []string
+	out := map[string]bool{}
 
 	for _, name := range names {
-		_, err := DoS(ctx, c, []string{name})
+		on, err := DoS(ctx, c, []string{name})
 
 		switch {
 		case client.ErrorCode(err) == CodeBadParameter:
@@ -69,17 +71,17 @@ func DoSAdapters(ctx context.Context, c *client.Client) ([]string, error) {
 			return nil, err
 		}
 
-		out = append(out, name)
+		out[name] = on[name]
 	}
 
 	return out, nil
 }
 
-// SetDoS writes DoS protection for every adapter in want. The Control Panel
+// SetDoS writes DoS protection for the adapters in want. The Control Panel
 // always sends every adapter DSM has.
-func SetDoS(ctx context.Context, c *client.Client, adapters []string, want map[string]bool) error {
-	configs := make([]map[string]any, 0, len(adapters))
-	for _, a := range adapters {
+func SetDoS(ctx context.Context, c *client.Client, want map[string]bool) error {
+	configs := make([]map[string]any, 0, len(want))
+	for _, a := range slices.Sorted(maps.Keys(want)) {
 		configs = append(configs, map[string]any{"adapter": a, "dos_protect_enable": want[a]})
 	}
 

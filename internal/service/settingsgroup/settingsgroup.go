@@ -11,7 +11,6 @@ package settingsgroup
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -19,7 +18,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -31,23 +29,6 @@ import (
 // readBackBudget bounds how long a read-back waits for DSM to show a write,
 // when the Def sets no Budget.
 const readBackBudget = 30 * time.Second
-
-// Values holds settings by attribute name, as Go values: bool, int64,
-// string, or a sorted []string or []int64 for a set. A setting DSM did not
-// return is absent.
-type Values map[string]any
-
-// Kind is the type of a setting's attribute.
-type Kind int
-
-// Bool, Int and String hold one value; StringSet and IntSet hold a set.
-const (
-	Bool Kind = iota + 1
-	Int
-	String
-	StringSet
-	IntSet
-)
 
 // Setting is one Optional and Computed attribute of a setting group.
 type Setting struct {
@@ -62,12 +43,6 @@ type Setting struct {
 type Secret struct {
 	Name        string
 	Description string
-	// SentWith names settings DSM may store against the secret, such as the
-	// account a password belongs to: a change to one of them is refused,
-	// at plan time and again before the write, unless the secret is sent in
-	// the same apply. What DSM does with such a change alone is not known,
-	// and the secret cannot be read back to find out.
-	SentWith []string
 }
 
 func (s Secret) version() string { return s.Name + "_version" }
@@ -88,16 +63,23 @@ type Def struct {
 	Lock string
 	// Budget bounds the read-back; readBackBudget when zero.
 	Budget time.Duration
-	// Read reads the group from DSM.
+	// Read reads the group from DSM. What a write must send back, or a check
+	// must know, besides the settings goes into the snapshot (SetSnapshot).
 	Read func(ctx context.Context, c *client.Client) (Values, error)
+	// Check and Preflight, when set, refuse an apply before anything is sent:
+	// state and the secrets' versions keep what they had, nothing on create.
+	//
+	// Check runs on every apply, also one with nothing to write, and gets
+	// DSM's current settings and every configured one.
+	Check func(current, want Values) error
+	// Preflight runs only before a write that is due, with what Send gets. It
+	// may read more of DSM, such as the names DSM offers, and writes nothing.
+	Preflight func(ctx context.Context, c *client.Client, current, changed Values) error
 	// Send writes changed, the configured settings that differ from current,
 	// and secrets, the secrets to send by name. It is called only when one of
-	// them is not empty.
+	// them is not empty. An error counts as a write DSM may have acted on, so
+	// a refusal belongs in Preflight.
 	Send func(ctx context.Context, c *client.Client, current, changed Values, secrets map[string]string) error
-	// Check, when set, runs before a write with DSM's current settings and the
-	// configured ones; an error stops the apply before anything is sent, also
-	// when DSM already shows the configured settings.
-	Check func(current, want Values) error
 	// Validate, when set, checks the configured settings that are known.
 	Validate func(want Values, diags *diag.Diagnostics)
 }
@@ -128,18 +110,7 @@ func (r *settingsResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	attrs := map[string]schema.Attribute{"id": kit.SettingsIDAttribute(r.def.Group)}
 
 	for _, s := range r.def.Settings {
-		switch s.Kind {
-		case Bool:
-			attrs[s.Name] = schema.BoolAttribute{Description: s.Description, Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{kit.KeepUnset()}}
-		case Int:
-			attrs[s.Name] = schema.Int64Attribute{Description: s.Description, Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{kit.KeepUnset()}}
-		case String:
-			attrs[s.Name] = schema.StringAttribute{Description: s.Description, Optional: true, Computed: true, PlanModifiers: []planmodifier.String{kit.KeepUnset()}}
-		case StringSet:
-			attrs[s.Name] = schema.SetAttribute{Description: s.Description, ElementType: types.StringType, Optional: true, Computed: true, PlanModifiers: []planmodifier.Set{kit.KeepUnset()}}
-		case IntSet:
-			attrs[s.Name] = schema.SetAttribute{Description: s.Description, ElementType: types.Int64Type, Optional: true, Computed: true, PlanModifiers: []planmodifier.Set{kit.KeepUnset()}}
-		}
+		attrs[s.Name] = kinds[s.Kind].attribute(s.Description)
 	}
 
 	for _, s := range r.def.Secrets {
@@ -203,43 +174,13 @@ func (r *settingsResource) ValidateConfig(ctx context.Context, req resource.Vali
 
 // ModifyPlan runs only when an update is due, that is when the plan differs
 // from state: a configured setting changes, or a secret's version does. It
-// refuses a change to a setting a secret is sent with (SentWith) unless the
-// secret's version changes too, and plans every setting the configuration
-// leaves unset as unknown: the apply reads DSM back, and DSM may show another
-// value then, as when one setting changes another, or when DSM changed after
-// the plan. A plan with nothing to do stays empty.
+// plans every setting the configuration leaves unset as unknown: the apply
+// reads DSM back, and DSM may show another value then, as when one setting
+// changes another, or when DSM changed after the plan. A plan with nothing to
+// do stays empty.
 func (r *settingsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
 		return
-	}
-
-	for _, sec := range r.def.Secrets {
-		var planned, prior types.Int64
-
-		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(sec.version()), &planned)...)
-		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root(sec.version()), &prior)...)
-
-		if planned.IsUnknown() || (!planned.IsNull() && !planned.Equal(prior)) {
-			continue
-		}
-
-		for _, name := range sec.SentWith {
-			s, ok := r.setting(name)
-			if !ok {
-				continue
-			}
-
-			configured, d := valueOf(ctx, req.Config.GetAttribute, s)
-			resp.Diagnostics.Append(d...)
-
-			was, d := valueOf(ctx, req.State.GetAttribute, s)
-			resp.Diagnostics.Append(d...)
-
-			if !configured.IsNull() && !configured.IsUnknown() && !configured.Equal(was) {
-				resp.Diagnostics.AddAttributeError(path.Root(name), "Changing "+name+" needs "+sec.Name,
-					sentWithDetail(name, sec))
-			}
-		}
 	}
 
 	for _, s := range r.def.Settings {
@@ -247,69 +188,14 @@ func (r *settingsResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 		resp.Diagnostics.Append(d...)
 
 		if configured.IsNull() {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(s.Name), unknownOf(s))...)
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(s.Name), kinds[s.Kind].unknown)...)
 		}
 	}
-}
-
-func sentWithDetail(name string, sec Secret) string {
-	return "DSM may store " + name + " against " + sec.Name + ", which cannot be read back, so a change to it is sent only " +
-		"together with " + sec.Name + ": set " + sec.Name + " and change " + sec.version() + " in the same apply."
-}
-
-// setting returns the setting named name.
-func (r *settingsResource) setting(name string) (Setting, bool) {
-	for _, s := range r.def.Settings {
-		if s.Name == name {
-			return s, true
-		}
-	}
-
-	return Setting{}, false
 }
 
 // valueOf reads setting s with get, from a configuration, plan or state.
-func valueOf(ctx context.Context, get func(context.Context, path.Path, any) diag.Diagnostics, s Setting) (attr.Value, diag.Diagnostics) {
-	p := path.Root(s.Name)
-
-	switch s.Kind {
-	case Bool:
-		var v types.Bool
-		d := get(ctx, p, &v)
-
-		return v, d
-	case Int:
-		var v types.Int64
-		d := get(ctx, p, &v)
-
-		return v, d
-	case String:
-		var v types.String
-		d := get(ctx, p, &v)
-
-		return v, d
-	default:
-		var v types.Set
-		d := get(ctx, p, &v)
-
-		return v, d
-	}
-}
-
-// unknownOf is an unknown value of setting s's type.
-func unknownOf(s Setting) attr.Value {
-	switch s.Kind {
-	case Bool:
-		return types.BoolUnknown()
-	case Int:
-		return types.Int64Unknown()
-	case String:
-		return types.StringUnknown()
-	case StringSet:
-		return types.SetUnknown(types.StringType)
-	default:
-		return types.SetUnknown(types.Int64Type)
-	}
+func valueOf(ctx context.Context, get getter, s Setting) (attr.Value, diag.Diagnostics) {
+	return kinds[s.Kind].read(ctx, get, path.Root(s.Name))
 }
 
 // configuredSettings reads the settings the configuration sets and knows.
@@ -319,67 +205,19 @@ func configuredSettings(ctx context.Context, config tfsdk.Config, settings []Set
 	want := Values{}
 
 	for _, s := range settings {
-		p := path.Root(s.Name)
+		v, d := valueOf(ctx, config.GetAttribute, s)
+		diags.Append(d...)
 
-		switch s.Kind {
-		case Bool:
-			var v types.Bool
-
-			diags.Append(config.GetAttribute(ctx, p, &v)...)
-
-			if !v.IsNull() && !v.IsUnknown() {
-				want[s.Name] = v.ValueBool()
-			}
-		case Int:
-			var v types.Int64
-
-			diags.Append(config.GetAttribute(ctx, p, &v)...)
-
-			if !v.IsNull() && !v.IsUnknown() {
-				want[s.Name] = v.ValueInt64()
-			}
-		case String:
-			var v types.String
-
-			diags.Append(config.GetAttribute(ctx, p, &v)...)
-
-			if !v.IsNull() && !v.IsUnknown() {
-				want[s.Name] = v.ValueString()
-			}
-		case StringSet, IntSet:
-			var v types.Set
-
-			diags.Append(config.GetAttribute(ctx, p, &v)...)
-
-			if v.IsNull() || v.IsUnknown() || !setKnown(v) {
-				continue
-			}
-
-			if s.Kind == StringSet {
-				items := []string{}
-				diags.Append(v.ElementsAs(ctx, &items, false)...)
-				slices.Sort(items)
-				want[s.Name] = items
-			} else {
-				items := []int64{}
-				diags.Append(v.ElementsAs(ctx, &items, false)...)
-				slices.Sort(items)
-				want[s.Name] = items
-			}
+		if d.HasError() || !known(v) {
+			continue
 		}
+
+		value, d := kinds[s.Kind].toGo(ctx, v)
+		diags.Append(d...)
+		want[s.Name] = value
 	}
 
 	return want, diags
-}
-
-func setKnown(v types.Set) bool {
-	for _, e := range v.Elements() {
-		if e.IsUnknown() {
-			return false
-		}
-	}
-
-	return true
 }
 
 // setState writes the group's settings, as read, and the secrets' versions to
@@ -390,42 +228,8 @@ func (r *settingsResource) setState(ctx context.Context, state *tfsdk.State, v V
 	diags.Append(state.SetAttribute(ctx, path.Root("id"), types.StringValue(r.def.Group))...)
 
 	for _, s := range r.def.Settings {
-		var value attr.Value
-
-		switch s.Kind {
-		case Bool:
-			value = types.BoolNull()
-			if b, ok := v[s.Name].(bool); ok {
-				value = types.BoolValue(b)
-			}
-		case Int:
-			value = types.Int64Null()
-			if n, ok := v[s.Name].(int64); ok {
-				value = types.Int64Value(n)
-			}
-		case String:
-			value = types.StringNull()
-			if str, ok := v[s.Name].(string); ok {
-				value = types.StringValue(str)
-			}
-		case StringSet:
-			value = types.SetNull(types.StringType)
-
-			if items, ok := v[s.Name].([]string); ok {
-				set, d := types.SetValueFrom(ctx, types.StringType, items)
-				diags.Append(d...)
-				value = set
-			}
-		case IntSet:
-			value = types.SetNull(types.Int64Type)
-
-			if items, ok := v[s.Name].([]int64); ok {
-				set, d := types.SetValueFrom(ctx, types.Int64Type, items)
-				diags.Append(d...)
-				value = set
-			}
-		}
-
+		value, d := kinds[s.Kind].toAttr(ctx, v[s.Name])
+		diags.Append(d...)
 		diags.Append(state.SetAttribute(ctx, path.Root(s.Name), value)...)
 	}
 
@@ -443,7 +247,7 @@ func (r *settingsResource) setState(ctx context.Context, state *tfsdk.State, v V
 
 // versionsIn reads the secrets' versions with get: from state, plan or
 // configuration.
-func (r *settingsResource) versionsIn(ctx context.Context, get func(context.Context, path.Path, any) diag.Diagnostics) (map[string]types.Int64, diag.Diagnostics) {
+func (r *settingsResource) versionsIn(ctx context.Context, get getter) (map[string]types.Int64, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
 	out := map[string]types.Int64{}
@@ -472,7 +276,7 @@ func (r *settingsResource) apply(ctx context.Context, config tfsdk.Config, prior
 	want, d := configuredSettings(ctx, config, r.def.Settings)
 	diags.Append(d...)
 
-	newVersions, d := r.versionsIn(ctx, config.GetAttribute)
+	versions, d := r.versionsIn(ctx, config.GetAttribute)
 	diags.Append(d...)
 
 	var priorVersions map[string]types.Int64
@@ -481,85 +285,23 @@ func (r *settingsResource) apply(ctx context.Context, config tfsdk.Config, prior
 		diags.Append(d...)
 	}
 
-	secrets := map[string]string{}
-
-	for _, s := range r.def.Secrets {
-		var value types.String
-
-		diags.Append(config.GetAttribute(ctx, path.Root(s.Name), &value)...)
-
-		priorVersion, had := priorVersions[s.version()]
-		if !value.IsNull() && (!had || !priorVersion.Equal(newVersions[s.version()])) {
-			secrets[s.Name] = value.ValueString()
-		}
-	}
+	secrets, d := r.secretsDue(ctx, config, versions, priorVersions)
+	diags.Append(d...)
 
 	if diags.HasError() {
 		return
 	}
 
-	c := r.data.Client
-	secretsDue, secretsAcknowledged := len(secrets) > 0, false
+	var acknowledged bool
 
-	// refused is why the write was refused before anything was sent. It is
-	// an error even when DSM already shows the configured settings: a secret
-	// due was not sent, or DSM is not in a state the resource manages.
-	var refused error
-
-	w := kit.SettingsWrite[Values]{
-		Kind:   r.def.Kind,
-		Budget: r.budget(),
-		Read:   func(ctx context.Context) (Values, error) { return r.def.Read(ctx, c) },
-		Write: func(ctx context.Context, current Values) (bool, error) {
-			if r.def.Check != nil {
-				if err := r.def.Check(current, want); err != nil {
-					refused = err
-					return false, nil
-				}
-			}
-
-			if err := r.checkSentWith(current, want, secrets); err != nil {
-				refused = err
-				return false, nil
-			}
-
-			changed, differs := kit.MergeSettings(current, want, false)
-			if !differs && !secretsDue {
-				return false, nil
-			}
-
-			if changed == nil {
-				changed = map[string]any{}
-			}
-
-			err := r.def.Send(ctx, c, current, changed, secrets)
-			secretsAcknowledged = secretsDue && err == nil
-
-			return true, err
-		},
-		Shows: func(s Values) bool { return kit.SettingsShow(s, want) },
-	}
-
-	if r.def.Lock != "" {
-		w.Lock = func() func() { return dsm.Serialize(c, r.def.Lock) }
-	}
-
-	last, ok := kit.ApplySettings(ctx, diags, w)
+	last, ok := kit.ApplySettings(ctx, diags, r.settingsWrite(want, secrets, &acknowledged))
 	if !ok {
-		return
-	}
-
-	// Nothing was sent: state keeps what it had (nothing, on create), the
-	// secrets' prior versions included, so the next apply tries again.
-	if refused != nil {
-		kit.AddError(diags, "Writing DSM "+r.def.Kind, refused)
 		return
 	}
 
 	// A secret DSM did not acknowledge keeps its prior version, so the next
 	// apply sends it again.
-	versions := newVersions
-	if secretsDue && !secretsAcknowledged {
+	if len(secrets) > 0 && !acknowledged {
 		versions = priorVersions
 
 		diags.AddError("A write-only setting may not have changed",
@@ -570,25 +312,74 @@ func (r *settingsResource) apply(ctx context.Context, config tfsdk.Config, prior
 	kit.SetSettingsIdentity(ctx, identity, r.def.Group, diags)
 }
 
-// checkSentWith refuses a configured setting that differs from DSM's current
-// one while a secret it is sent with (SentWith) is not sent: the plan-time
-// check cannot see DSM on create, nor a change DSM saw after the plan.
-func (r *settingsResource) checkSentWith(current, want Values, secrets map[string]string) error {
-	for _, sec := range r.def.Secrets {
-		if _, sent := secrets[sec.Name]; sent {
-			continue
-		}
+// secretsDue returns the configured secrets to send, by name: all of them on
+// create, when priorVersions is nil, and later those whose version changes.
+func (r *settingsResource) secretsDue(ctx context.Context, config tfsdk.Config, versions, priorVersions map[string]types.Int64) (map[string]string, diag.Diagnostics) {
+	var diags diag.Diagnostics
 
-		for _, name := range sec.SentWith {
-			v, configured := want[name]
-			if !configured {
-				continue
+	due := map[string]string{}
+
+	for _, s := range r.def.Secrets {
+		var value types.String
+
+		diags.Append(config.GetAttribute(ctx, path.Root(s.Name), &value)...)
+
+		if !value.IsNull() && kit.SecretRotates(versions[s.version()], priorVersions[s.version()]) {
+			due[s.Name] = value.ValueString()
+		}
+	}
+
+	return due, diags
+}
+
+// settingsWrite is the write that makes DSM show want and carries secrets. It
+// sets acknowledged once DSM acknowledged the write.
+func (r *settingsResource) settingsWrite(want Values, secrets map[string]string, acknowledged *bool) kit.SettingsWrite[Values] {
+	c := r.data.Client
+
+	w := kit.SettingsWrite[Values]{
+		Kind:   r.def.Kind,
+		Budget: r.budget(),
+		Read:   func(ctx context.Context) (Values, error) { return r.def.Read(ctx, c) },
+		Write: func(ctx context.Context, current Values) (bool, error) {
+			if r.def.Check != nil {
+				if err := r.def.Check(current, want); err != nil {
+					return false, err
+				}
 			}
 
-			if _, differs := kit.MergeSettings(current, Values{name: v}, false); differs {
-				return kit.Problemf("%s", sentWithDetail(name, sec))
+			changed, differs := kit.MergeSettings(current, want)
+			if !differs && len(secrets) == 0 {
+				return false, nil
 			}
-		}
+
+			if changed == nil {
+				changed = Values{}
+			}
+
+			if err := r.preflight(ctx, current, changed); err != nil {
+				return false, err
+			}
+
+			err := r.def.Send(ctx, c, current, changed, secrets)
+			*acknowledged = err == nil
+
+			return true, err
+		},
+		Shows: func(s Values) bool { return kit.SettingsShow(s, want) },
+	}
+
+	if r.def.Lock != "" {
+		w.Lock = func() func() { return dsm.Serialize(c, r.def.Lock) }
+	}
+
+	return w
+}
+
+// preflight is why a write that is due must not be sent, or nil.
+func (r *settingsResource) preflight(ctx context.Context, current, changed Values) error {
+	if r.def.Preflight != nil {
+		return r.def.Preflight(ctx, r.data.Client, current, changed)
 	}
 
 	return nil
@@ -626,48 +417,4 @@ func (r *settingsResource) Delete(context.Context, resource.DeleteRequest, *reso
 
 func (r *settingsResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	kit.ImportSettings(ctx, r.def.Group, req, resp)
-}
-
-// BoolValue, IntValue and StringValue copy a field DSM returned into v.
-func BoolValue(v Values, name string, p *bool) {
-	if p != nil {
-		v[name] = *p
-	}
-}
-
-func IntValue(v Values, name string, p *int64) {
-	if p != nil {
-		v[name] = *p
-	}
-}
-
-func StringValue(v Values, name string, p *string) {
-	if p != nil {
-		v[name] = *p
-	}
-}
-
-// BoolOf, IntOf and StringOf return a pointer to the setting in v, or nil.
-func BoolOf(v Values, name string) *bool {
-	if b, ok := v[name].(bool); ok {
-		return &b
-	}
-
-	return nil
-}
-
-func IntOf(v Values, name string) *int64 {
-	if n, ok := v[name].(int64); ok {
-		return &n
-	}
-
-	return nil
-}
-
-func StringOf(v Values, name string) *string {
-	if s, ok := v[name].(string); ok {
-		return &s
-	}
-
-	return nil
 }

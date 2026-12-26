@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"strings"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -12,74 +13,82 @@ import (
 // to a user create that overlaps another.
 const AccountsLock = "local accounts"
 
-// Flags are the account settings create and set carry only when the caller
+// Account is what a create or set writes to a user besides its name.
+type Account struct {
+	// Password is left out of a set while it is zero, so DSM keeps the
+	// current one.
+	Password    client.Secret
+	Description string
+	Email       string
+	Settings    AccountSettings
+}
+
+// AccountSettings are the fields create and set carry only when the caller
 // manages them; a nil field is left out, so DSM keeps (or, on create,
 // defaults) it.
-type Flags struct {
+type AccountSettings struct {
 	// Expired is "normal", "now" (disabled) or a date "Y/n/j".
 	Expired              *string
 	CannotChangePassword *bool
 	PasswordNeverExpires *bool
 }
 
-func (f Flags) add(p client.Params) {
-	if f.Expired != nil {
-		p["expired"] = *f.Expired
+func (s AccountSettings) add(p client.Params) {
+	if s.Expired != nil {
+		p["expired"] = *s.Expired
 	}
 
-	if f.CannotChangePassword != nil {
-		p["cannot_chg_passwd"] = *f.CannotChangePassword
+	if s.CannotChangePassword != nil {
+		p["cannot_chg_passwd"] = *s.CannotChangePassword
 	}
 
-	if f.PasswordNeverExpires != nil {
-		p["passwd_never_expire"] = *f.PasswordNeverExpires
+	if s.PasswordNeverExpires != nil {
+		p["passwd_never_expire"] = *s.PasswordNeverExpires
 	}
 }
 
 // Create creates a local user. It never asks DSM to mail the password.
-func Create(ctx context.Context, c *client.Client, name string, password client.Secret, description, email string) error {
-	return CreateWith(ctx, c, name, password, description, email, Flags{})
-}
-
-// CreateWith creates a local user with the account settings in flags.
-func CreateWith(ctx context.Context, c *client.Client, name string, password client.Secret, description, email string, flags Flags) error {
+func Create(ctx context.Context, c *client.Client, name string, a Account) error {
 	p := client.Params{
 		"name":        name,
-		"password":    password,
-		"description": description,
-		"email":       email,
+		"password":    a.Password,
+		"description": a.Description,
+		"email":       a.Email,
 	}
-	flags.add(p)
+	a.Settings.add(p)
 
 	defer dsm.Serialize(c, AccountsLock)()
 
 	return c.Call(ctx, MethodCreate, p, nil)
 }
 
-// Set writes a user's description and email, and its password when password
-// is not zero. Without a password the request carries no password key, so the
-// current password stays.
-func Set(ctx context.Context, c *client.Client, name string, password client.Secret, description, email string) error {
-	return SetWith(ctx, c, name, password, description, email, Flags{})
-}
-
-// SetWith is Set with the account settings in flags.
-func SetWith(ctx context.Context, c *client.Client, name string, password client.Secret, description, email string, flags Flags) error {
+// Set writes a user's description and email, and the password and account
+// settings a carries. Once DSM acknowledged a new password for the account the
+// provider signs in with, c uses it.
+func Set(ctx context.Context, c *client.Client, name string, a Account) error {
 	p := client.Params{
 		"name":        name,
-		"description": description,
-		"email":       email,
+		"description": a.Description,
+		"email":       a.Email,
 	}
 
-	if !password.IsZero() {
-		p["password"] = password
+	if !a.Password.IsZero() {
+		p["password"] = a.Password
 	}
 
-	flags.add(p)
+	a.Settings.add(p)
 
 	defer dsm.Serialize(c, AccountsLock)()
 
-	return c.Call(ctx, MethodSet, p, nil)
+	if err := c.Call(ctx, MethodSet, p, nil); err != nil {
+		return err
+	}
+
+	if !a.Password.IsZero() && strings.EqualFold(name, c.Username()) {
+		c.AdoptPassword(a.Password)
+	}
+
+	return nil
 }
 
 // Delete deletes a local user.

@@ -42,15 +42,17 @@ func (f *Fake) sharing(w http.ResponseWriter, key string, form url.Values) {
 
 		n, found := f.node(paths[0])
 		if !found {
-			replyFail(w, codeFileNotFound)
+			code := codeFileNotFound
+			if f.inShare(paths[0]) {
+				code = codeNoPrivilege
+			}
+
+			replyFail(w, code)
+
 			return
 		}
 
-		x.nextLink++
-		id := "fakeLink" + strconv.Itoa(x.nextLink)
-		l := map[string]any{"id": id, "path": paths[0], "isFolder": n.dir, "protect_type": "none", "protect_users": []string{}, "protect_groups": []string{}}
-		f.applyLink(l, form)
-		x.links = append(x.links, l)
+		l := f.addLink(paths[0], n.dir, form)
 
 		replyOK(w, map[string]any{"has_folder": n.dir, "links": []map[string]any{f.linkView(l)}})
 	case "SYNO.FileStation.Sharing.edit":
@@ -90,6 +92,21 @@ func (f *Fake) sharing(w http.ResponseWriter, key string, form url.Values) {
 	}
 }
 
+// addLink makes a link to p with form's settings. Callers hold f.mu.
+func (f *Fake) addLink(p string, isFolder bool, form url.Values) map[string]any {
+	x := f.fsx()
+	x.nextLink++
+
+	l := map[string]any{
+		"id": "fakeLink" + strconv.Itoa(x.nextLink), "path": p, "isFolder": isFolder,
+		"protect_type": "none", "protect_users": []string{}, "protect_groups": []string{},
+	}
+	f.applyLink(l, form)
+	x.links = append(x.links, l)
+
+	return l
+}
+
 // applyLink writes a create's or edit's settings into l: protection kept
 // when not given, dates and access limit reset. Callers hold f.mu.
 func (f *Fake) applyLink(l map[string]any, form url.Values) {
@@ -107,7 +124,7 @@ func (f *Fake) applyLink(l map[string]any, form url.Values) {
 	}
 
 	if _, ok := form["expire_at"]; ok {
-		f.t.Errorf("dsmfake: Sharing with expire_at; the provider sends date_expired")
+		f.neverSent("Sharing with expire_at; the provider sends date_expired")
 	}
 
 	date := func(key string) string {
@@ -116,7 +133,12 @@ func (f *Fake) applyLink(l map[string]any, form url.Values) {
 	}
 
 	l["date_available"], l["date_expired"] = date("date_available"), date("date_expired")
+	// DSM turns a limit it cannot hold into none.
 	times, _ := jsonValue[int](form, "expire_times")
+	if times > 9999 {
+		times = 0
+	}
+
 	l["expire_times"] = times
 
 	if pw, ok := jsonValue[string](form, "password"); ok {
@@ -192,6 +214,20 @@ func (f *Fake) RemoveLink(id string) {
 
 	x := f.fsx()
 	x.links = slices.DeleteFunc(x.links, func(l map[string]any) bool { return l["id"] == id })
+}
+
+// AddLink adds an unprotected sharing link to p, as someone working in DSM
+// would.
+func (f *Fake) AddLink(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	n, found := f.node(p)
+	if !found {
+		f.t.Fatalf("dsmfake: nothing to share at %s", p)
+	}
+
+	f.addLink(p, n.dir, url.Values{})
 }
 
 // SetLinkProtection changes the link id's protection, as an edit in DSM

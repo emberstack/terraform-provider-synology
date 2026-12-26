@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmnotification "github.com/emberstack/terraform-provider-synology/internal/dsm/notification"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -31,24 +32,25 @@ const webhookKind = "notification webhook"
 
 var (
 	webhookTypes   = []string{"custom", "chat", "teams"}
-	webhookMethods = []string{"post", "get"}
-	contentTypes   = []string{"application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/xml"}
+	webhookMethods = []string{"post", "get", "put"}
+	// contentTypes are the ones DSM's form offers; DSM stores others too.
+	contentTypes = []string{"application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/xml"}
 )
 
 var (
-	_ resource.ResourceWithConfigure      = (*webhookResource)(nil)
-	_ resource.ResourceWithIdentity       = (*webhookResource)(nil)
-	_ resource.ResourceWithImportState    = (*webhookResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*webhookResource)(nil)
+	_ resource.ResourceWithConfigure      = (*notificationWebhookResource)(nil)
+	_ resource.ResourceWithIdentity       = (*notificationWebhookResource)(nil)
+	_ resource.ResourceWithImportState    = (*notificationWebhookResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*notificationWebhookResource)(nil)
 )
 
 // NewNotificationWebhookResource returns the synology_notification_webhook
 // resource.
 func NewNotificationWebhookResource() resource.Resource {
-	return &webhookResource{}
+	return &notificationWebhookResource{}
 }
 
-type webhookResource struct {
+type notificationWebhookResource struct {
 	data *kit.ProviderData
 }
 
@@ -68,11 +70,7 @@ type webhookModel struct {
 	DefaultLang    types.Bool   `tfsdk:"use_default_language"`
 }
 
-type idIdentityModel struct {
-	ID types.String `tfsdk:"id"`
-}
-
-func (r *webhookResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *notificationWebhookResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_notification_webhook"
 }
 
@@ -85,16 +83,16 @@ func quoted(items []string) string {
 	return strings.Join(out, ", ")
 }
 
-func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *notificationWebhookResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A webhook DSM sends notifications to (Control Panel > Notification > Webhooks): a URL it calls with each message. " +
-			"The URL and headers often carry a token, so they are write-only; DSM's copy is never read into state, and a change made in DSM " +
-			"is not detected. SMS and LINE webhooks are not managed. The provider never sends a test message. " +
+			"The URL and headers often carry a token, so they are write-only; DSM's copy is never read into state, and a change made to them " +
+			"in DSM is not detected. SMS and LINE webhooks are not managed. The provider never sends a test message. " +
 			"Creating a webhook whose name DSM already lists is refused: import it instead, by its id. The webhook is bound to " +
 			"DSM's id and its name: a webhook under the id with another name, one renamed in DSM included, is refused as replaced " +
 			"outside Terraform and never changed or deleted. An import binds to whatever DSM holds under the id. " +
 			"A write DSM answers with an error is an error, even when the readable settings read back as configured; " +
-			"state keeps the prior `url_wo_version` and `body`, so the next apply sends the URL, headers and body again.",
+			"state keeps the prior `url_wo_version`, so the next apply sends the URL and headers again.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "DSM's id of the webhook, a number.",
@@ -103,7 +101,7 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"name": schema.StringAttribute{Description: "The webhook's name, as DSM lists it.", Required: true},
 			"type": schema.StringAttribute{
-				Description: "The kind of service: `custom`, `chat` (Google Chat) or `teams` (Microsoft Teams). Defaults to `custom`. Changing it replaces the webhook.",
+				Description: "The kind of service: `custom`, `chat` or `teams` (Microsoft Teams). Defaults to `custom`. Changing it replaces the webhook.",
 				Optional:    true, Computed: true, Default: stringdefault.StaticString("custom"),
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -121,20 +119,20 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				ElementType: types.StringType, Optional: true, WriteOnly: true, Sensitive: true,
 			},
 			"method": schema.StringAttribute{
-				Description: "The HTTP method: `post` (the default) or `get`.",
+				Description: "The HTTP method: `post` (the default), `get` or `put`; DSM's UI does not offer `put`.",
 				Optional:    true, Computed: true, Default: stringdefault.StaticString("post"),
 			},
 			"content_type": schema.StringAttribute{
-				Description: "The body's content type for `post`: " + quoted(contentTypes) + ". Defaults to `application/json`. " +
+				Description: "The body's content type, unless `method` is `get`: DSM's UI offers " + quoted(contentTypes) + ". Defaults to `application/json`. " +
 					"For a `get`, it is not read back from DSM's headers.",
 				Optional: true, Computed: true, Default: stringdefault.StaticString("application/json"),
 			},
 			"body": schema.StringAttribute{
-				Description: "The request body for `post`. DSM replaces `@@TEXT@@` with the message. Defaults to empty. " +
-					"DSM's copy may carry a token, so it is not read into state: after an import, state holds an empty body until an " +
-					"apply sends the configured one. When an update DSM acknowledged reads back another body than the one sent, the " +
-					"apply fails, state takes the body DSM shows (the only time it is read into state), and the next plan sends the " +
-					"configured body again.",
+				Description: "The request body, unless `method` is `get`. DSM replaces `@@TEXT@@` with the message. Defaults to empty. " +
+					"It is read from DSM and shown in plans and state like any other setting, so keep a token in `url_wo` or " +
+					"`headers_wo` instead. A `get` sends no body, and then it is not read back. For a webhook that has a body in DSM, " +
+					"such as an imported one, set it before the next apply, and before upgrading from v0.5.0 or older, which did not read " +
+					"it: left unset, the apply empties DSM's body.",
 				Optional: true, Computed: true, Default: stringdefault.StaticString(""),
 			},
 			"rule_template_id": schema.Int64Attribute{
@@ -157,7 +155,7 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	}
 }
 
-func (r *webhookResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *notificationWebhookResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"id": identityschema.StringAttribute{Description: "DSM's id of the webhook.", RequiredForImport: true},
@@ -165,19 +163,13 @@ func (r *webhookResource) IdentitySchema(_ context.Context, _ resource.IdentityS
 	}
 }
 
-func (r *webhookResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *notificationWebhookResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func oneOf(diags *diag.Diagnostics, v types.String, name string, allowed []string) {
-	if !v.IsNull() && !v.IsUnknown() && !slices.Contains(allowed, v.ValueString()) {
-		diags.AddAttributeError(path.Root(name), "Invalid "+name, name+" must be one of "+quoted(allowed)+".")
-	}
-}
-
-func (r *webhookResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *notificationWebhookResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config webhookModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -185,23 +177,26 @@ func (r *webhookResource) ValidateConfig(ctx context.Context, req resource.Valid
 		return
 	}
 
-	oneOf(&resp.Diagnostics, config.Type, "type", webhookTypes)
-	oneOf(&resp.Diagnostics, config.Method, "method", webhookMethods)
-	oneOf(&resp.Diagnostics, config.ContentType, "content_type", contentTypes)
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("type"), kit.StringPtr(config.Type), webhookTypes...)
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("method"), kit.StringPtr(config.Method), webhookMethods...)
 
-	if !config.URL.IsNull() && !config.URL.IsUnknown() {
+	if v := config.ContentType; kit.Known(v) && (v.ValueString() == "" || strings.ContainsAny(v.ValueString(), "\r\n")) {
+		resp.Diagnostics.AddAttributeError(path.Root("content_type"), "Invalid content type", "content_type must not be empty or hold a line break.")
+	}
+
+	if kit.Known(config.URL) {
 		// The URL is a secret: the message never quotes it.
 		if u, err := url.Parse(config.URL.ValueString()); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			resp.Diagnostics.AddAttributeError(path.Root("url_wo"), "Invalid URL", "url_wo must be an http or https URL.")
 		}
 	}
 
-	if n := config.Interval; !n.IsNull() && !n.IsUnknown() && n.ValueInt64() < 0 {
+	if n := config.Interval; kit.Known(n) && n.ValueInt64() < 0 {
 		resp.Diagnostics.AddAttributeError(path.Root("interval_minutes"), "Invalid interval", "interval_minutes must not be negative.")
 	}
 
-	// A post carries content_type as its Content-Type header already.
-	post := config.Method.IsNull() || (!config.Method.IsUnknown() && config.Method.ValueString() == "post")
+	// A method other than get carries content_type as its Content-Type header already.
+	hasBody := config.Method.IsNull() || (!config.Method.IsUnknown() && config.Method.ValueString() != "get")
 
 	for name, v := range config.Headers.Elements() {
 		s, ok := v.(types.String)
@@ -210,9 +205,9 @@ func (r *webhookResource) ValidateConfig(ctx context.Context, req resource.Valid
 				"A header name must not be empty or hold a colon or a line break, and a value must not hold a line break.")
 		}
 
-		if post && strings.EqualFold(strings.TrimSpace(name), "Content-Type") {
+		if hasBody && strings.EqualFold(strings.TrimSpace(name), "Content-Type") {
 			resp.Diagnostics.AddAttributeError(path.Root("headers_wo"), "Content-Type header",
-				"A post sends content_type as its Content-Type header: set content_type instead of a Content-Type header.")
+				"A webhook with a body sends content_type as its Content-Type header: set content_type instead of a Content-Type header.")
 		}
 	}
 }
@@ -254,7 +249,7 @@ func webhookShows(h dsmnotification.Webhook, s dsmnotification.WebhookSpec) bool
 
 	return h.Name == s.Name && eqS(h.Type, s.Type) && eqS(h.Method, s.Method) && eqI(h.TemplateID, s.TemplateID) &&
 		eqI(h.Interval, s.Interval) && eqS(h.Prefix, s.Prefix) && h.DefaultLang != nil && *h.DefaultLang == s.DefaultLang &&
-		(s.Method != "post" || eqS(h.ContentType, s.ContentType)) && eqS(h.Body, s.SentBody())
+		(s.Method == "get" || eqS(h.ContentType, s.ContentType)) && eqS(h.Body, s.SentBody())
 }
 
 // webhookReplaced explains why DSM's webhook under the id in state is not the
@@ -264,26 +259,16 @@ func webhookShows(h dsmnotification.Webhook, s dsmnotification.WebhookSpec) bool
 // changes nor deletes it. A name that is null, as after an import, binds to
 // whatever DSM holds.
 func webhookReplaced(state webhookModel, h dsmnotification.Webhook) string {
-	if state.Name.IsNull() || state.Name.IsUnknown() || h.Name == state.Name.ValueString() {
+	if !kit.Known(state.Name) || h.Name == state.Name.ValueString() {
 		return ""
 	}
 
 	return replacedByName("webhook", h.ID, h.Name, state.Name.ValueString())
 }
 
-// replacedByName explains a notification object whose name in DSM differs
-// from the one in state.
-func replacedByName(what string, id int64, inDSM, inState string) string {
-	return fmt.Sprintf("DSM's %s with id %d is named %q, but state has %q. The provider cannot tell a %s renamed in DSM from "+
-		"another one, so it will not change or delete it. Rename it back in DSM if it is the one Terraform manages; otherwise "+
-		"forget it with a removed block (lifecycle { destroy = false }) and import or create the %s again.", what, id, inDSM, inState, what, what)
-}
-
-// setWebhookState writes what DSM shows to state; the write-only values and
-// the body, which may carry a token and is not read into state, come from
-// prior. Only an update whose read-back shows another body than the one sent
-// puts DSM's body into prior, so the drift shows. DSM's content type is read
-// back only for a post, as DSM's form reads it: a get sends no body.
+// setWebhookState writes what DSM shows to state; the version of the
+// write-only values comes from prior. A get sends neither a body nor its
+// content type, so for one both come from prior too.
 func setWebhookState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, h dsmnotification.Webhook, prior webhookModel, diags *diag.Diagnostics) {
 	m := webhookModel{
 		ID:             types.StringValue(strconv.FormatInt(h.ID, 10)),
@@ -301,15 +286,19 @@ func setWebhookState(ctx context.Context, state *tfsdk.State, identity *tfsdk.Re
 		DefaultLang:    types.BoolPointerValue(h.DefaultLang),
 	}
 
-	if h.ContentType != nil && h.Method != nil && *h.Method == "post" {
-		m.ContentType = types.StringValue(*h.ContentType)
+	if h.Method != nil && *h.Method != "get" {
+		m.Body = types.StringPointerValue(h.Body)
+
+		if h.ContentType != nil {
+			m.ContentType = types.StringValue(*h.ContentType)
+		}
 	}
 
-	if m.ContentType.IsNull() || m.ContentType.IsUnknown() {
+	if !kit.Known(m.ContentType) {
 		m.ContentType = types.StringValue("application/json")
 	}
 
-	if m.Body.IsNull() || m.Body.IsUnknown() {
+	if !kit.Known(m.Body) {
 		m.Body = types.StringValue("")
 	}
 
@@ -329,7 +318,7 @@ func findWebhookNamed(hooks []dsmnotification.Webhook, name string) (dsmnotifica
 	return hooks[i], true
 }
 
-func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *notificationWebhookResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan, config webhookModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -341,6 +330,8 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 
 	c := r.data.Client
+
+	defer dsm.Serialize(c, dsmnotification.WebhooksLock)()
 
 	hooks, err := dsmnotification.ListWebhooks(ctx, c)
 	if err != nil {
@@ -399,12 +390,7 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 }
 
-func parseID(id string) (int64, bool) {
-	n, err := strconv.ParseInt(id, 10, 64)
-	return n, err == nil && n >= 0
-}
-
-func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *notificationWebhookResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state webhookModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -437,7 +423,7 @@ func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, re
 	setWebhookState(ctx, &resp.State, resp.Identity, h, state, &resp.Diagnostics)
 }
 
-func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *notificationWebhookResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, config, state webhookModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -452,6 +438,8 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	c := r.data.Client
 	id, _ := parseID(state.ID.ValueString())
+
+	defer dsm.Serialize(c, dsmnotification.WebhooksLock)()
 
 	hooks, err := dsmnotification.ListWebhooks(ctx, c)
 	if err != nil {
@@ -479,11 +467,10 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
-	// DSM's list cannot show the URL or the headers, which are write-only.
-	// A write DSM answered with an error may or may not have changed them,
-	// so it is an error even when the rest reads back as configured: state
-	// keeps the prior url_wo_version and body, and the next apply sends them
-	// again.
+	// The URL and the headers are write-only and never read back. A write DSM
+	// answered with an error may or may not have changed them, so it is an
+	// error even when the rest reads back as configured: state keeps the prior
+	// url_wo_version, and the next apply sends them again.
 	if writeErr := dsmnotification.SetWebhook(ctx, c, id, s); writeErr != nil {
 		kit.AddError(&resp.Diagnostics, "Updating DSM "+webhookKind, writeErr)
 
@@ -513,24 +500,11 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 	})
 
 	if last != nil {
-		// Read keeps the body in state, so a body DSM did not keep would
-		// never show as drift: state takes the one DSM shows, and the next
-		// plan sends the configured one again. The URL write returned no
-		// error, so its version is kept.
-		prior := plan
-		if last.Body == nil || *last.Body != s.SentBody() {
-			prior.Body = types.StringPointerValue(last.Body)
-
-			resp.Diagnostics.AddAttributeError(path.Root("body"), "DSM did not keep the webhook body",
-				"DSM shows a different body from the one sent. State holds the body DSM shows, so the next plan shows the change "+
-					"and the next apply sends the configured body again.")
-		}
-
-		setWebhookState(ctx, &resp.State, resp.Identity, *last, prior, &resp.Diagnostics)
+		setWebhookState(ctx, &resp.State, resp.Identity, *last, plan, &resp.Diagnostics)
 	}
 }
 
-func (r *webhookResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *notificationWebhookResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state webhookModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -568,30 +542,6 @@ func (r *webhookResource) Delete(ctx context.Context, req resource.DeleteRequest
 	})
 }
 
-func (r *webhookResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *notificationWebhookResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	importByID(ctx, "a webhook", req, resp)
-}
-
-// importByID imports a resource whose identity and import ID are DSM's
-// numeric id.
-func importByID(ctx context.Context, what string, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	id := req.ID
-
-	if id == "" && req.Identity != nil {
-		var identity idIdentityModel
-
-		resp.Diagnostics.Append(req.Identity.Get(ctx, &identity)...)
-		id = identity.ID.ValueString()
-	}
-
-	if _, ok := parseID(id); !ok {
-		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("Import %s by its id, a number; got %q.", what, id))
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), types.StringValue(id))...)
-
-	if resp.Identity != nil {
-		resp.Diagnostics.Append(resp.Identity.Set(ctx, idIdentityModel{ID: types.StringValue(id)})...)
-	}
 }

@@ -84,8 +84,9 @@ var (
 // call named and otherwise ignoring it; its schedule carries version 4,
 // which the UI never sends back. create and set v4 send the whole task and
 // answer {id}; set honours enable and renames in place. DSM validates the
-// owner only: it stores any schedule numbers, and a script far over the UI's
-// 8192 characters made a task disappear. delete and run v2 name tasks by
+// owner, and that a monthly schedule names a week: it stores any schedule
+// numbers, but raises the last hour of a repeat to the first hour, and loses a
+// script longer than 8192 bytes, or its whole task. delete and run v2 name tasks by
 // {id, real_owner}, with real_owner optional, and answer without data. Ids
 // are reused: a new task gets the id of a deleted one. Names need not be
 // unique. A task whose owner is root is created and set through .Root with a

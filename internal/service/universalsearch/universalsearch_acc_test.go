@@ -85,12 +85,7 @@ func TestAccUniversalSearch(t *testing.T) {
 	}
 
 	acctest.SettingsSnapshot(t, read, func(ctx context.Context, s dsmuniversalsearch.Settings) error {
-		now, err := dsmuniversalsearch.GetSettings(ctx, c)
-		if err != nil {
-			return err
-		}
-
-		return dsmuniversalsearch.SetSettings(ctx, c, s, now)
+		return dsmuniversalsearch.SetSettings(ctx, c, s)
 	})
 
 	before, err := read(context.Background())

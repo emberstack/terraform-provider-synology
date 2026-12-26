@@ -3,18 +3,18 @@
 page_title: "synology_media_indexing_folders Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The media folders the Indexing Service indexes for photo, music and video apps (Control Panel > Indexing Service > Indexed Folder). Authoritative: a folder the configuration does not list is no longer indexed, except the default folders DSM and packages index by themselves, which are kept as DSM lists them; listing one is refused. Creating the resource while DSM indexes folders the configuration does not list is refused, because the plan could not show their removal: import it instead. An apply that finds the folders changed in DSM since the plan stops. Import with the ID media_indexing_folders. Destroying the resource leaves the folders indexed.
+  The media folders the Indexing Service indexes for photo, music and video apps (Control Panel > Indexing Service > Indexed Folder). Authoritative: a folder the configuration does not list is no longer indexed, except the default folders DSM and packages index by themselves. Those are kept as DSM lists them and not shown, unless the configuration lists one: then its name and media types are managed too, until it is left out again. Creating the resource while DSM indexes other folders the configuration does not list is refused, because the plan could not show their removal: import it instead. An apply that finds the folders changed in DSM since the plan stops. Import with the ID media_indexing_folders. Destroying the resource leaves the folders indexed.
 ---
 
 # synology_media_indexing_folders (Resource)
 
-The media folders the Indexing Service indexes for photo, music and video apps (Control Panel > Indexing Service > Indexed Folder). Authoritative: a folder the configuration does not list is no longer indexed, except the default folders DSM and packages index by themselves, which are kept as DSM lists them; listing one is refused. Creating the resource while DSM indexes folders the configuration does not list is refused, because the plan could not show their removal: import it instead. An apply that finds the folders changed in DSM since the plan stops. Import with the ID `media_indexing_folders`. Destroying the resource leaves the folders indexed.
+The media folders the Indexing Service indexes for photo, music and video apps (Control Panel > Indexing Service > Indexed Folder). Authoritative: a folder the configuration does not list is no longer indexed, except the default folders DSM and packages index by themselves. Those are kept as DSM lists them and not shown, unless the configuration lists one: then its name and media types are managed too, until it is left out again. Creating the resource while DSM indexes other folders the configuration does not list is refused, because the plan could not show their removal: import it instead. An apply that finds the folders changed in DSM since the plan stops. Import with the ID `media_indexing_folders`. Destroying the resource leaves the folders indexed.
 
 ## Example Usage
 
 ```terraform
 # Authoritative: DSM stops indexing any other folder, except its default
-# folders.
+# folders, which it keeps as they are unless they are listed here.
 resource "synology_media_indexing_folders" "this" {
   folders = [
     {
@@ -33,7 +33,7 @@ resource "synology_media_indexing_folders" "this" {
 
 ### Required
 
-- `folders` (Attributes Set) The indexed folders, default folders left out. (see [below for nested schema](#nestedatt--folders))
+- `folders` (Attributes Set) The indexed folders. A default folder of DSM or a package may be listed or left out. (see [below for nested schema](#nestedatt--folders))
 
 ### Read-Only
 

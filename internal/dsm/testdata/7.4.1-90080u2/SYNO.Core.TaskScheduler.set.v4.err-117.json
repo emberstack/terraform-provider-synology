@@ -1,0 +1,29 @@
+{
+  "api": "SYNO.Core.TaskScheduler",
+  "error_code": 117,
+  "http_status": 200,
+  "method": "set",
+  "request_keys": [
+    "_sid",
+    "api",
+    "enable",
+    "extra",
+    "id",
+    "method",
+    "name",
+    "owner",
+    "real_owner",
+    "schedule",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "msg": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 4
+}

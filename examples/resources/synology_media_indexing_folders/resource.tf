@@ -1,5 +1,5 @@
 # Authoritative: DSM stops indexing any other folder, except its default
-# folders.
+# folders, which it keeps as they are unless they are listed here.
 resource "synology_media_indexing_folders" "this" {
   folders = [
     {

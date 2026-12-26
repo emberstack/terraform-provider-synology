@@ -3,12 +3,12 @@
 page_title: "synology_appportal_access_control_profile Resource - Synology DSM"
 subcategory: ""
 description: |-
-  An access control profile of DSM's Login Portal (Control Panel > Login Portal > Advanced > Access Control Profile): an ordered list of addresses to allow or deny, which reverse proxy rules refer to. DSM applies the rules top to bottom; a client no rule matches is allowed. Creating refuses a name another profile has (import it instead). DSM deletes a profile rules still refer to and leaves them pointing at nothing, so the provider refuses to delete a profile a reverse proxy rule or an application uses, and names them.
+  An access control profile of DSM's Login Portal (Control Panel > Login Portal > Advanced > Access Control Profile): an ordered list of addresses to allow or deny, which reverse proxy rules refer to. DSM applies the rules top to bottom; a client no rule matches is allowed. A name another profile has is refused (import that profile instead), so handing a name from one managed profile to another takes two applies. DSM deletes a profile that is still used and leaves its users without access control, so the provider refuses to delete a profile a reverse proxy rule or an application uses, and names them.
 ---
 
 # synology_appportal_access_control_profile (Resource)
 
-An access control profile of DSM's Login Portal (Control Panel > Login Portal > Advanced > Access Control Profile): an ordered list of addresses to allow or deny, which reverse proxy rules refer to. DSM applies the rules top to bottom; a client no rule matches is allowed. Creating refuses a name another profile has (import it instead). DSM deletes a profile rules still refer to and leaves them pointing at nothing, so the provider refuses to delete a profile a reverse proxy rule or an application uses, and names them.
+An access control profile of DSM's Login Portal (Control Panel > Login Portal > Advanced > Access Control Profile): an ordered list of addresses to allow or deny, which reverse proxy rules refer to. DSM applies the rules top to bottom; a client no rule matches is allowed. A name another profile has is refused (import that profile instead), so handing a name from one managed profile to another takes two applies. DSM deletes a profile that is still used and leaves its users without access control, so the provider refuses to delete a profile a reverse proxy rule or an application uses, and names them.
 
 ## Example Usage
 

@@ -18,6 +18,7 @@ package dsmfake
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -99,21 +100,18 @@ func familyState[T any](f *Fake, key string, init func() *T) *T {
 	return s
 }
 
-// Fake is a running fake DSM. Configure it before the code under test calls it.
+// Fake is a running fake DSM. Set its exported fields before the code under
+// test calls it; the methods may be called at any time.
 type Fake struct {
 	Server *httptest.Server
 
+	// Username and Password sign in. A password the user table holds for
+	// Username, from a user write or SetUserPassword, replaces Password.
 	Username string
 	Password string
 
-	// APIs is what SYNO.API.Info reports.
+	// APIs is what SYNO.API.Info reports. SetAPI changes an entry.
 	APIs map[string]API
-
-	// LoginCode, when set, makes every login fail with this DSM code.
-	LoginCode int
-
-	// RedirectTo, when set, answers every request with a 307 to this URL.
-	RedirectTo string
 
 	// Shares, Users and Groups are DSM's objects. New seeds the users and
 	// groups every DSM has; a test may replace them.
@@ -135,6 +133,10 @@ type Fake struct {
 	failOnce  map[string][]int
 	failAfter map[string]int
 	ignore    map[string]bool
+	loseReply map[string]bool
+	hooks     []*readHook
+	loginCode int
+	redirect  string
 	passwords map[string]string
 	// perms holds explicit permissions: share, then principal type, then
 	// name, to access ("read_only", "read_write" or "deny").
@@ -170,6 +172,7 @@ func New(t testing.TB) *Fake {
 		failOnce:  map[string][]int{},
 		failAfter: map[string]int{},
 		ignore:    map[string]bool{},
+		loseReply: map[string]bool{},
 		passwords: map[string]string{},
 		perms:     map[string]map[string]map[string]string{},
 		custom:    map[string]bool{},
@@ -196,6 +199,31 @@ func New(t testing.TB) *Fake {
 // URL is the fake's HTTPS origin.
 func (f *Fake) URL() string {
 	return f.Server.URL
+}
+
+// SetLoginCode makes every sign-in fail with this DSM code; 0 ends that.
+func (f *Fake) SetLoginCode(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.loginCode = code
+}
+
+// SetRedirect answers every request with a 307 to target; "" ends that.
+func (f *Fake) SetRedirect(target string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.redirect = target
+}
+
+// SetAPI changes what the API list reports for name, or adds it. An API needs
+// a handler too to be answered: see AddAPI.
+func (f *Fake) SetAPI(name string, api API) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.APIs[name] = api
 }
 
 // Logins counts successful and failed login requests.
@@ -240,6 +268,49 @@ func (f *Fake) FailAfterOnce(apiMethod string, code int) {
 	f.failAfter[apiMethod] = code
 }
 
+// LoseReplyOnce makes the next request to api.method, an upload too, do its
+// work and then close the connection without an answer, as when the network
+// fails between DSM acting and its reply arriving.
+func (f *Fake) LoseReplyOnce(apiMethod string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.loseReply[apiMethod] = true
+}
+
+// injected is what a test queued for one request.
+type injected struct {
+	// code fails the request before it does anything, and after once it is done.
+	code, after int
+	// ignore answers success without doing anything.
+	ignore bool
+	// loseReply closes the connection once the request is done.
+	loseReply bool
+}
+
+// takeInjected takes what is queued for the next request to key, in the session
+// sid: a request that fails outright leaves the rest for the one after, and one
+// that fails with a session code ends its session.
+func (f *Fake) takeInjected(key, sid string) injected {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if code := f.popFailure(key); code != 0 {
+		if code == 106 || code == 107 || code == 119 {
+			delete(f.sessions, sid)
+		}
+
+		return injected{code: code}
+	}
+
+	in := injected{after: f.failAfter[key], ignore: f.ignore[key], loseReply: f.loseReply[key]}
+	delete(f.failAfter, key)
+	delete(f.ignore, key)
+	delete(f.loseReply, key)
+
+	return in
+}
+
 // popFailure returns the next queued failure for key, or 0. Callers hold f.mu.
 func (f *Fake) popFailure(key string) int {
 	queue := f.failOnce[key]
@@ -271,9 +342,21 @@ func (f *Fake) FailOnce(apiMethod string, code int) {
 	f.failOnce[apiMethod] = append(f.failOnce[apiMethod], code)
 }
 
+// neverSent fails the test on a request DSM may well take but the provider
+// chooses not to send, such as one that restarts a service. A request DSM
+// itself refuses or was never recorded taking fails through f.t.Errorf.
+func (f *Fake) neverSent(format string, args ...any) {
+	f.t.Helper()
+	f.t.Errorf("dsmfake: "+format, args...)
+}
+
 func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
-	if f.RedirectTo != "" {
-		http.Redirect(w, r, f.RedirectTo, http.StatusTemporaryRedirect)
+	f.mu.Lock()
+	redirect := f.redirect
+	f.mu.Unlock()
+
+	if redirect != "" {
+		http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
 		return
 	}
 
@@ -314,9 +397,9 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls[key]++
 	f.lastKeys[key] = paramKeys(form)
+	info, ok := f.APIs[api]
 	f.mu.Unlock()
 
-	info, ok := f.APIs[api]
 	if !ok || "/webapi/"+info.Path != r.URL.Path {
 		replyFail(w, 102)
 		return
@@ -355,39 +438,25 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	f.mu.Lock()
-	code := f.popFailure(key)
-	if code == 106 || code == 107 || code == 119 {
-		delete(f.sessions, form.Get("_sid"))
-	}
-	f.mu.Unlock()
+	in := f.takeInjected(key, form.Get("_sid"))
 
-	if code != 0 {
-		replyFail(w, code)
-		return
-	}
-
-	f.mu.Lock()
-	after := f.failAfter[key]
-	delete(f.failAfter, key)
-	ignore := f.ignore[key]
-	delete(f.ignore, key)
-	f.mu.Unlock()
-
-	if ignore {
+	switch {
+	case in.code != 0:
+		replyFail(w, in.code)
+	case in.ignore:
 		replyOK(w, nil)
-		return
-	}
-
-	if after != 0 {
+	case in.loseReply:
+		f.serve(httptest.NewRecorder(), key, method, form)
+		// net/http closes the connection, without a reply or a log line.
+		panic(http.ErrAbortHandler)
+	case in.after != 0:
 		// Do the work, then report a failure, as DSM does when a reply is
 		// lost or a handler errors after acting.
 		f.serve(httptest.NewRecorder(), key, method, form)
-		replyFail(w, after)
-		return
+		replyFail(w, in.after)
+	default:
+		f.answerRecorded(w, api, method, form.Get("version"), func(w http.ResponseWriter) { f.serve(w, key, method, form) })
 	}
-
-	f.serve(w, key, method, form)
 }
 
 func (f *Fake) serve(w http.ResponseWriter, key, method string, form url.Values) {
@@ -404,7 +473,7 @@ func (f *Fake) serve(w http.ResponseWriter, key, method string, form url.Values)
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.share(w, method, form)
-	case "SYNO.Core.User.list", "SYNO.Core.User.create", "SYNO.Core.User.set", "SYNO.Core.User.delete":
+	case "SYNO.Core.User.list", "SYNO.Core.User.get", "SYNO.Core.User.create", "SYNO.Core.User.set", "SYNO.Core.User.delete":
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.user(w, method, form)
@@ -448,7 +517,11 @@ func (f *Fake) apiInfo(w http.ResponseWriter, query string) {
 		f.t.Errorf("dsmfake: SYNO.API.Info query = %q; the client asks for all", query)
 	}
 
-	replyOK(w, f.APIs)
+	f.mu.Lock()
+	apis := maps.Clone(f.APIs)
+	f.mu.Unlock()
+
+	replyOK(w, apis)
 }
 
 func (f *Fake) auth(w http.ResponseWriter, r *http.Request, method string) {
@@ -462,18 +535,19 @@ func (f *Fake) auth(w http.ResponseWriter, r *http.Request, method string) {
 	case "login":
 		f.mu.Lock()
 		f.logins++
+		loginCode, password := f.loginCode, f.signInPassword()
 		f.mu.Unlock()
 
 		if form.Get("format") != "sid" || form.Get("enable_syno_token") != "yes" || form.Get("session") == "" {
 			f.t.Errorf("dsmfake: login without format=sid, enable_syno_token=yes and a session name")
 		}
 
-		if f.LoginCode != 0 {
-			replyFail(w, f.LoginCode)
+		if loginCode != 0 {
+			replyFail(w, loginCode)
 			return
 		}
 
-		if form.Get("account") != f.Username || form.Get("passwd") != f.Password {
+		if form.Get("account") != f.Username || form.Get("passwd") != password {
 			replyFail(w, 400)
 			return
 		}
@@ -496,6 +570,17 @@ func (f *Fake) auth(w http.ResponseWriter, r *http.Request, method string) {
 	default:
 		replyFail(w, 103)
 	}
+}
+
+// signInPassword is the password DSM takes for the account Username: the one the
+// user table holds once the account is in Users and was given one there, and
+// Password until then. Callers hold f.mu.
+func (f *Fake) signInPassword() string {
+	if password, ok := f.passwords[f.Username]; ok && f.userIndex(f.Username) >= 0 {
+		return password
+	}
+
+	return f.Password
 }
 
 func (f *Fake) authorised(r *http.Request) bool {

@@ -1,8 +1,6 @@
 package fileservice
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -23,7 +21,8 @@ var dfsLinkTypes = map[string]attr.Type{
 	"folder": types.StringType, "name": types.StringType, "server": types.StringType, "share": types.StringType, "enabled": types.BoolType,
 }
 
-// badLinkName is what DSM's page refuses as a link name.
+// badLinkName is what DSM refuses as a link name (2002), and the names no
+// folder entry can have.
 var badLinkName = regexp.MustCompile(`^\.$|^\.\.$|^\._|[/:]`)
 
 // remoteTarget splits DSM's source_folder, \\server\share.
@@ -38,35 +37,32 @@ func remoteTarget(s string) (server, share string, ok bool) {
 	return server, share, ok && server != "" && share != ""
 }
 
-func decodeDFSLinks(o dsm.Object) attr.Value {
-	setType := types.ObjectType{AttrTypes: dfsLinkTypes}
-
-	var rules []dsm.Object
-	if raw, ok := o["rules"]; !ok || json.Unmarshal(raw, &rules) != nil || rules == nil {
-		return types.SetNull(setType)
+func decodeDFSLinks(o dsm.Object) (attr.Value, error) {
+	links, err := dsmfileservice.DFSLinks(o)
+	if err != nil {
+		return nil, err
 	}
 
-	elems := make([]attr.Value, 0, len(rules))
+	if links == nil {
+		return types.SetNull(types.ObjectType{AttrTypes: dfsLinkTypes}), nil
+	}
 
-	for _, r := range rules {
-		folder, name, source, enabled := r.String("link_to"), r.String("link_name"), r.String("source_folder"), r.Bool("enabled")
-		if folder == nil || name == nil || source == nil || enabled == nil {
-			return types.SetNull(setType)
-		}
+	elems := make([]attr.Value, 0, len(links))
 
-		server, share, ok := remoteTarget(*source)
+	for _, l := range links {
+		server, share, ok := remoteTarget(l.Source)
 		if !ok {
 			// Shown as DSM has it, so a plan can replace it.
-			server, share = *source, ""
+			server, share = l.Source, ""
 		}
 
 		elems = append(elems, types.ObjectValueMust(dfsLinkTypes, map[string]attr.Value{
-			"folder": types.StringValue(*folder), "name": types.StringValue(*name),
-			"server": types.StringValue(server), "share": types.StringValue(share), "enabled": types.BoolValue(*enabled),
+			"folder": types.StringValue(l.Folder), "name": types.StringValue(l.Name),
+			"server": types.StringValue(server), "share": types.StringValue(share), "enabled": types.BoolValue(l.Enabled),
 		}))
 	}
 
-	return types.SetValueMust(setType, elems)
+	return types.SetValueMust(types.ObjectType{AttrTypes: dfsLinkTypes}, elems), nil
 }
 
 func encodeDFSLinks(v attr.Value, _ values) map[string]any {
@@ -85,10 +81,10 @@ func encodeDFSLinks(v attr.Value, _ values) map[string]any {
 	return map[string]any{"rules": rules}
 }
 
-// dfsKeys returns "folder/name" of each link.
-func dfsKeys(v attr.Value) []string {
+// dfsLinkEntries returns "folder/name" of each link.
+func dfsLinkEntries(v attr.Value) []string {
 	set, ok := v.(types.Set)
-	if !ok || set.IsNull() || set.IsUnknown() {
+	if !ok || !kit.Known(set) {
 		return nil
 	}
 
@@ -126,18 +122,14 @@ func checkDFSLinks(v attr.Value) string {
 			return fmt.Sprintf("The folder %q %s.", folder.ValueString(), why)
 		}
 
-		if n := name.ValueString(); n == "" || len(n) > 255 || badLinkName.MatchString(n) {
-			return fmt.Sprintf("The link name %q is not valid: 1 to 255 characters, without / or :, and not ., .. or starting with ._.", n)
+		if n := name.ValueString(); n == "" || badLinkName.MatchString(n) {
+			return fmt.Sprintf("The link name %q is not valid: not empty, without / or :, and not ., .. or starting with ._.", n)
 		}
 
 		for what, s := range map[string]string{"server": server.ValueString(), "share": share.ValueString()} {
 			if s == "" || strings.ContainsAny(s, `\/`) {
 				return fmt.Sprintf("The %s %q must be a non-empty name without slashes or backslashes.", what, s)
 			}
-		}
-
-		if h := strings.ToLower(server.ValueString()); h == "localhost" || h == "127.0.0.1" || h == "::1" {
-			return "A DFS link cannot point at DSM itself."
 		}
 
 		key := folder.ValueString() + "/" + name.ValueString()
@@ -153,7 +145,7 @@ func checkDFSLinks(v attr.Value) string {
 
 var dfsLinksSpec = &spec{
 	typeName: "fileservice_smb_dfs_links",
-	group:    "smb_dfs_links",
+	id:       "smb_dfs_links",
 	kind:     "SMB DFS links",
 	description: "The complete set of SMB DFS links (Control Panel > File Services > SMB > Advanced Settings > Others > DFS): " +
 		"each makes a folder of this DSM refer SMB clients to a shared folder on another server. Clients follow them only while " +
@@ -163,9 +155,9 @@ var dfsLinksSpec = &spec{
 		"after the plan. DSM does not check that the remote share exists.",
 	lock:   dsmfileservice.APIMSDFS,
 	budget: readBackBudget,
-	parts:  []part{{group: dsmfileservice.MSDFS}},
+	parts:  []dsmfileservice.Group{dsmfileservice.MSDFS},
 	fields: []field{{
-		name: "links", part: 0,
+		name: "links",
 		attr: schema.SetNestedAttribute{
 			Description:   "The links, at most 1024.",
 			Optional:      true,
@@ -173,43 +165,18 @@ var dfsLinksSpec = &spec{
 			PlanModifiers: []planmodifier.Set{kit.KeepUnset()},
 			NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 				"folder":  schema.StringAttribute{Description: "The folder of this DSM the link lives in, as a NAS path such as `/share/folder`.", Required: true},
-				"name":    schema.StringAttribute{Description: "The link's name in that folder: up to 255 characters, without `/` or `:`.", Required: true},
-				"server":  schema.StringAttribute{Description: "The server the link refers to, such as `nas.example.com`; not DSM itself.", Required: true},
+				"name":    schema.StringAttribute{Description: "The link's name in that folder: without `/` or `:`, not `.` or `..`, and not starting with `._`.", Required: true},
+				"server":  schema.StringAttribute{Description: "The server the link refers to, such as `nas.example.com`.", Required: true},
 				"share":   schema.StringAttribute{Description: "The shared folder on that server.", Required: true},
 				"enabled": schema.BoolAttribute{Description: "Whether the link is active.", Required: true},
 			}},
 		},
-		decode:        decodeDFSLinks,
-		encode:        encodeDFSLinks,
-		check:         checkDFSLinks,
-		authoritative: true,
+		decode:  decodeDFSLinks,
+		encode:  encodeDFSLinks,
+		check:   checkDFSLinks,
+		entries: dfsLinkEntries,
 	}},
-	prepare: func(_ context.Context, _ *client.Client, want values, cur reading, creating bool) error {
-		if !creating {
-			return nil
-		}
-
-		wanted := map[string]bool{}
-		for _, k := range dfsKeys(want["links"]) {
-			wanted[k] = true
-		}
-
-		var extra []string
-
-		for _, k := range dfsKeys(cur.vals["links"]) {
-			if !wanted[k] {
-				extra = append(extra, k)
-			}
-		}
-
-		if len(extra) > 0 {
-			return problem("DSM already has DFS links %s, which the configuration does not list. A new resource cannot show "+
-				"their removal in its plan; import the resource with the ID smb_dfs_links instead, or add them.", strings.Join(extra, ", "))
-		}
-
-		return nil
-	},
 }
 
 // NewFileServiceSMBDFSLinksResource returns the synology_fileservice_smb_dfs_links resource.
-func NewFileServiceSMBDFSLinksResource() resource.Resource { return newSettings(dfsLinksSpec)() }
+func NewFileServiceSMBDFSLinksResource() resource.Resource { return &settingsResource{s: dfsLinksSpec} }

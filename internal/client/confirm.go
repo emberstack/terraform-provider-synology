@@ -23,7 +23,8 @@ var methodConfirm = Method{
 //
 // A DSM error the confirmation answers counts as a refusal, such as for a
 // wrong password, and is kept: every later call returns it without asking
-// DSM, so a run costs at most one failed confirmation. A transient answer
+// DSM, so a password costs at most one failed confirmation (AdoptPassword
+// starts afresh). A transient answer
 // (Transient: busy, a lost session) refused nothing and is not kept, nor is
 // a failed sign-in before the confirmation: the session keeps a rejected
 // sign-in itself.
@@ -31,11 +32,13 @@ func (c *Client) ConfirmPassword(ctx context.Context) (Secret, error) {
 	c.confirmMu.Lock()
 	defer c.confirmMu.Unlock()
 
-	if c.confirmLatched != nil {
-		return Secret{}, c.confirmLatched
+	password, passwordGen := c.currentPassword()
+
+	if c.confirmRefusal != nil && c.confirmRefusedGen == passwordGen {
+		return Secret{}, c.confirmRefusal
 	}
 
-	if c.password.IsZero() {
+	if password.IsZero() {
 		return Secret{}, &ConfigError{What: "DSM credentials are not set: " + c.credentialsHint}
 	}
 
@@ -43,15 +46,15 @@ func (c *Client) ConfirmPassword(ctx context.Context) (Secret, error) {
 		Token string `json:"SynoConfirmPWToken"`
 	}
 
-	err := c.Call(ctx, methodConfirm, Params{"password": c.password}, &reply)
+	err := c.Call(ctx, methodConfirm, Params{"password": password}, &reply)
 
 	var apiErr *APIError
-	// DSM's code for a wrong password is not known, so every answer of the
-	// confirmation but a transient one counts as a refusal. An error of
+	// DSM answers a wrong password with 3121. Every other answer of the
+	// confirmation but a transient one counts as a refusal too. An error of
 	// another API is the sign-in's or the API list's, which refused no
 	// password.
 	if errors.As(err, &apiErr) && apiErr.API == methodConfirm.API && !Transient(err) {
-		c.confirmLatched = err
+		c.confirmRefusal, c.confirmRefusedGen = err, passwordGen
 	}
 
 	if err != nil {

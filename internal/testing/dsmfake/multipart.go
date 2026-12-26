@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -20,6 +21,8 @@ type Upload struct {
 	Order []string
 	// CookieSession reports that the session travelled in the id cookie.
 	CookieSession bool
+
+	sid string
 }
 
 // UploadedFile is one file part of an upload.
@@ -99,9 +102,9 @@ func (f *Fake) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(keys)
 	f.lastKeys[key] = keys
+	info, ok := f.APIs[api]
 	f.mu.Unlock()
 
-	info, ok := f.APIs[api]
 	if !ok || "/webapi/"+info.Path != r.URL.Path {
 		f.t.Errorf("dsmfake: multipart body for %s, which the fake does not take uploads for", key)
 		replyFail(w, 102)
@@ -125,6 +128,8 @@ func (f *Fake) upload(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie("id"); err == nil {
 		sid, up.CookieSession = cookie.Value, true
 	}
+
+	up.sid = sid
 
 	f.mu.Lock()
 	token, live := f.sessions[sid]
@@ -175,8 +180,8 @@ type Handler func(f *Fake, r Request) (data any, code int)
 
 // AddAPI adds an API that only this test uses, such as one exercising a
 // client feature no family needs yet: DSM's API list advertises it as api,
-// and h answers its form and multipart calls. FailOnce, FailAfterOnce and
-// IgnoreOnce apply to it as to any method.
+// and h answers its form and multipart calls. FailOnce, FailAfterOnce,
+// IgnoreOnce and LoseReplyOnce apply to it as to any method.
 func (f *Fake) AddAPI(name string, api API, h Handler) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -200,32 +205,36 @@ func (f *Fake) added(api string) Handler {
 // answer runs h for an upload to a test-added API, applying queued
 // failures.
 func (f *Fake) answer(w http.ResponseWriter, key string, h Handler, r Request) {
-	f.mu.Lock()
-	code := f.popFailure(key)
-	after := f.failAfter[key]
-	delete(f.failAfter, key)
-	ignore := f.ignore[key]
-	delete(f.ignore, key)
-	f.mu.Unlock()
+	applyInjected(w, f.takeInjected(key, r.sid), nil, func(w http.ResponseWriter) {
+		data, failed := h(f, r)
+		if failed != 0 {
+			replyFail(w, failed)
+			return
+		}
 
-	switch {
-	case code != 0:
-		replyFail(w, code)
-		return
-	case ignore:
-		replyOK(w, nil)
-		return
-	}
-
-	data, failed := h(f, r)
-
-	switch {
-	case failed != 0:
-		replyFail(w, failed)
-	case after != 0:
-		replyFail(w, after)
-	default:
 		replyOK(w, data)
+	})
+}
+
+// applyInjected answers an upload with work, changed by what a test queued for
+// it, as handle does for a form request. ignored is the data of the success
+// reply to an upload that is acknowledged but not applied. Callers do not
+// hold f.mu.
+func applyInjected(w http.ResponseWriter, in injected, ignored any, work func(w http.ResponseWriter)) {
+	switch {
+	case in.code != 0:
+		replyFail(w, in.code)
+	case in.ignore:
+		replyOK(w, ignored)
+	case in.loseReply:
+		work(httptest.NewRecorder())
+		// net/http closes the connection, without a reply or a log line.
+		panic(http.ErrAbortHandler)
+	case in.after != 0:
+		work(httptest.NewRecorder())
+		replyFail(w, in.after)
+	default:
+		work(w)
 	}
 }
 

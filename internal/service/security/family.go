@@ -20,7 +20,7 @@ var Family = kit.Family{
 	DataSources: []func() datasource.DataSource{
 		NewFirewallAdaptersDataSource,
 		NewFirewallDataSource,
-		NewFirewallGeoipCountriesDataSource,
+		NewFirewallGeoIPCountriesDataSource,
 		NewFirewallProfileDataSource,
 		NewFirewallProfilesDataSource,
 		NewSystemServicesDataSource,

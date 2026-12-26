@@ -3,12 +3,12 @@
 page_title: "synology_share Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A shared folder (Control Panel > Shared Folder). Deleting it deletes everything in it, so deletion_protection defaults to true. Creating refuses a shared folder that already exists (import it instead); renaming and moving to another volume are refused. If a protected shared folder disappears from DSM, for example while its volume is degraded, it stays in state and plans fail until the configuration picks a way out. hide_unreadable, copy_on_write, compression and quota_mb are managed only when set: left out, they show what DSM has and are never changed. copy_on_write, compression and quota_mb need a btrfs volume: on another file system the plan refuses them, even off. The volume must exist and be writable at plan time. Settings the provider does not manage, such as encryption, WORM or snapshots, are left as they are.
+  A shared folder (Control Panel > Shared Folder). Creating refuses a shared folder that already exists: import it instead. Settings the provider does not manage, such as encryption, WORM or snapshots, are left as they are.
 ---
 
 # synology_share (Resource)
 
-A shared folder (Control Panel > Shared Folder). Deleting it deletes everything in it, so `deletion_protection` defaults to true. Creating refuses a shared folder that already exists (import it instead); renaming and moving to another volume are refused. If a protected shared folder disappears from DSM, for example while its volume is degraded, it stays in state and plans fail until the configuration picks a way out. `hide_unreadable`, `copy_on_write`, `compression` and `quota_mb` are managed only when set: left out, they show what DSM has and are never changed. `copy_on_write`, `compression` and `quota_mb` need a btrfs volume: on another file system the plan refuses them, even off. The volume must exist and be writable at plan time. Settings the provider does not manage, such as encryption, WORM or snapshots, are left as they are.
+A shared folder (Control Panel > Shared Folder). Creating refuses a shared folder that already exists: import it instead. Settings the provider does not manage, such as encryption, WORM or snapshots, are left as they are.
 
 ## Example Usage
 
@@ -21,7 +21,7 @@ resource "synology_share" "docker" {
 
   # Managed only when set; left out, DSM's values are kept and shown.
   hide_unreadable = true
-  copy_on_write   = true # set at creation only
+  copy_on_write   = true
   compression     = true
   quota_mb        = 512000 # 500 GB
 
@@ -37,17 +37,17 @@ resource "synology_share" "docker" {
 ### Required
 
 - `name` (String) Shared folder name. Changing it is refused: replacing a shared folder would delete its data.
-- `volume` (String) Volume the shared folder lives on, such as `/volume1`. Changing it is refused: moving a shared folder is not supported.
+- `volume` (String) Volume the shared folder lives on, such as `/volume1`. Changing it is refused: moving a shared folder is not supported. The plan fails when the volume does not exist or cannot be written.
 
 ### Optional
 
-- `compression` (Boolean) Enable file compression (btrfs volumes only; needs `copy_on_write`). It can be switched on and off in place; DSM applies the change as a background task, which the apply waits for within its timeout. Left out, DSM's value is kept and shown.
-- `copy_on_write` (Boolean) Enable data checksum for advanced data integrity, with copy-on-write (btrfs volumes only). Set when the shared folder is created; DSM creates shared folders with it on when it is left out. Changing it afterwards is refused at plan time: DSM changes it only as a background move of the shared folder, which its own dialog does not offer.
-- `deletion_protection` (Boolean) While true, Terraform refuses to delete the shared folder and its data. Defaults to true.
+- `compression` (Boolean) Enable file compression. Turning it on needs a btrfs volume and `copy_on_write`. DSM applies a change on an existing shared folder as a background task, which the apply waits for within its timeout. Managed only when set: left out, DSM's value is kept and shown.
+- `copy_on_write` (Boolean) Enable data checksum for advanced data integrity, with copy-on-write. Turning it on needs a btrfs volume. DSM applies a change on an existing shared folder by rewriting the folder as a background task, which the apply waits for within its timeout. Managed only when set: left out, DSM creates shared folders with it on, and an existing one's value is kept and shown.
+- `deletion_protection` (Boolean) While true, Terraform refuses to delete the shared folder and everything in it. If a protected shared folder disappears from DSM, for example while its volume is degraded, it stays in state and plans fail until it is back or the configuration picks a way out. Defaults to true.
 - `description` (String) Description, up to 64 characters. Defaults to empty.
 - `hidden` (Boolean) Hide the shared folder in My Network Places. Defaults to false.
-- `hide_unreadable` (Boolean) Hide subfolders and files from users who have no permission to read them. Left out, DSM's value is kept and shown.
-- `quota_mb` (Number) Shared-folder quota in MB (1 GB = 1024 MB); 0 removes the quota (btrfs volumes only). It must be below the volume's size. Left out, DSM's value is kept and shown.
+- `hide_unreadable` (Boolean) Hide subfolders and files from users who have no permission to read them. Managed only when set: left out, DSM's value is kept and shown.
+- `quota_mb` (Number) Shared-folder quota in MB (1 GB = 1024 MB); 0 removes the quota. A quota needs a btrfs volume. Managed only when set: left out, DSM's value is kept and shown.
 - `recycle_bin` (Boolean) Enable the recycle bin. Defaults to true.
 - `recycle_bin_admin_only` (Boolean) Restrict the recycle bin to administrators. Defaults to false.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
@@ -62,7 +62,7 @@ resource "synology_share" "docker" {
 
 Optional:
 
-- `update` (String) Bounds how long an update waits for DSM to finish applying a compression or quota change in the background. Defaults to 10m.
+- `update` (String) Bounds how long an update waits for DSM to finish applying a copy-on-write, compression or quota change in the background. A copy-on-write or compression change on a large shared folder can take longer than the default. Defaults to 10m.
 
 ## Import
 

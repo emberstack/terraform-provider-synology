@@ -23,7 +23,6 @@ const defaultRunTimeout = 10 * time.Minute
 
 var (
 	_ action.ActionWithConfigure      = (*taskRunAction)(nil)
-	_ action.ActionWithModifyPlan     = (*taskRunAction)(nil)
 	_ action.ActionWithValidateConfig = (*taskRunAction)(nil)
 )
 
@@ -34,8 +33,6 @@ func NewTaskRunAction() action.Action {
 
 type taskRunAction struct {
 	data *kit.ProviderData
-	// poll is the wait between history reads; tests shorten it.
-	poll []time.Duration
 }
 
 type taskRunActionModel struct {
@@ -53,9 +50,8 @@ func (a *taskRunAction) Metadata(_ context.Context, req action.MetadataRequest, 
 func (a *taskRunAction) Schema(ctx context.Context, _ action.SchemaRequest, resp *action.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Runs a Task Scheduler task now, as its Run button does, and by default waits for the run to end. A scheduled " +
-			"task runs also when it is disabled; a triggered task runs its script only, without a boot or shutdown. Needs " +
-			"`allow_script_tasks` in the provider configuration, and for a task owned by `root` also `allow_root_tasks`. A run is " +
-			"sent once: when DSM's answer is lost, the task's history decides whether it started.",
+			"task runs also when it is disabled; a triggered task runs its script only, without a boot or shutdown. " +
+			"A run is sent once: when DSM's answer is lost, the task's history decides whether it started.",
 		Attributes: map[string]schema.Attribute{
 			"scheduled_task_id": schema.Int64Attribute{
 				Description: "DSM's id of the scheduled task to run, such as `synology_task_scheduled_script.this.id`. Exactly one " +
@@ -102,12 +98,6 @@ func (a *taskRunAction) ValidateConfig(ctx context.Context, req action.ValidateC
 	}
 }
 
-func (a *taskRunAction) ModifyPlan(_ context.Context, _ action.ModifyPlanRequest, resp *action.ModifyPlanResponse) {
-	// Whether the task is root's is known only once DSM is read, when the
-	// action runs.
-	resp.Diagnostics.Append(gate(a.data, "Running a task", false)...)
-}
-
 func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
 	var config taskRunActionModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -132,10 +122,6 @@ func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 	}
 
 	if resp.Diagnostics.Append(diags...); resp.Diagnostics.HasError() {
-		return
-	}
-
-	if resp.Diagnostics.Append(gate(a.data, "Running "+target.label, target.root)...); resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -168,7 +154,7 @@ func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 	// whether this one started.
 	var last *dsmtask.Run
 
-	readErr := a.watch(ctx, func(ctx context.Context) (bool, error) {
+	readErr := watch(ctx, func(ctx context.Context) (bool, error) {
 		runs, err := target.history(ctx)
 		if err != nil {
 			return false, err
@@ -190,6 +176,9 @@ func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 
 		return false, nil
 	})
+	if readErr != nil {
+		kit.AddError(&resp.Diagnostics, "Reading the history of "+target.label, readErr)
+	}
 
 	switch {
 	case last == nil:
@@ -197,13 +186,9 @@ func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 			kit.AddError(&resp.Diagnostics, "Running "+target.label, runErr)
 		}
 
-		detail := fmt.Sprintf("No new run of %s appeared in its history within the timeout, so it may or may not have run. "+
-			"Check its history in %s before running it again.", target.label, "Control Panel > Task Scheduler")
-		if readErr != nil {
-			kit.AddError(&resp.Diagnostics, "Reading the history of "+target.label, readErr)
-		}
-
-		resp.Diagnostics.AddError("The task's run did not show", detail)
+		resp.Diagnostics.AddError("The task's run did not show",
+			fmt.Sprintf("No new run of %s appeared in its history, so it may or may not have run. "+
+				"Check its history in Control Panel > Task Scheduler before running it again.", target.label))
 	case runErr != nil:
 		kit.AddWarning(&resp.Diagnostics, "DSM reported an error, but the task started", runErr)
 	}
@@ -213,6 +198,11 @@ func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 	}
 
 	switch {
+	case last.Running() && wait && ctx.Err() == nil:
+		// The read error above ended the wait, not the timeout.
+		resp.Diagnostics.AddError("The end of the task's run was not seen",
+			fmt.Sprintf("%s started at %s and was still running when DSM's history last answered. Check its history in "+
+				"Control Panel > Task Scheduler.", target.label, last.Start))
 	case last.Running() && wait:
 		resp.Diagnostics.AddError("The task is still running",
 			fmt.Sprintf("%s started at %s and had not ended when the timeout ran out. It keeps running on DSM; raise timeouts.invoke to wait longer.", target.label, last.Start))
@@ -224,30 +214,30 @@ func (a *taskRunAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 	}
 }
 
-// watch polls check every few seconds until it reports done or ctx ends.
-func (a *taskRunAction) watch(ctx context.Context, check func(context.Context) (bool, error)) error {
-	waits := a.poll
-	if len(waits) == 0 {
-		waits = []time.Duration{2 * time.Second, 2 * time.Second, 2 * time.Second, 5 * time.Second}
-	}
-
+// watch polls check every few seconds until it reports done, fails for good, or
+// ctx ends. It returns the last error that is DSM's answer: a transient one is
+// tried again, and a read ctx cut off says nothing about DSM.
+func watch(ctx context.Context, check func(context.Context) (bool, error)) error {
 	var lastErr error
 
 	for attempt := 0; ; attempt++ {
 		done, err := check(ctx)
-		if done {
+
+		switch {
+		case done:
 			return nil
+		case ctx.Err() != nil:
+			return lastErr
+		case err != nil && !client.Transient(err):
+			return err
 		}
 
-		if err != nil {
-			if !client.Transient(err) {
-				return err
-			}
+		lastErr = err
 
-			lastErr = err
+		wait := 2 * time.Second
+		if attempt >= 3 {
+			wait = 5 * time.Second
 		}
-
-		wait := waits[min(attempt, len(waits)-1)]
 
 		select {
 		case <-ctx.Done():
@@ -260,7 +250,6 @@ func (a *taskRunAction) watch(ctx context.Context, check func(context.Context) (
 // runTarget is the task an invocation runs.
 type runTarget struct {
 	label   string
-	root    bool
 	run     func(context.Context) error
 	history func(context.Context) ([]dsmtask.Run, error)
 }
@@ -292,12 +281,11 @@ func (a *taskRunAction) scheduled(ctx context.Context, id int64) (runTarget, dia
 
 	return runTarget{
 		label: fmt.Sprintf("scheduled task %q (id %s)", l.Name, strconv.FormatInt(id, 10)),
-		root:  l.Owner != nil && dsmtask.IsRoot(*l.Owner),
 		run: func(ctx context.Context) error {
 			return dsmtask.RunScheduled(ctx, c, id, realOwner)
 		},
 		history: func(ctx context.Context) ([]dsmtask.Run, error) {
-			return dsmtask.ScheduledHistory(ctx, c, id)
+			return dsmtask.ScheduledRuns(ctx, c, id)
 		},
 	}, diags
 }
@@ -307,7 +295,7 @@ func (a *taskRunAction) triggered(ctx context.Context, name string) (runTarget, 
 
 	c := a.data.Client
 
-	t, found, err := dsmtask.FindTriggered(ctx, c, name)
+	_, found, err := dsmtask.FindTriggered(ctx, c, name)
 
 	switch {
 	case err != nil:
@@ -323,12 +311,11 @@ func (a *taskRunAction) triggered(ctx context.Context, name string) (runTarget, 
 
 	return runTarget{
 		label: fmt.Sprintf("triggered task %q", name),
-		root:  t.Root(),
 		run: func(ctx context.Context) error {
 			return dsmtask.RunTriggered(ctx, c, name)
 		},
 		history: func(ctx context.Context) ([]dsmtask.Run, error) {
-			runs, err := dsmtask.TriggeredResults(ctx, c, name)
+			runs, err := dsmtask.TriggeredRuns(ctx, c, name)
 			// Results are oldest first; look at the newest first.
 			slices.Reverse(runs)
 

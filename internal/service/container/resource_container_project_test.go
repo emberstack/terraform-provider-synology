@@ -113,6 +113,26 @@ func calls(f *dsmfake.Fake, method string, want int) resource.TestCheckFunc {
 	}
 }
 
+// newCalls checks how many SYNO.Docker.Project calls a step sent, without
+// counting those of the steps before it: each check of a method starts over.
+func newCalls(f *dsmfake.Fake) func(method string, want int) resource.TestCheckFunc {
+	seen := map[string]int{}
+
+	return func(method string, want int) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			total := f.Calls("SYNO.Docker.Project." + method)
+			sent := total - seen[method]
+			seen[method] = total
+
+			if sent != want {
+				return fmt.Errorf("%s sent %d times since it was last checked, want %d", method, sent, want)
+			}
+
+			return nil
+		}
+	}
+}
+
 func TestContainerProjectContentLifecycle(t *testing.T) {
 	t.Parallel()
 
@@ -487,7 +507,7 @@ func TestContainerProjectComposeFileChangedWhileRead(t *testing.T) {
 			{
 				Config: fileConfig(f, compose, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-					atApply(func() {
+					acctest.BetweenPlanAndApply(func() {
 						f.AfterContainerCall("get_share_info", func() { f.AddFile(compose, []byte(appV2)) })
 					}),
 				}},
@@ -557,9 +577,10 @@ func TestContainerProjectValidation(t *testing.T) {
 		{"  path = \"/tfacc-s/app\"\n", `Set one compose source`},
 		{"  path = \"/tfacc-s/app\"\n  content = \"x\"\n  compose_file = \"/tfacc-s/app/compose.yaml\"\n", `Set one compose source`},
 		{"  content = \"x\"\n", `Missing project folder`},
-		{"  path = \"/tfacc-s\"\n  content = \"x\"\n", `Invalid path`},
+		{"  path = \"tfacc-s/app\"\n  content = \"x\"\n", `Invalid path`},
 		{"  path = \"/tfacc-s/app\"\n  spec = [\"not\", \"an\", \"object\"]\n", `spec must be an object`},
-		{"  compose_file = \"/tfacc-s/compose.yaml\"\n", `Invalid compose_file`},
+		{"  compose_file = \"app/compose.yaml\"\n", `(?s)Invalid compose_file.*absolute, clean path`},
+		{"  compose_file = \"/compose.yaml\"\n", `(?s)Invalid compose_file.*must name a shared folder`},
 	}
 
 	var tsteps []resource.TestStep
@@ -583,7 +604,7 @@ func TestContainerProjectCreateNeverAdopts(t *testing.T) {
 
 	f := containerFake(t)
 	f.AddContainerProject(project, "/tfacc-s/theirs", appV1, "RUNNING", false)
-	f.AddFile("/tfacc-s/hasfile/compose.yaml", []byte(appV1))
+	f.AddFile("/tfacc-s/hasfile/compose.yaml", []byte(appV2))
 	f.AddContainerProject("tfacc-other", "/tfacc-s/other", appV1, "STOPPED", false)
 	f.RemovePath("/tfacc-s/other/compose.yaml")
 
@@ -606,7 +627,7 @@ func TestContainerProjectCreateNeverAdopts(t *testing.T) {
 		t.Fatalf("create sent %d times, want 2 (the refusals DSM decides)", n)
 	}
 
-	if got, _ := f.FileContent("/tfacc-s/hasfile/compose.yaml"); string(got) != appV1 {
+	if got, _ := f.FileContent("/tfacc-s/hasfile/compose.yaml"); string(got) != appV2 {
 		t.Fatalf("the existing compose file was changed")
 	}
 }
@@ -808,74 +829,30 @@ func TestContainerProjectReplacedOutside(t *testing.T) {
 				ExpectError: regexp.MustCompile(`replaced outside Terraform`),
 			},
 			{
-				// A project deleted outside Terraform is created again.
+				// A project deleted outside Terraform is created again: DSM left
+				// the compose file, which holds what the create writes.
 				PreConfig: func() { f.RemoveContainerProject(project) },
 				Config:    config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate),
 				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					projectIs(f, project, "RUNNING"),
+					fileHolds(f, compose, appV1),
+					resource.TestCheckResourceAttr(addr, "written_content_sha256", sum(appV1)),
+				),
+			},
+			{
+				// The file edited meanwhile is someone's work: refused.
+				PreConfig: func() {
+					f.RemoveContainerProject(project)
+					f.AddFile(compose, []byte("edited in DSM"))
+				},
+				Config:      config,
 				ExpectError: regexp.MustCompile(`Folder already holds a compose file`),
 			},
-			{
-				PreConfig: func() { f.RemovePath(compose) },
-				Config:    config,
-				Check:     projectIs(f, project, "RUNNING"),
-			},
 		},
 	})
-}
-
-// A project a package made is imported and read, but never changed or
-// deleted.
-func TestContainerProjectPackageIsRefused(t *testing.T) {
-	t.Parallel()
-
-	f := containerFake(t)
-	f.AddContainerProject(project, folder, appV1, "RUNNING", true)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{
-				Config: acctest.FakeConfig(f, `
-import {
-  to = synology_container_project.test
-  id = "tfacc-p"
-}
-
-resource "synology_container_project" "test" {
-  name    = "tfacc-p"
-  path    = "/tfacc-s/app"
-  content = "`+strings.ReplaceAll(strings.ReplaceAll(appV2, `"`, `\"`), "\n", `\n`)+`"
-}
-`),
-				ExpectError: regexp.MustCompile(`belongs to a package`),
-			},
-			{
-				Config:      contentConfig(f, appV1, ""),
-				Destroy:     true,
-				ExpectError: regexp.MustCompile(`belongs to a package`),
-			},
-			{
-				Config: acctest.FakeConfig(f, `
-removed {
-  from = synology_container_project.test
-  lifecycle {
-    destroy = false
-  }
-}
-`),
-			},
-		},
-	})
-
-	if got, _ := f.FileContent(compose); string(got) != appV1 {
-		t.Fatalf("the package's compose file was changed")
-	}
-
-	if _, ok := f.FindContainerProject(project); !ok {
-		t.Fatalf("the package's project was deleted")
-	}
 }
 
 // Destroy leaves a compose file that changed since the provider wrote it.
@@ -1078,6 +1055,146 @@ func TestContainerProjectIgnoredWrites(t *testing.T) {
 			{
 				Config: contentConfig(f, appV2, "  running = false\n"),
 				Check:  resource.ComposeAggregateTestCheckFunc(projectIs(f, project, "STOPPED"), fileHolds(f, compose, appV2)),
+			},
+		},
+	})
+}
+
+// Content unknown until apply is recorded as written all the same, so destroy
+// deletes the compose file.
+func TestContainerProjectContentUnknown(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             resource.ComposeTestCheckFunc(projectGone(f, project), fileGone(f, compose)),
+		Steps: []resource.TestStep{{
+			Config: acctest.FakeConfig(f, fmt.Sprintf(`
+resource "terraform_data" "compose" {
+  input = %q
+}
+
+resource "synology_container_project" "test" {
+  name    = "tfacc-p"
+  path    = "/tfacc-s/app"
+  content = terraform_data.compose.output
+}
+`, appV1)),
+			ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectUnknownValue(addr, tfjsonpath.New("written_content_sha256")),
+			}},
+			Check: resource.TestCheckResourceAttr(addr, "written_content_sha256", sum(appV1)),
+		}},
+	})
+}
+
+// A name DSM refuses, though it passed the provider's own check, is DSM's
+// refusal, and nothing is saved.
+func TestContainerProjectNameRefusedByDSM(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			PreConfig:   func() { f.FailOnce("SYNO.Docker.Project.create", 2206) },
+			Config:      contentConfig(f, appV1, ""),
+			ExpectError: regexp.MustCompile(`DSM refused the project name`),
+		}},
+	})
+}
+
+// A create DSM acknowledged but that cannot be read back is saved from the
+// create's own reply, tainted. The replacement deletes the project and the
+// compose file, and creates both again.
+func TestContainerProjectCreateUnread(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+	sent := newCalls(f)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             resource.ComposeTestCheckFunc(projectGone(f, project), fileGone(f, compose)),
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					f.AfterContainerCall("create", func() { f.FailOnce("SYNO.Docker.Project.get", 103) })
+				},
+				Config:      contentConfig(f, appV1, ""),
+				ExpectError: regexp.MustCompile(`(?s)Reading DSM container project after create.*saved as tainted`),
+			},
+			{
+				Config: contentConfig(f, appV1, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(sent("create", 2), sent("delete", 1), projectIs(f, project, "RUNNING")),
+			},
+		},
+	})
+}
+
+// An update of a project that went after the plan is refused: there is
+// nothing to update, and only a plan can create it again.
+func TestContainerProjectUpdateGoneAfterPlan(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             projectGone(f, project),
+		Steps: []resource.TestStep{
+			{Config: contentConfig(f, appV1, "")},
+			{
+				Config: contentConfig(f, appV2, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					acctest.BetweenPlanAndApply(func() { f.RemoveContainerProject(project) }),
+				}},
+				ExpectError: regexp.MustCompile(`Container project is missing on DSM`),
+			},
+		},
+	})
+}
+
+// In a compose_file project, an update refuses a file DSM no longer uses,
+// because another name took precedence, and one that is gone.
+func TestContainerProjectComposeFileUpdateRefusals(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+	file := folder + "/docker-compose.yml"
+	f.AddFile(file, []byte(appV1))
+
+	sent := newCalls(f)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             projectGone(f, project),
+		Steps: []resource.TestStep{
+			{Config: fileConfig(f, file, ""), Check: sent("build", 1)},
+			{
+				PreConfig:   func() { f.AddFile(compose, []byte(appV2)) },
+				Config:      fileConfig(f, file, ""),
+				ExpectError: regexp.MustCompile(`Error: DSM uses another compose file`),
+			},
+			{
+				PreConfig: func() {
+					f.RemovePath(compose)
+					f.RemovePath(file)
+				},
+				Config:      fileConfig(f, file, ""),
+				ExpectError: regexp.MustCompile(`Error: Compose file is missing`),
+			},
+			{
+				// Neither built: the containers run what they ran.
+				PreConfig: func() { f.AddFile(file, []byte(appV1)) },
+				Config:    fileConfig(f, file, ""),
+				Check:     resource.ComposeAggregateTestCheckFunc(sent("build", 0), projectIs(f, project, "RUNNING")),
 			},
 		},
 	})

@@ -7,9 +7,6 @@ import (
 	"net/url"
 )
 
-// codePrincipalNotFound answers a permission set naming a missing principal.
-const codePrincipalNotFound = 3300
-
 // permission serves SYNO.Core.Share.Permission the way DSM answers it. list
 // returns a row for every principal of the type; set merges the rows it is
 // sent and logs each change in order. Callers hold f.mu.
@@ -124,7 +121,9 @@ func (f *Fake) permission(w http.ResponseWriter, method string, form url.Values)
 			}
 
 			if !known[name] {
-				replyFail(w, codePrincipalNotFound)
+				// DSM answers a set naming a missing principal with its
+				// generic refusal.
+				replyFail(w, codeShareRefused)
 				return
 			}
 

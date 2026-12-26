@@ -14,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -22,9 +21,8 @@ import (
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmdelegation "github.com/emberstack/terraform-provider-synology/internal/dsm/delegation"
-	dsmgroup "github.com/emberstack/terraform-provider-synology/internal/dsm/group"
-	dsmuser "github.com/emberstack/terraform-provider-synology/internal/dsm/user"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
+	"github.com/emberstack/terraform-provider-synology/internal/service/principal"
 )
 
 // readBackBudget bounds how long a read-back waits for DSM to show a write.
@@ -34,7 +32,6 @@ var (
 	_ resource.ResourceWithConfigure      = (*delegatedRolesResource)(nil)
 	_ resource.ResourceWithImportState    = (*delegatedRolesResource)(nil)
 	_ resource.ResourceWithIdentity       = (*delegatedRolesResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*delegatedRolesResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*delegatedRolesResource)(nil)
 )
 
@@ -70,8 +67,8 @@ func (r *delegatedRolesResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"limited administrative rights without membership of `administrators`. It is authoritative for that principal. " +
 			"Creating refuses a principal that already holds roles (import it instead). Destroying the resource removes every " +
 			"role the principal holds, because a delegated right left behind is an administrative grant nobody manages. " +
-			"`administrators`, its members, `admin`, `guest` and the provider's own account are refused. DSM drops the roles " +
-			"of a deleted principal, so the resource is bound to the principal's ID (`principal_id`), not only its name.",
+			"DSM drops the roles of a deleted principal, so the resource is bound to the principal's ID (`principal_id`), not " +
+			"only its name.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "`<principal_type>:<name>`.",
@@ -89,20 +86,14 @@ func (r *delegatedRolesResource) Schema(_ context.Context, _ resource.SchemaRequ
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"roles": schema.SetAttribute{
-				Description: "The roles: `local_account` (manage local users and groups), `directory_account` (manage directory " +
-					"accounts), `shared_folder` (manage shared folders), `login` (access control: sign-in and blocking), " +
-					"`system_monitoring` (monitor the system) and `service` (service maintenance). An empty set removes every role.",
+				Description: "The roles, by ID. DSM 7.4.1 ships `local_account` (manage local users and groups), `directory_account` " +
+					"(manage directory accounts), `shared_folder` (manage shared folders), `login` (access control: sign-in and " +
+					"blocking), `system_monitoring` (monitor the system) and `service` (service maintenance). Any other ID is sent as " +
+					"it is, for a DSM that has more. An empty set removes every role.",
 				ElementType: types.StringType,
 				Required:    true,
 			},
-			"principal_id": schema.Int64Attribute{
-				Description: "The user's uid or the group's gid. When DSM lists the principal with another ID, it was deleted and " +
-					"created again outside Terraform, and DSM dropped the old one's roles: the resource leaves state with a warning, " +
-					"and the next plan shows creating the roles for the new principal. An apply whose plan was made before the " +
-					"change is refused.",
-				Computed:      true,
-				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseNonNullStateForUnknown()},
-			},
+			"principal_id": principal.IDAttribute("roles"),
 		},
 	}
 }
@@ -129,11 +120,9 @@ func (r *delegatedRolesResource) ValidateConfig(ctx context.Context, req resourc
 		return
 	}
 
-	if t := config.PrincipalType; !t.IsNull() && !t.IsUnknown() && t.ValueString() != dsmdelegation.TypeUser && t.ValueString() != dsmdelegation.TypeGroup {
-		resp.Diagnostics.AddAttributeError(path.Root("principal_type"), "Invalid principal_type", fmt.Sprintf("principal_type must be \"user\" or \"group\"; got %q.", t.ValueString()))
-	}
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("principal_type"), kit.StringPtr(config.PrincipalType), principal.TypeUser, principal.TypeGroup)
 
-	if config.Roles.IsNull() || config.Roles.IsUnknown() {
+	if !kit.Known(config.Roles) {
 		return
 	}
 
@@ -141,114 +130,16 @@ func (r *delegatedRolesResource) ValidateConfig(ctx context.Context, req resourc
 	resp.Diagnostics.Append(config.Roles.ElementsAs(ctx, &roles, false)...)
 
 	for _, role := range roles {
-		if !role.IsUnknown() && !slices.Contains(dsmdelegation.KnownRoles, role.ValueString()) {
-			resp.Diagnostics.AddAttributeError(path.Root("roles"), "Unknown role",
-				fmt.Sprintf("%q is not a DSM role; use one of %s. DSM stores any name it is sent, so the provider refuses unknown ones.",
-					role.ValueString(), strings.Join(dsmdelegation.KnownRoles, ", ")))
+		if !role.IsUnknown() && role.ValueString() == "" {
+			resp.Diagnostics.AddAttributeError(path.Root("roles"), "Empty role", "A role is named by its ID, such as shared_folder.")
 		}
 	}
-}
-
-// refusal returns an error for a principal the provider never delegates to.
-// Names compare case-insensitively, so the check errs towards refusing.
-func (r *delegatedRolesResource) refusal(typ, name string) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	refuse := func(why string) {
-		diags.AddAttributeError(path.Root("name"), "Roles are not delegated to this principal", fmt.Sprintf("%q %s.", name, why))
-	}
-
-	switch {
-	case typ == dsmdelegation.TypeGroup && strings.EqualFold(name, "administrators"):
-		refuse("already holds every administrative right")
-	case typ == dsmdelegation.TypeUser && (strings.EqualFold(name, "admin") || strings.EqualFold(name, "guest")):
-		refuse("is a built-in DSM account; DSM's own dialog does not delegate to it")
-	case typ == dsmdelegation.TypeUser && r.data != nil && r.data.Client != nil && dsmuser.IsSessionUser(r.data.Client, name):
-		refuse("is the account the provider signs in with, a member of administrators")
-	}
-
-	return diags
-}
-
-func (r *delegatedRolesResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-
-	var plan delegatedRolesResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || plan.PrincipalType.IsUnknown() || plan.Name.IsUnknown() {
-		return
-	}
-
-	resp.Diagnostics.Append(r.refusal(plan.PrincipalType.ValueString(), plan.Name.ValueString())...)
-}
-
-// findPrincipal returns the uid or gid of the principal, deciding absence
-// from the complete user or group list: DSM's own "no such principal" answer
-// is ambiguous.
-func findPrincipal(ctx context.Context, c *client.Client, typ, name string) (int64, bool, error) {
-	if typ == dsmdelegation.TypeGroup {
-		g, found, err := dsmgroup.Find(ctx, c, name)
-		if err != nil || !found {
-			return 0, found, err
-		}
-
-		return *g.GID, true, nil
-	}
-
-	u, found, err := dsmuser.Find(ctx, c, name)
-	if err != nil || !found {
-		return 0, found, err
-	}
-
-	return *u.UID, true, nil
-}
-
-// replaced reports whether DSM's principal carries another ID than state:
-// same name, another account. State without an ID (import, or written
-// before the attribute existed) binds on the next read.
-func replaced(state delegatedRolesResourceModel, id int64) bool {
-	return !state.PrincipalID.IsNull() && !state.PrincipalID.IsUnknown() && state.PrincipalID.ValueInt64() != id
-}
-
-// idName is what DSM calls a principal's ID.
-func idName(typ string) string {
-	if typ == dsmdelegation.TypeGroup {
-		return "gid"
-	}
-
-	return "uid"
-}
-
-// replacedSummary heads the diagnostics about a replaced principal.
-func replacedSummary(typ string) string {
-	if typ == dsmdelegation.TypeGroup {
-		return "Group was replaced outside Terraform"
-	}
-
-	return "User was replaced outside Terraform"
-}
-
-// administrator reports whether a user is a member of administrators, which
-// DSM's dialog refuses to delegate to.
-func administrator(ctx context.Context, c *client.Client, typ, name string) (bool, error) {
-	if typ != dsmdelegation.TypeUser {
-		return false, nil
-	}
-
-	members, err := dsmgroup.Members(ctx, c, "administrators")
-	if err != nil {
-		return false, err
-	}
-
-	return slices.ContainsFunc(members, func(m string) bool { return strings.EqualFold(m, name) }), nil
 }
 
 // readRoles reads the principal's ID and roles, and found=false when the
 // principal is gone.
 func readRoles(ctx context.Context, c *client.Client, typ, name string) ([]string, int64, bool, error) {
-	id, found, err := findPrincipal(ctx, c, typ, name)
+	id, found, err := principal.FindID(ctx, c, typ, name)
 	if err != nil || !found {
 		return nil, 0, found, err
 	}
@@ -267,9 +158,7 @@ func (r *delegatedRolesResource) Create(ctx context.Context, req resource.Create
 
 	typ, name := plan.PrincipalType.ValueString(), plan.Name.ValueString()
 
-	want, diags := roleList(ctx, plan.Roles)
-	resp.Diagnostics.Append(diags...)
-	resp.Diagnostics.Append(r.refusal(typ, name)...)
+	want := kit.SetStrings(ctx, plan.Roles, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -294,7 +183,8 @@ func (r *delegatedRolesResource) Create(ctx context.Context, req resource.Create
 		return
 	}
 
-	r.write(ctx, typ, name, id, have, want, &resp.State, resp.Identity, &resp.Diagnostics, "Delegating DSM roles")
+	last := r.write(ctx, typ, name, have, want, "Delegating DSM roles", &resp.Diagnostics)
+	setRolesState(ctx, &resp.State, resp.Identity, typ, name, id, last, &resp.Diagnostics)
 }
 
 func (r *delegatedRolesResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -306,25 +196,20 @@ func (r *delegatedRolesResource) Read(ctx context.Context, req resource.ReadRequ
 
 	typ, name := state.PrincipalType.ValueString(), state.Name.ValueString()
 
-	if typ != dsmdelegation.TypeUser && typ != dsmdelegation.TypeGroup {
-		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("principal_type must be \"user\" or \"group\"; got %q.", typ))
-		return
-	}
-
 	roles, id, found, err := readRoles(ctx, r.data.Client, typ, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM delegated roles", err)
 		return
 	}
 
-	if found && replaced(state, id) {
-		resp.Diagnostics.AddWarning(replacedSummary(typ),
-			fmt.Sprintf("DSM's %s %q has %s %d, but state has %d: it was deleted and created again, and DSM dropped the old one's roles. "+
-				"They are forgotten, and the next plan shows creating the configured roles for the new %s.",
-				typ, name, idName(typ), id, state.PrincipalID.ValueInt64(), typ))
+	p := principal.Principal{Type: typ, Name: name, ID: id}
+	replaced := found && p.Replaced(state.PrincipalID)
+
+	if replaced {
+		resp.Diagnostics.Append(p.ForgottenWarning(state.PrincipalID, "roles"))
 	}
 
-	if !found || replaced(state, id) {
+	if !found || replaced {
 		if resp.Identity != nil {
 			resp.Diagnostics.Append(resp.Identity.Set(ctx, delegatedRolesIdentityModel{PrincipalType: state.PrincipalType, Name: state.Name})...)
 		}
@@ -349,11 +234,8 @@ func (r *delegatedRolesResource) Update(ctx context.Context, req resource.Update
 
 	typ, name := state.PrincipalType.ValueString(), state.Name.ValueString()
 
-	want, diags := roleList(ctx, plan.Roles)
-	resp.Diagnostics.Append(diags...)
-	prior, diags := roleList(ctx, state.Roles)
-	resp.Diagnostics.Append(diags...)
-	resp.Diagnostics.Append(r.refusal(typ, name)...)
+	want := kit.SetStrings(ctx, plan.Roles, &resp.Diagnostics)
+	prior := kit.SetStrings(ctx, state.Roles, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -371,8 +253,8 @@ func (r *delegatedRolesResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 
-	if replaced(state, id) {
-		resp.Diagnostics.AddError(replacedSummary(typ), replacedDetail(typ, name, id, state.PrincipalID.ValueInt64()))
+	if p := (principal.Principal{Type: typ, Name: name, ID: id}); p.Replaced(state.PrincipalID) {
+		resp.Diagnostics.Append(p.ChangedAfterPlanError(state.PrincipalID, "roles"))
 		return
 	}
 
@@ -383,34 +265,15 @@ func (r *delegatedRolesResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 
-	r.write(ctx, typ, name, id, have, want, &resp.State, resp.Identity, &resp.Diagnostics, "Updating DSM delegated roles")
-}
-
-// replacedDetail explains an apply refused because the principal was
-// replaced after the plan was made.
-func replacedDetail(typ, name string, inDSM, inState int64) string {
-	return fmt.Sprintf("DSM's %s %q has %s %d, but state has %d: it was deleted and created again outside Terraform after the plan "+
-		"was made, and DSM dropped the old one's roles. The provider will not give the new %s roles in a plan made for the old one. "+
-		"Run terraform plan again: the refresh forgets the old roles, and the plan shows creating them for the new %s.",
-		typ, name, idName(typ), inDSM, inState, typ, typ)
+	last := r.write(ctx, typ, name, have, want, "Updating DSM delegated roles", &resp.Diagnostics)
+	setRolesState(ctx, &resp.State, resp.Identity, typ, name, id, last, &resp.Diagnostics)
 }
 
 // write makes the principal hold want: one set with the difference, then a
-// read-back. State takes the last read, also after a failed write.
-func (r *delegatedRolesResource) write(ctx context.Context, typ, name string, id int64, have, want []string, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics, summary string) {
+// read-back. It returns the roles last read, also after a failed write: that is
+// what state takes.
+func (r *delegatedRolesResource) write(ctx context.Context, typ, name string, have, want []string, summary string, diags *diag.Diagnostics) []string {
 	c := r.data.Client
-
-	admin, err := administrator(ctx, c, typ, name)
-	if err != nil {
-		kit.AddError(diags, "Reading DSM administrators", err)
-		return
-	}
-
-	if admin {
-		diags.AddAttributeError(path.Root("name"), "Roles are not delegated to this principal",
-			fmt.Sprintf("%q is a member of administrators and already holds every administrative right.", name))
-		return
-	}
 
 	var add, remove []string
 	for _, role := range want {
@@ -446,7 +309,7 @@ func (r *delegatedRolesResource) write(ctx context.Context, typ, name string, id
 		})
 	}
 
-	setRolesState(ctx, state, identity, typ, name, id, last, diags)
+	return last
 }
 
 func (r *delegatedRolesResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -467,11 +330,8 @@ func (r *delegatedRolesResource) Delete(ctx context.Context, req resource.Delete
 
 	// DSM drops a deleted principal's roles: those of one created again
 	// under the name are someone else's.
-	if found && replaced(state, id) {
-		resp.Diagnostics.AddWarning(replacedSummary(typ),
-			fmt.Sprintf("DSM's %s %q has %s %d, but state has %d: it was deleted and created again outside Terraform, and DSM dropped "+
-				"the roles Terraform managed. The new %s's roles are left as they are.", typ, name, idName(typ), id, state.PrincipalID.ValueInt64(), typ))
-
+	if p := (principal.Principal{Type: typ, Name: name, ID: id}); found && p.Replaced(state.PrincipalID) {
+		resp.Diagnostics.Append(p.LeftAloneWarning(state.PrincipalID, "roles"))
 		return
 	}
 
@@ -496,7 +356,7 @@ func (r *delegatedRolesResource) ImportState(ctx context.Context, req resource.I
 
 	if req.ID != "" {
 		var ok bool
-		if typ, name, ok = strings.Cut(req.ID, ":"); !ok || name == "" {
+		if typ, name, ok = strings.Cut(req.ID, ":"); !ok {
 			resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("The import ID is <principal_type>:<name>, such as user:alice; got %q.", req.ID))
 			return
 		}
@@ -508,6 +368,12 @@ func (r *delegatedRolesResource) ImportState(ctx context.Context, req resource.I
 		}
 
 		typ, name = identity.PrincipalType.ValueString(), identity.Name.ValueString()
+	}
+
+	if !principal.ValidType(typ) || name == "" {
+		resp.Diagnostics.AddError("Invalid import ID",
+			fmt.Sprintf("principal_type must be \"user\" or \"group\", and name the user or group; got %q and %q.", typ, name))
+		return
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("principal_type"), types.StringValue(typ))...)
@@ -533,18 +399,4 @@ func setRolesState(ctx context.Context, state *tfsdk.State, identity *tfsdk.Reso
 	if identity != nil {
 		diags.Append(identity.Set(ctx, delegatedRolesIdentityModel{PrincipalType: types.StringValue(typ), Name: types.StringValue(name)})...)
 	}
-}
-
-// roleList reads a known set of roles, sorted as dsmdelegation.Get returns
-// them.
-func roleList(ctx context.Context, s types.Set) ([]string, diag.Diagnostics) {
-	var roles []string
-	diags := s.ElementsAs(ctx, &roles, false)
-	slices.Sort(roles)
-
-	if roles == nil {
-		roles = []string{}
-	}
-
-	return roles, diags
 }

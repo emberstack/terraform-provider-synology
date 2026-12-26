@@ -38,7 +38,7 @@ resource "synology_fileservice_smb" "this" {
 - `change_notify` (Boolean) Whether clients are notified of file changes.
 - `debug_log` (Boolean) Whether SMB debug logging is on.
 - `delete_veto_files` (Boolean) Whether a folder that holds only veto files may be deleted; needs `veto_files_enabled`.
-- `dfs_enabled` (Boolean) Whether DFS (Microsoft Distributed File System) is on; needs `enabled`.
+- `dfs_enabled` (Boolean) Whether DFS (Microsoft Distributed File System) is on.
 - `directory_sort` (Boolean) Whether directory listings are sorted on the server.
 - `durable_handles` (Boolean) Whether durable handles are on, so that clients can reconnect to open files.
 - `enabled` (Boolean) Whether the SMB service runs.
@@ -46,9 +46,9 @@ resource "synology_fileservice_smb" "this" {
 - `mac_character_mapping` (Boolean) Whether characters macOS allows and Windows does not are mapped (catia); works best with `symlinks` on.
 - `mac_fruit_locking` (Boolean) Whether macOS (fruit) file locking is on.
 - `max_protocol` (String) The highest SMB protocol DSM offers; not below `min_protocol`. One of `smb1`, `smb2`, `smb2_large_mtu`, `smb3`.
-- `min_protocol` (String) The lowest SMB protocol DSM accepts. One of `smb1`, `smb2`, `smb2_large_mtu`.
-- `multichannel` (Boolean) Whether SMB3 multichannel is on; needs `async_read`. DSM refuses it while a network bond exists.
-- `ntlmv1_auth` (Boolean) Whether NTLMv1 authentication is accepted. It is insecure; leave it off unless an old client needs it.
+- `min_protocol` (String) The lowest SMB protocol DSM accepts. One of `smb1`, `smb2`, `smb2_large_mtu`, `smb3`.
+- `multichannel` (Boolean) Whether SMB3 multichannel is on.
+- `ntlmv1_auth` (Boolean) Whether NTLMv1 authentication is accepted.
 - `opportunistic_locking` (Boolean) Whether opportunistic locking is on. Turning it off turns SMB2 leases and SMB3 directory leasing off.
 - `performance_chart` (Boolean) Whether DSM records SMB performance for its charts.
 - `previous_versions_disabled` (Boolean) Whether Windows Previous Versions (snapshots) is hidden from clients.
@@ -60,13 +60,13 @@ resource "synology_fileservice_smb" "this" {
 - `strict_allocate_disabled` (Boolean) Whether strict allocation is off, which speeds up writes on some volumes.
 - `strict_sync` (Boolean) Whether every client sync request is written to disk at once.
 - `symlinks` (Boolean) Whether clients may follow symbolic links.
-- `transport_encryption` (String) SMB3 transport encryption: off, as the client asks, or required. Needs `max_protocol = "smb3"`; `required` also turns opportunistic locking off. One of `disabled`, `client_decides`, `required`.
+- `transport_encryption` (String) SMB3 transport encryption: off, as the client asks, or required. Needs `max_protocol = "smb3"`. One of `disabled`, `client_decides`, `required`.
 - `veto_files` (String) The veto file patterns, each between slashes, such as `/*.tmp/Thumbs.db/`. DSM keeps the list while `veto_files_enabled` is false, and never empties it: set `veto_files_enabled = false` instead.
 - `veto_files_enabled` (Boolean) Whether the files `veto_files` matches are hidden and inaccessible.
 - `wide_links` (Boolean) Whether symbolic links may point outside their shared folder; needs `symlinks`.
 - `wildcard_search` (Boolean) Whether wildcard searches use DSM's search acceleration.
 - `wins_server` (String) The WINS server's IPv4 address, or empty for none.
-- `workgroup` (String) The workgroup, 1 to 15 ASCII characters. DSM keeps it read-only while it is joined to a domain.
+- `workgroup` (String) The workgroup, 1 to 15 ASCII characters, without `*` or `"`.
 
 ### Read-Only
 

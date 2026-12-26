@@ -215,17 +215,25 @@ func Same(a, b Entry) bool {
 	return true
 }
 
-// SameEntries reports whether two lists hold the same entries in the same
-// order.
-func SameEntries(a, b []Entry) bool {
+// SameSet reports whether two lists hold the same entries, in any order: DSM
+// may list explicit entries in another order than they were sent.
+func SameSet(a, b []Entry) bool {
 	if len(a) != len(b) {
 		return false
 	}
 
-	for i := range a {
-		if !Same(a[i], b[i]) {
-			return false
+	used := make([]bool, len(b))
+
+outer:
+	for _, x := range a {
+		for j, y := range b {
+			if !used[j] && Same(x, y) {
+				used[j] = true
+				continue outer
+			}
 		}
+
+		return false
 	}
 
 	return true
@@ -257,24 +265,6 @@ func (ch Change) params() client.Params {
 		"inherited":  ch.Inherit,
 		"acl_recur":  false,
 	}
-}
-
-// SelfDenied asks DSM whether the change would deny the signed-in account
-// access to the path.
-func SelfDenied(ctx context.Context, c *client.Client, ch Change) (bool, error) {
-	var data struct {
-		IsDenied *bool `json:"is_denied"`
-	}
-
-	if err := c.Call(ctx, MethodCheckDenied, ch.params(), &data); err != nil {
-		return false, err
-	}
-
-	if data.IsDenied == nil {
-		return false, &client.UnexpectedReplyError{API: MethodCheckDenied.API, Method: MethodCheckDenied.Name, What: "the reply has no is_denied"}
-	}
-
-	return *data.IsDenied, nil
 }
 
 // Set writes the path's explicit entries and inheritance, not recursively.

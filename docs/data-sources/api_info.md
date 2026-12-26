@@ -27,7 +27,7 @@ output "auth_max_version" {
 
 ### Optional
 
-- `names` (List of String) API names to look up, such as `SYNO.API.Auth`. Omit to list every API.
+- `names` (List of String) API names to look up, such as `SYNO.API.Auth`. Omit to list every API; an empty list returns none.
 
 ### Read-Only
 

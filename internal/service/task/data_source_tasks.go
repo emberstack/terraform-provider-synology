@@ -109,7 +109,7 @@ func (d *tasksDataSource) Read(ctx context.Context, _ datasource.ReadRequest, re
 	events := map[string]string{}
 
 	for _, t := range tasks {
-		if t.Event() {
+		if t.Triggered() {
 			triggered, err := dsmtask.ListTriggered(ctx, c)
 			if err != nil {
 				kit.AddError(&resp.Diagnostics, "Reading DSM triggered tasks", err)
@@ -146,7 +146,7 @@ func (d *tasksDataSource) Read(ctx context.Context, _ datasource.ReadRequest, re
 			item.Action = types.StringNull()
 		}
 
-		if t.Event() {
+		if t.Triggered() {
 			item.ID = types.Int64Null()
 
 			if e, ok := events[t.Name]; ok {

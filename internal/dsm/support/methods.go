@@ -14,15 +14,21 @@ const (
 	apiDataCollect = "SYNO.Core.DataCollect"
 )
 
+// CodeFastSupportUnchanged answers a SupportService.Setting set to the value
+// DSM already has.
+const CodeFastSupportUnchanged = 10002
+
+var serviceCodes = map[int]string{CodeFastSupportUnchanged: "fast support already has this value"}
+
 // The methods. SupportService.Setting advertises versions 1 and 2, but get v2
-// answers 103, so the provider uses 1; get answers {fast_support}, and a set
-// to the value DSM already has answers 10002, so the provider writes it only
-// to change it. SupportForm.Service get answers the support channel and debug
+// answers 103, so the provider uses 1; get answers {fast_support}, and set
+// refuses the value DSM already has (CodeFastSupportUnchanged), so the
+// provider writes it only to change it. SupportForm.Service get answers the support channel and debug
 // switches; set takes enable_support_channel alone and keeps the rest.
 // DataCollect get answers {enable}. Every set is a settings write.
 var (
 	MethodServiceGet = client.Method{API: apiService, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
-	MethodServiceSet = client.Method{API: apiService, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true}
+	MethodServiceSet = client.Method{API: apiService, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true, Codes: serviceCodes}
 
 	MethodFormGet = client.Method{API: apiForm, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
 	MethodFormSet = client.Method{API: apiForm, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Settings: true}

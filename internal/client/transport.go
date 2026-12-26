@@ -5,51 +5,33 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"sync/atomic"
-	"syscall"
 )
 
-// envelope is the wrapper DSM puts around every Web API response.
-type envelope struct {
-	Success *bool           `json:"success"`
-	Data    json.RawMessage `json:"data"`
-	Error   *struct {
-		Code int `json:"code"`
-		// Errors is a per-path list on File Station, but an object on
-		// others (the 2FA login answer), so it is decoded leniently.
-		Errors json.RawMessage `json:"errors"`
-	} `json:"error"`
-}
+// post makes one attempt at ex and reads the reply. The session's token
+// travels in the X-SYNO-TOKEN header, and its id in the body and, for a method
+// that wants it, in the id cookie. The attempt is bounded by the provider's
+// timeout, or the method's when that is longer.
+func (c *Client) post(ctx context.Context, ex exchange, s signedIn) (*http.Response, []byte, error) {
+	m := ex.m
 
-// post sends body to /webapi/<path> and reads at most limit bytes of the
-// reply. The URL never carries a query string. token, when set, travels in the
-// X-SYNO-TOKEN header, and cookieSID in the id cookie. One attempt is bounded
-// by m's timeout, or the provider's.
-func (c *Client) post(ctx context.Context, m Method, path string, body []byte, contentType, token, cookieSID string, limit int) (*http.Response, []byte, error) {
-	api, method := m.API, m.Name
-
-	timeout := c.timeout
-	if m.Timeout > 0 {
-		timeout = m.Timeout
+	body, contentType, err := ex.body(s.sid)
+	if err != nil {
+		return nil, nil, &RequestError{API: m.API, Method: m.Name, What: "cannot build the request body"}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, max(c.timeout, m.Timeout))
 	defer cancel()
 
 	// JoinPath takes escaped path text. resolve only lets a bare .cgi name
 	// through, which escaping leaves as it is.
-	endpoint := c.base.JoinPath("webapi", url.PathEscape(path))
-	if endpoint.RawQuery != "" {
-		return nil, nil, &RequestError{API: api, Method: method, What: "request URL has a query string"}
-	}
+	endpoint := c.base.JoinPath("webapi", url.PathEscape(ex.path))
 
 	// sent turns true once the whole request was written: from then on DSM
 	// may have acted on it.
@@ -58,108 +40,74 @@ func (c *Client) post(ctx context.Context, m Method, path string, body []byte, c
 
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
-		return nil, nil, &RequestError{API: api, Method: method, What: "cannot build the request"}
+		return nil, nil, &RequestError{API: m.API, Method: m.Name, What: "cannot build the request"}
 	}
 
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
-	if token != "" {
-		req.Header.Set("X-SYNO-TOKEN", token)
+	if !s.token.IsZero() {
+		req.Header.Set("X-SYNO-TOKEN", s.token.reveal())
 	}
 
-	if cookieSID != "" {
-		req.Header.Set("Cookie", "id="+cookieSID)
+	if m.SessionCookie && !s.sid.IsZero() {
+		req.Header.Set("Cookie", "id="+s.sid.reveal())
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, nil, newTransportError(api, method, err, sent.Load())
+		return nil, nil, newTransportError(m, err, sent.Load())
 	}
 	// The body is read in full below; a close error after that changes nothing.
 	defer func() { _ = resp.Body.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(ex.limit)+1))
 	if err != nil {
-		return nil, nil, newTransportError(api, method, err, true)
+		return nil, nil, newTransportError(m, err, true)
 	}
 
-	if len(data) > limit {
-		return nil, nil, &UnexpectedReplyError{API: api, Method: method, What: "response larger than " + SizeText(limit)}
+	if len(data) > ex.limit {
+		return nil, nil, &UnexpectedReplyError{API: m.API, Method: m.Name, What: "response larger than " + SizeText(ex.limit)}
 	}
 
 	return resp, data, nil
 }
 
-// decodeResponse checks the HTTP status and returns the envelope's data, or
-// the error DSM reported.
-func decodeResponse(m Method, version int, resp *http.Response, body []byte) (json.RawMessage, error) {
-	api, method := m.API, m.Name
+// TransportCause is the category of a failure below HTTP.
+type TransportCause string
 
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, &HTTPError{API: api, Method: method, StatusCode: resp.StatusCode, Redirect: true}
-	}
+const (
+	CausePinMismatch      TransportCause = "tls-pin"
+	CauseHostname         TransportCause = "x509-hostname"
+	CauseUnknownAuthority TransportCause = "x509-unknown-authority"
+	CauseCertificate      TransportCause = "x509-other"
+	CauseNotTLS           TransportCause = "not-tls"
+	CauseTimeout          TransportCause = "timeout"
+	CauseCanceled         TransportCause = "canceled"
+	CauseDNS              TransportCause = "dns"
+	CauseConnect          TransportCause = "connect"
+	CauseReset            TransportCause = "reset"
+	CauseEOF              TransportCause = "eof"
+	CauseOther            TransportCause = "other"
+)
 
-	looksHTML := isHTML(resp, body)
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		if looksHTML {
-			return nil, &CrashError{API: api, Method: method, StatusCode: resp.StatusCode}
-		}
-
-		return nil, &HTTPError{API: api, Method: method, StatusCode: resp.StatusCode}
-	}
-
-	if looksHTML {
-		return nil, &CrashError{API: api, Method: method, StatusCode: resp.StatusCode}
-	}
-
-	var env envelope
-	if err := json.Unmarshal(body, &env); err != nil {
-		return nil, &UnexpectedReplyError{API: api, Method: method, What: "response is not a DSM envelope"}
-	}
-
-	if env.Success == nil {
-		return nil, &UnexpectedReplyError{API: api, Method: method, What: "envelope has no success field"}
-	}
-
-	if !*env.Success {
-		apiErr := &APIError{API: api, Method: method, Version: version}
-		if env.Error != nil {
-			apiErr.Code = env.Error.Code
-			apiErr.Meaning = codeMeaning(m, env.Error.Code)
-
-			var list []struct {
-				Code int `json:"code"`
-			}
-			if json.Unmarshal(env.Error.Errors, &list) == nil {
-				for _, e := range list {
-					apiErr.Inner = append(apiErr.Inner, e.Code)
-				}
-			}
-		}
-
-		return nil, apiErr
-	}
-
-	return env.Data, nil
+func newTransportError(m Method, err error, sent bool) *TransportError {
+	return &TransportError{API: m.API, Method: m.Name, Cause: classifyTransport(err), Sent: sent}
 }
 
-func isHTML(resp *http.Response, body []byte) bool {
-	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err == nil && mediaType == "text/html" {
-		return true
+// waitError is err, or, when a caller's context ended while it waited for a
+// request m that callers share, the TransportError the caller's own request
+// would have failed with.
+func waitError(m Method, err error) error {
+	//nolint:errorlint // Flight.Do returns a context's own error unwrapped; a request's failure is one of the client's types.
+	if err == context.Canceled || err == context.DeadlineExceeded {
+		return newTransportError(m, err, false)
 	}
 
-	return bytes.HasPrefix(bytes.TrimSpace(body), []byte("<"))
+	return err
 }
 
-func newTransportError(api, method string, err error, sent bool) *TransportError {
-	cause, timeout := classifyTransport(err)
-
-	return &TransportError{API: api, Method: method, Cause: cause, Timeout: timeout, Sent: sent}
-}
-
-func classifyTransport(err error) (string, bool) {
+func classifyTransport(err error) TransportCause {
 	var (
 		hostErr    x509.HostnameError
 		authErr    x509.UnknownAuthorityError
@@ -174,28 +122,28 @@ func classifyTransport(err error) (string, bool) {
 
 	switch {
 	case errors.As(err, &pinErr):
-		return "tls-pin", false
+		return CausePinMismatch
 	case errors.As(err, &hostErr):
-		return "x509-hostname", false
+		return CauseHostname
 	case errors.As(err, &authErr):
-		return "x509-unknown-authority", false
+		return CauseUnknownAuthority
 	case errors.As(err, &invalidErr), errors.As(err, &certErr):
-		return "x509-other", false
-	case errors.As(err, &recordErr):
-		return "not-tls", false
+		return CauseCertificate
+	case errors.As(err, &recordErr), errors.Is(err, http.ErrSchemeMismatch):
+		return CauseNotTLS
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
-		return "timeout", true
+		return CauseTimeout
 	case errors.Is(err, context.Canceled):
-		return "canceled", false
+		return CauseCanceled
 	case errors.As(err, &dnsErr):
-		return "dns", false
+		return CauseDNS
 	case errors.As(err, &opErr) && opErr.Op == "dial":
-		return "connect", false
-	case errors.Is(err, syscall.ECONNRESET):
-		return "reset", false
+		return CauseConnect
+	case isReset(err):
+		return CauseReset
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "eof", false
+		return CauseEOF
 	default:
-		return "other", false
+		return CauseOther
 	}
 }

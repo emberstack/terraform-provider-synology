@@ -171,6 +171,7 @@
                 "GlobalIPv6Address": "string",
                 "GlobalIPv6PrefixLen": "number",
                 "IPAMConfig": {
+                  "?": "null",
                   "IPv4Address": "string"
                 },
                 "IPAddress": "string",

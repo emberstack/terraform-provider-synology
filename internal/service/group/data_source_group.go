@@ -65,7 +65,7 @@ func (d *groupDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 
 	name := config.Name.ValueString()
 
-	have, found, err := readMembers(ctx, d.data.Client, name)
+	observed, found, err := readMembers(ctx, d.data.Client, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM group", err)
 		return
@@ -76,13 +76,13 @@ func (d *groupDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		return
 	}
 
-	members, diags := types.SetValueFrom(ctx, types.StringType, have.members)
+	members, diags := types.SetValueFrom(ctx, types.StringType, observed.members)
 	resp.Diagnostics.Append(diags...)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, groupDataSourceModel{
 		Name:        types.StringValue(name),
-		GID:         types.Int64PointerValue(have.group.GID),
-		Description: types.StringPointerValue(have.group.Description),
+		GID:         types.Int64PointerValue(observed.group.GID),
+		Description: types.StringPointerValue(observed.group.Description),
 		Members:     members,
 	})...)
 }

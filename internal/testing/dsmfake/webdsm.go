@@ -53,7 +53,10 @@ func init() {
 			}
 
 			if next["http_port"] != nil && next["http_port"] == next["https_port"] {
+				// DSM refuses them (3511), but no pinned recording shows it.
+				f.t.Errorf("dsmfake: %s with %v as both external ports", key, next["http_port"])
 				replyFail(w, 101)
+
 				return true
 			}
 
@@ -78,19 +81,6 @@ func (f *Fake) webDSM() *webDSMState {
 			external: map[string]any{"hostname": ""},
 		}
 	})
-}
-
-// SetDSMWeb sets DSM's own ports and custom domain ("" for none).
-func (f *Fake) SetDSMWeb(httpPort, httpsPort int, fqdn string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	s := f.webDSM()
-	s.web["http_port"], s.web["https_port"], s.web["fqdn"] = httpPort, httpsPort, nil
-
-	if fqdn != "" {
-		s.web["fqdn"] = fqdn
-	}
 }
 
 // ExternalAccess returns the external access address as get answers it.

@@ -95,17 +95,24 @@ var docRanges = []netip.Prefix{
 
 var volumeSegment = regexp.MustCompile(`^volume[0-9]+$`)
 
+// WriteGuarded reports whether a write prefix is set, so the write guard is
+// on. A dsm package that reads DSM only to run CheckWrite skips the read when
+// it is off.
+func (c *Client) WriteGuarded() bool {
+	return c.writePrefix != ""
+}
+
 // guardWrite enforces WritePrefix: every check of m must pass for p. Settings
 // writes also need WriteSettings, and run their checks too. It fails closed: a
 // write that is not a settings write and has no check identifying its object
 // is refused, as is a value a check cannot read.
 func (c *Client) guardWrite(m Method, p Params) error {
-	if c.writePrefix == "" || m.Kind != KindWrite {
+	if !c.WriteGuarded() || m.Kind != KindWrite {
 		return nil
 	}
 
 	refuse := func(what string) error {
-		return &RequestError{API: m.API, Method: m.Name, What: "write guard: " + what + "; refusing to send"}
+		return &RequestError{API: m.API, Method: m.Name, What: "write guard: " + what + "; refusing to send while SYNOLOGY_ACC_WRITE_PREFIX, the acceptance tests' setting, is set"}
 	}
 
 	if m.Settings && !c.writeSettings {
@@ -203,7 +210,7 @@ func (c *Client) checkValue(m Method, check Check, v string) string {
 			return "path " + strconv.Quote(v) + " " + why
 		}
 	case IsLeaf:
-		if why := checkLeaf(v); why != "" {
+		if why := leafProblem(v); why != "" {
 			return "leaf " + strconv.Quote(v) + " " + why
 		}
 	case IsSeenID:
@@ -433,7 +440,7 @@ func (c *Client) CheckWrite(m Method, p Params) error {
 // has the prefix. Numeric ids are registered in decimal. It does nothing
 // without a write prefix.
 func (c *Client) SeeID(scope, id, name string) {
-	if c.writePrefix == "" || id == "" {
+	if !c.WriteGuarded() || id == "" {
 		return
 	}
 
@@ -465,5 +472,5 @@ func (c *Client) seenID(scope, id string) bool {
 // it for objects a request changes without naming them, such as the members a
 // complete-list set leaves out, which no check of the request can see.
 func (c *Client) WriteAdmitsName(name string) bool {
-	return c.writePrefix == "" || strings.HasPrefix(name, c.writePrefix)
+	return !c.WriteGuarded() || strings.HasPrefix(name, c.writePrefix)
 }

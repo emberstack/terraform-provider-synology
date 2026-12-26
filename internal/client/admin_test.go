@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
-	"github.com/emberstack/terraform-provider-synology/internal/dsm/share"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
@@ -16,17 +15,17 @@ import (
 func TestNotAdministrator(t *testing.T) {
 	t.Parallel()
 
-	f := dsmfake.New(t)
+	f := thingFake(t)
 	c := fakeClient(t, f)
 
 	f.AddAPI("SYNO.Test.Own", dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 		func(*dsmfake.Fake, dsmfake.Request) (any, int) { return nil, client.CodeNoPermission })
 
-	f.FailOnce("SYNO.Core.Share.list", client.CodeNoPermission)
+	f.FailOnce("SYNO.Test.Thing.list", client.CodeNoPermission)
 
-	_, err := share.List(context.Background(), c)
-	if client.ErrorCode(err) != client.CodeNoPermission || !client.NotAdministrator(err) {
-		t.Fatalf("error = %v, want code 105 reported as a missing administrator right", err)
+	_, err := listThings(context.Background(), c)
+	if client.ErrorCode(err) != client.CodeNoPermission {
+		t.Fatalf("error = %v, want code 105", err)
 	}
 
 	if !strings.Contains(err.Error(), "DSM error 105") || !strings.Contains(err.Error(), "must be a member of the administrators group") {
@@ -42,11 +41,7 @@ func TestNotAdministrator(t *testing.T) {
 		Codes: map[int]string{client.CodeNoPermission: "the method's own meaning"}}
 
 	err = c.Call(context.Background(), own, nil, nil)
-	if client.NotAdministrator(err) || !strings.Contains(err.Error(), "the method's own meaning") {
+	if strings.Contains(err.Error(), "administrators") || !strings.Contains(err.Error(), "the method's own meaning") {
 		t.Errorf("error = %v, want the method's own meaning of 105", err)
-	}
-
-	if client.NotAdministrator(nil) {
-		t.Error("NotAdministrator(nil) = true")
 	}
 }

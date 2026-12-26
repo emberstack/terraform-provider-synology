@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -111,14 +110,13 @@ func KeepUnset() UnsetKept { return UnsetKept{} }
 type UnsetKept struct{}
 
 var (
-	_ planmodifier.String  = UnsetKept{}
-	_ planmodifier.Bool    = UnsetKept{}
-	_ planmodifier.Int64   = UnsetKept{}
-	_ planmodifier.Float64 = UnsetKept{}
-	_ planmodifier.List    = UnsetKept{}
-	_ planmodifier.Set     = UnsetKept{}
-	_ planmodifier.Map     = UnsetKept{}
-	_ planmodifier.Object  = UnsetKept{}
+	_ planmodifier.String = UnsetKept{}
+	_ planmodifier.Bool   = UnsetKept{}
+	_ planmodifier.Int64  = UnsetKept{}
+	_ planmodifier.List   = UnsetKept{}
+	_ planmodifier.Set    = UnsetKept{}
+	_ planmodifier.Map    = UnsetKept{}
+	_ planmodifier.Object = UnsetKept{}
 )
 
 func (UnsetKept) Description(context.Context) string {
@@ -151,12 +149,6 @@ func (UnsetKept) PlanModifyInt64(_ context.Context, req planmodifier.Int64Reques
 	}
 }
 
-func (UnsetKept) PlanModifyFloat64(_ context.Context, req planmodifier.Float64Request, resp *planmodifier.Float64Response) {
-	if keep(req.State.Raw, req.Plan.Raw, req.ConfigValue) {
-		resp.PlanValue = req.StateValue
-	}
-}
-
 func (UnsetKept) PlanModifyList(_ context.Context, req planmodifier.ListRequest, resp *planmodifier.ListResponse) {
 	if keep(req.State.Raw, req.Plan.Raw, req.ConfigValue) {
 		resp.PlanValue = req.StateValue
@@ -183,11 +175,9 @@ func (UnsetKept) PlanModifyObject(_ context.Context, req planmodifier.ObjectRequ
 
 // MergeSettings compares the configured settings with DSM's current ones, by
 // key, as JSON values (so 1 and 1.0 are equal, and a key DSM lacks differs).
-// It returns the write that makes DSM show configured, and false when nothing
-// differs. With full, the write is current with the configured values merged
-// in, for an API that wants the whole group; otherwise it holds the changed
-// keys only.
-func MergeSettings(current, configured map[string]any, full bool) (map[string]any, bool) {
+// It returns the settings that differ, with their configured values, and false
+// when none does.
+func MergeSettings(current, configured map[string]any) (map[string]any, bool) {
 	changed := map[string]any{}
 
 	for key, want := range configured {
@@ -200,20 +190,13 @@ func MergeSettings(current, configured map[string]any, full bool) (map[string]an
 		return nil, false
 	}
 
-	if !full {
-		return changed, true
-	}
-
-	write := maps.Clone(current)
-	maps.Copy(write, changed)
-
-	return write, true
+	return changed, true
 }
 
 // SettingsShow reports whether current shows every configured setting, as
 // MergeSettings compares them.
 func SettingsShow(current, configured map[string]any) bool {
-	_, differs := MergeSettings(current, configured, false)
+	_, differs := MergeSettings(current, configured)
 
 	return !differs
 }
@@ -254,9 +237,12 @@ type SettingsWrite[T any] struct {
 	Lock func() (unlock func())
 	// Read reads the setting group from DSM.
 	Read func(ctx context.Context) (T, error)
+	// Check, when set, decides before Write whether DSM's current settings
+	// allow the change. An error it adds refuses the apply.
+	Check func(ctx context.Context, current T, diags *diag.Diagnostics)
 	// Write sends what makes current show the configured settings, built as
-	// the API wants it (MergeSettings), and reports false, sending nothing,
-	// when nothing differs.
+	// the API wants it (MergeSettings). It reports false when it sent nothing:
+	// nothing differs or, with an error, the change is refused for that reason.
 	Write func(ctx context.Context, current T) (sent bool, err error)
 	// Shows reports whether s shows every configured setting.
 	Shows func(s T) bool
@@ -265,9 +251,10 @@ type SettingsWrite[T any] struct {
 // ApplySettings reads the setting group, writes when it differs from the
 // configuration, and reads DSM back until every configured setting shows,
 // with Settle's rules for errors and unknown outcomes: a write is never sent
-// twice. It returns the last read of DSM and whether there is one; state takes
-// that read, also after a failed write, so that it follows DSM. Errors and
-// warnings go to diags.
+// twice. It returns the last read of DSM and whether state takes it, also after
+// a failed write, so that state follows DSM. Without a read, and when Check or
+// Write refuses the change, state must keep what it had: nothing on create, so
+// the group can still be imported. Errors and warnings go to diags.
 func ApplySettings[T any](ctx context.Context, diags *diag.Diagnostics, w SettingsWrite[T]) (T, bool) {
 	if w.Lock != nil {
 		defer w.Lock()()
@@ -281,11 +268,26 @@ func ApplySettings[T any](ctx context.Context, diags *diag.Diagnostics, w Settin
 		return last, false
 	}
 
-	last, have := current, true
+	last = current
+
+	if w.Check != nil {
+		var found diag.Diagnostics
+
+		w.Check(ctx, current, &found)
+		diags.Append(found...)
+
+		if found.HasError() {
+			return last, false
+		}
+	}
 
 	sent, err := w.Write(ctx, current)
-	if !sent && err == nil {
-		return last, have
+	if !sent {
+		if err != nil {
+			AddError(diags, "Writing DSM "+w.Kind, err)
+		}
+
+		return last, err == nil
 	}
 
 	Settle(ctx, diags, Write{
@@ -306,5 +308,5 @@ func ApplySettings[T any](ctx context.Context, diags *diag.Diagnostics, w Settin
 			"State holds what DSM shows; the next plan shows any difference.",
 	})
 
-	return last, have
+	return last, true
 }

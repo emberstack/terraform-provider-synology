@@ -1,7 +1,6 @@
 // Package share is SYNO.Core.Share and the APIs around shared folders:
-// SYNO.Core.Share.Permission (permissions), SYNO.Core.Storage.Volume (the
-// volumes they live on), SYNO.Core.Share.Snapshot (their snapshots),
-// SYNO.Core.RecycleBin (emptying a recycle bin) and
+// SYNO.Core.Share.Permission (permissions), SYNO.Core.Share.Snapshot (their
+// snapshots), SYNO.Core.RecycleBin (emptying a recycle bin) and
 // SYNO.Core.Share.PermissionReport (permission reports).
 package share
 
@@ -14,7 +13,6 @@ import (
 const (
 	api           = "SYNO.Core.Share"
 	permissionAPI = "SYNO.Core.Share.Permission"
-	volumeAPI     = "SYNO.Core.Storage.Volume"
 	snapshotAPI   = "SYNO.Core.Share.Snapshot"
 	recycleBinAPI = "SYNO.Core.RecycleBin"
 	reportAPI     = "SYNO.Core.Share.PermissionReport"
@@ -31,7 +29,8 @@ const (
 	// CodeVolumeRequired answers a set without vol_path.
 	CodeVolumeRequired = 403
 	// CodeRefused answers a write DSM will not accept, such as a description
-	// over 64 characters. It is a refusal, never retried.
+	// over 64 characters, or a permission set naming a user or group DSM does
+	// not have. It is a refusal, never retried.
 	CodeRefused = 3300
 	// CodeExists answers a create for a name that is taken.
 	CodeExists = 3301
@@ -46,9 +45,6 @@ const (
 	// CodeRecycleBinNoShare answers a recycle-bin start for a shared folder
 	// DSM does not have.
 	CodeRecycleBinNoShare = 5801
-	// CodePrincipalNotFound answers a permission set naming a user or group
-	// DSM does not have.
-	CodePrincipalNotFound = 3300
 )
 
 var (
@@ -77,16 +73,18 @@ var (
 		CodeReportFailed: "DSM could not write the report, for example into a folder that does not exist",
 	}
 	permissionCodes = map[int]string{
-		CodeNotFound:          "no such shared folder",
-		CodePrincipalNotFound: "DSM refused the permissions, for example for a user or group that does not exist",
+		CodeNotFound: "no such shared folder",
+		CodeRefused:  "DSM refused the permissions, for example for a user or group that does not exist",
 	}
 )
 
 // The shared-folder methods. list returns every shared folder with the
 // additional fields asked for. create and set take the name and a shareinfo
 // JSON object that carries the name again with the settings, and answer
-// {name}; set needs vol_path and keeps any setting it leaves out. delete takes
-// a JSON array of names and answers no data.
+// {name}; set needs vol_path and keeps any setting it leaves out. A set with
+// enable_share_cow or enable_share_compress changes it as a background task,
+// whose task_id it answers too. delete takes a JSON array of names and answers
+// no data.
 var (
 	MethodList = client.Method{API: api, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
 
@@ -104,13 +102,6 @@ var (
 	MethodPermissionList = client.Method{API: permissionAPI, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: permissionCodes}
 	MethodPermissionSet  = client.Method{API: permissionAPI, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: permissionCodes, Checks: []client.Check{{Param: "name", Is: client.IsName}}}
 )
-
-// MethodVolumeList lists the volumes: {volumes: [...], total, offset}, each
-// with volume_path, fs_type, volume_attribute, volume_quota_status, status,
-// readonly, crashed and size_total_byte (a string). The provider never calls
-// get, which answers a missing volume with 117, a code the client treats as
-// transient.
-var MethodVolumeList = client.Method{API: volumeAPI, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
 
 // The snapshot reads. list (version 2) takes the shared folder's name and
 // answers {snapshots: [...], total}, each {time, desc, lock,
@@ -154,6 +145,6 @@ var (
 // Methods lists every method the family calls.
 var Methods = []client.Method{
 	MethodList, MethodCreate, MethodSet, MethodDelete, MethodPermissionList, MethodPermissionSet,
-	MethodVolumeList, MethodSnapshotList, MethodSnapshotConf, MethodRecycleBinStart, MethodRecycleBinGet,
+	MethodSnapshotList, MethodSnapshotConf, MethodRecycleBinStart, MethodRecycleBinGet,
 	MethodReportExport, MethodReportStatus, MethodReportStop,
 }

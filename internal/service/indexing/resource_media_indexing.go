@@ -4,6 +4,7 @@ package indexing
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -27,20 +28,17 @@ var Family = kit.Family{
 	},
 }
 
-// scheduleOnly ends the description of a setting DSM keeps only in schedule
-// mode.
-const scheduleOnly = "Setting it while `schedule_mode` is, or stays, `always` is refused: DSM takes it only with schedule mode."
+// The settings of the schedule, which DSM takes whole.
+const (
+	scheduleMode      = "schedule_mode"
+	scheduleDays      = "schedule_days"
+	scheduleStartHour = "schedule_start_hour"
+	scheduleHours     = "schedule_hours"
+)
 
-// scheduleSetting returns the first schedule setting want configures, or "".
-func scheduleSetting(want settingsgroup.Values) string {
-	for _, name := range []string{"schedule_days", "schedule_start_hour", "schedule_hours"} {
-		if _, ok := want[name]; ok {
-			return name
-		}
-	}
-
-	return ""
-}
+// keptInAlways ends the description of a setting that matters only in
+// schedule mode.
+const keptInAlways = "DSM keeps it while `schedule_mode` is `always`; a change is then refused."
 
 // NewMediaIndexingResource returns the synology_media_indexing resource.
 func NewMediaIndexingResource() resource.Resource {
@@ -51,10 +49,10 @@ func NewMediaIndexingResource() resource.Resource {
 		Description: "The Indexing Service's thumbnail quality and schedule (Control Panel > Indexing Service).",
 		Settings: []settingsgroup.Setting{
 			{Name: "thumbnail_quality", Kind: settingsgroup.String, Description: "The quality of the thumbnails DSM makes: `normal` or `high`."},
-			{Name: "schedule_mode", Kind: settingsgroup.String, Description: "`always` indexes whenever files change; `schedule` only within the hours below."},
-			{Name: "schedule_days", Kind: settingsgroup.IntSet, Description: "In `schedule` mode, the days indexing runs: 0 (Sunday) to 6 (Saturday). " + scheduleOnly},
-			{Name: "schedule_start_hour", Kind: settingsgroup.Int, Description: "In `schedule` mode, the hour indexing starts, 0-23. " + scheduleOnly},
-			{Name: "schedule_hours", Kind: settingsgroup.Int, Description: "In `schedule` mode, how many hours indexing runs, 1-24. " + scheduleOnly},
+			{Name: scheduleMode, Kind: settingsgroup.String, Description: "`always` indexes whenever files change; `schedule` only within the hours below."},
+			{Name: scheduleDays, Kind: settingsgroup.IntSet, Description: "In `schedule` mode, the days indexing runs: 0 (Sunday) to 6 (Saturday). " + keptInAlways},
+			{Name: scheduleStartHour, Kind: settingsgroup.Int, Description: "In `schedule` mode, the hour indexing starts, 0-23. " + keptInAlways},
+			{Name: scheduleHours, Kind: settingsgroup.Int, Description: "In `schedule` mode, how many hours indexing runs, 1-24. " + keptInAlways},
 		},
 		Read: func(ctx context.Context, c *client.Client) (settingsgroup.Values, error) {
 			q, err := dsmindexing.GetThumbnailQuality(ctx, c)
@@ -69,96 +67,85 @@ func NewMediaIndexingResource() resource.Resource {
 
 			v := settingsgroup.Values{}
 			settingsgroup.StringValue(v, "thumbnail_quality", q)
-			settingsgroup.StringValue(v, "schedule_mode", s.Mode)
-			v["schedule_days"] = s.Days
-			settingsgroup.IntValue(v, "schedule_start_hour", s.StartHour)
-			settingsgroup.IntValue(v, "schedule_hours", s.Duration)
+			settingsgroup.StringValue(v, scheduleMode, s.Mode)
+			settingsgroup.IntValue(v, scheduleStartHour, s.StartHour)
+			settingsgroup.IntValue(v, scheduleHours, s.Duration)
+
+			if s.Days != nil {
+				v[scheduleDays] = s.Days
+			}
 
 			return v, nil
 		},
-		// DSM takes the days and hours only with schedule mode: in always
-		// mode the write carries the mode alone.
-		Check: func(current, want settingsgroup.Values) error {
-			mode := settingsgroup.StringOf(want, "schedule_mode")
-			if mode == nil {
-				mode = settingsgroup.StringOf(current, "schedule_mode")
-			}
-
-			if name := scheduleSetting(want); name != "" && mode != nil && *mode == dsmindexing.ModeAlways {
-				return kit.Problemf("DSM indexes always, and takes %s only in schedule mode: set schedule_mode = \"schedule\" with it, or leave it unset", name)
-			}
-
-			return nil
-		},
-		Send: func(ctx context.Context, c *client.Client, current, changed settingsgroup.Values, _ map[string]string) error {
-			if q := settingsgroup.StringOf(changed, "thumbnail_quality"); q != nil {
-				if err := dsmindexing.SetThumbnailQuality(ctx, c, *q); err != nil {
-					return err
-				}
-			}
-
-			for _, name := range []string{"schedule_mode", "schedule_days", "schedule_start_hour", "schedule_hours"} {
-				if _, ok := changed[name]; ok {
-					// The schedule travels whole.
-					merged := settingsgroup.Values{}
-					for k, v := range current {
-						merged[k] = v
-					}
-
-					for k, v := range changed {
-						merged[k] = v
-					}
-
-					days, _ := merged["schedule_days"].([]int64)
-
-					return dsmindexing.SetSchedule(ctx, c, dsmindexing.Schedule{
-						Mode: settingsgroup.StringOf(merged, "schedule_mode"), Days: days,
-						StartHour: settingsgroup.IntOf(merged, "schedule_start_hour"), Duration: settingsgroup.IntOf(merged, "schedule_hours"),
-					})
-				}
-			}
-
-			return nil
-		},
+		Preflight: checkSchedule,
+		Send:      sendMediaIndexing,
 		Validate: func(want settingsgroup.Values, diags *diag.Diagnostics) {
-			oneOf := func(name string, allowed ...string) {
-				if s := settingsgroup.StringOf(want, name); s != nil {
-					for _, a := range allowed {
-						if *s == a {
-							return
-						}
-					}
+			// DSM stores any quality, one it does not know included; it turns a
+			// mode it does not know into always, and refuses 0 or 25 hours.
+			kit.CheckOneOf(diags, path.Root("thumbnail_quality"), settingsgroup.StringOf(want, "thumbnail_quality"), "normal", "high")
+			kit.CheckOneOf(diags, path.Root(scheduleMode), settingsgroup.StringOf(want, scheduleMode), dsmindexing.ModeAlways, dsmindexing.ModeSchedule)
+			kit.CheckBetween(diags, path.Root(scheduleStartHour), settingsgroup.IntOf(want, scheduleStartHour), 0, 23)
+			kit.CheckBetween(diags, path.Root(scheduleHours), settingsgroup.IntOf(want, scheduleHours), 1, 24)
 
-					diags.AddAttributeError(path.Root(name), "Invalid "+name, name+" must be `"+allowed[0]+"` or `"+allowed[1]+"`.")
-				}
-			}
-
-			oneOf("thumbnail_quality", "normal", "high")
-			oneOf("schedule_mode", dsmindexing.ModeAlways, dsmindexing.ModeSchedule)
-
-			ranged := func(name string, lo, hi int64) {
-				if n := settingsgroup.IntOf(want, name); n != nil && (*n < lo || *n > hi) {
-					diags.AddAttributeError(path.Root(name), "Out of range", name+" is out of range.")
-				}
-			}
-
-			ranged("schedule_start_hour", 0, 23)
-			ranged("schedule_hours", 1, 24)
-
-			if mode := settingsgroup.StringOf(want, "schedule_mode"); mode != nil && *mode == dsmindexing.ModeAlways {
-				if name := scheduleSetting(want); name != "" {
-					diags.AddAttributeError(path.Root(name), "Schedule in always mode",
-						name+" applies only in schedule mode: set schedule_mode = \"schedule\", or leave "+name+" unset.")
-				}
-			}
-
-			if days, ok := want["schedule_days"].([]int64); ok {
-				for _, d := range days {
-					if d < 0 || d > 6 {
-						diags.AddAttributeError(path.Root("schedule_days"), "Invalid day", "schedule_days holds days from 0 (Sunday) to 6 (Saturday).")
-					}
-				}
+			if slices.ContainsFunc(settingsgroup.IntsOf(want, scheduleDays), func(d int64) bool { return d < 0 || d > 6 }) {
+				diags.AddAttributeError(path.Root(scheduleDays), "Invalid day", "schedule_days holds days from 0 (Sunday) to 6 (Saturday).")
 			}
 		},
 	})
+}
+
+// checkSchedule refuses a change of the schedule DSM would not store: in
+// always mode the write carries the mode alone, and in schedule mode a
+// setting DSM does not report cannot be sent back.
+func checkSchedule(_ context.Context, _ *client.Client, current, changed settingsgroup.Values) error {
+	if !scheduleChanged(changed) {
+		return nil
+	}
+
+	schedule := scheduleOf(settingsgroup.Merged(current, changed))
+
+	if schedule.Mode != nil && *schedule.Mode == dsmindexing.ModeAlways {
+		for _, name := range []string{scheduleDays, scheduleStartHour, scheduleHours} {
+			if _, ok := changed[name]; ok {
+				return kit.Problemf("DSM indexes always, and the provider changes %s only in schedule mode: set schedule_mode = \"schedule\" with it, or leave it unset", name)
+			}
+		}
+
+		return nil
+	}
+
+	if schedule.Mode == nil || schedule.Days == nil || schedule.StartHour == nil || schedule.Duration == nil {
+		return kit.Problemf("DSM does not report its whole indexing schedule, and takes it only whole: configure " +
+			"schedule_mode, schedule_days, schedule_start_hour and schedule_hours together")
+	}
+
+	return nil
+}
+
+func scheduleChanged(changed settingsgroup.Values) bool {
+	return slices.ContainsFunc([]string{scheduleMode, scheduleDays, scheduleStartHour, scheduleHours}, func(name string) bool {
+		_, ok := changed[name]
+		return ok
+	})
+}
+
+func scheduleOf(v settingsgroup.Values) dsmindexing.Schedule {
+	return dsmindexing.Schedule{
+		Mode: settingsgroup.StringOf(v, scheduleMode), Days: settingsgroup.IntsOf(v, scheduleDays),
+		StartHour: settingsgroup.IntOf(v, scheduleStartHour), Duration: settingsgroup.IntOf(v, scheduleHours),
+	}
+}
+
+func sendMediaIndexing(ctx context.Context, c *client.Client, current, changed settingsgroup.Values, _ map[string]string) error {
+	if q := settingsgroup.StringOf(changed, "thumbnail_quality"); q != nil {
+		if err := dsmindexing.SetThumbnailQuality(ctx, c, *q); err != nil {
+			return err
+		}
+	}
+
+	if !scheduleChanged(changed) {
+		return nil
+	}
+
+	return dsmindexing.SetSchedule(ctx, c, scheduleOf(settingsgroup.Merged(current, changed)))
 }

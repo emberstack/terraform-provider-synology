@@ -8,13 +8,15 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 )
 
-// privateKey is the one private-state key the provider uses.
-const privateKey = "synology"
+// markersKey is the private-state key of a resource's markers. The binding to
+// its NAS has its own, nasKey, so clearing one leaves the other.
+const markersKey = "synology"
 
-// Markers is the provider's private state: typed flags only, never strings,
-// so nothing secret or free-form can enter it.
+// Markers is what a resource notes in private state: typed flags only, never
+// strings, so nothing secret or free-form can enter it.
 type Markers struct {
-	// V is the format version.
+	// V is the format version, always written as 1. Reading ignores it: there
+	// has been no other.
 	V int `json:"v"`
 	// Missing marks a protected object that DSM no longer lists.
 	Missing bool `json:"missing,omitempty"`
@@ -39,7 +41,7 @@ func ReadMarkers(ctx context.Context, p PrivateReader) (Markers, diag.Diagnostic
 		return Markers{}, nil
 	}
 
-	raw, diags := p.GetKey(ctx, privateKey)
+	raw, diags := p.GetKey(ctx, markersKey)
 	if diags.HasError() || len(raw) == 0 {
 		return Markers{}, diags
 	}
@@ -60,7 +62,7 @@ func WriteMarkers(ctx context.Context, p PrivateWriter, m Markers) diag.Diagnost
 	}
 
 	if !m.Missing && !m.RenamePending {
-		return p.SetKey(ctx, privateKey, nil)
+		return p.SetKey(ctx, markersKey, nil)
 	}
 
 	m.V = 1
@@ -73,7 +75,7 @@ func WriteMarkers(ctx context.Context, p PrivateWriter, m Markers) diag.Diagnost
 		return diags
 	}
 
-	return p.SetKey(ctx, privateKey, raw)
+	return p.SetKey(ctx, markersKey, raw)
 }
 
 // isNil reports a nil interface or a nil pointer inside one; the framework

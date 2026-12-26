@@ -1,10 +1,3 @@
-# Script tasks need the provider's opt-in, and root-owned ones a second one:
-#
-# provider "synology" {
-#   allow_script_tasks = true
-#   allow_root_tasks   = true
-# }
-
 # Every night at 02:30, as the backup account, with mail on failure.
 resource "synology_task_scheduled_script" "rotate_logs" {
   name   = "rotate-logs"

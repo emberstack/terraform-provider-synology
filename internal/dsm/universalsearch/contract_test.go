@@ -85,7 +85,7 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		t.Fatalf("get settings = %+v, %v", s, err)
 	}
 
-	if err := universalsearch.SetSettings(ctx, c, universalsearch.Settings{}, s); err != nil {
+	if err := universalsearch.SetSettings(ctx, c, s); err != nil {
 		t.Errorf("set settings to what DSM has: %v", err)
 	}
 

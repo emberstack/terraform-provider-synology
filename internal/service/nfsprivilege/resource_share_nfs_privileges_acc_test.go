@@ -9,7 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
-	dsmnfs "github.com/emberstack/terraform-provider-synology/internal/dsm/nfsprivilege"
+	dsmnfsprivilege "github.com/emberstack/terraform-provider-synology/internal/dsm/nfsprivilege"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
@@ -53,7 +53,7 @@ data "synology_share_nfs_privileges" "test" {
 // dsmNFS checks DSM's rules, in order, as client:privilege:squash.
 func dsmNFS(c *client.Client, share string, want ...string) resource.TestCheckFunc {
 	return func(*terraform.State) error {
-		rules, err := dsmnfs.Load(context.Background(), c, share)
+		rules, err := dsmnfsprivilege.Load(context.Background(), c, share)
 		if err != nil {
 			return err
 		}

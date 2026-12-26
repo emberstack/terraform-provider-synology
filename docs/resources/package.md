@@ -3,12 +3,12 @@
 page_title: "synology_package Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A package installed from Synology's catalogue in Package Center, such as PDF Viewer, and whether it runs. The provider installs the catalogue's current version the way Package Center's quick install does: DSM downloads it from Synology, so DSM needs Internet access. Creating refuses a package that is installed already (import it instead), a paid package, one that needs Package Center's installation wizard, one with a licence agreement, one that conflicts with an installed package, and one that needs other packages DSM has not installed: declare those as their own synology_package resources first. Beta packages and packages from other sources are not installed. Those, paid packages, and packages that need the wizard or have a licence agreement can be installed in Package Center and then imported. Upgrades are not managed: version shows what DSM has. Uninstalling a package can delete its data, so deletion_protection defaults to true; system packages, packages DSM does not let uninstall, packages with an uninstall wizard and packages others depend on are never uninstalled. Starting or stopping a package that would start or stop other packages too is refused. An install, start, stop or uninstall refused because it would touch other packages names them.
+  A package installed from Synology's catalogue in Package Center, such as PDF Viewer, and whether it runs. The provider installs the catalogue's current version the way Package Center's quick install does: DSM downloads it from Synology, so DSM needs Internet access. It changes one package at a time and never adopts an installed one: declare the packages it depends on as synology_package resources of their own, and import a package DSM has already. Paid, beta and third-party packages, and those that need Package Center's installation wizard, are installed in Package Center and then imported. A package's licence agreement is neither shown nor accepted (the synology_package_eula data source reads it), and installing a package that has one has not been verified on a DSM. Upgrades are not managed: version shows what DSM has.
 ---
 
 # synology_package (Resource)
 
-A package installed from Synology's catalogue in Package Center, such as PDF Viewer, and whether it runs. The provider installs the catalogue's current version the way Package Center's quick install does: DSM downloads it from Synology, so DSM needs Internet access. Creating refuses a package that is installed already (import it instead), a paid package, one that needs Package Center's installation wizard, one with a licence agreement, one that conflicts with an installed package, and one that needs other packages DSM has not installed: declare those as their own `synology_package` resources first. Beta packages and packages from other sources are not installed. Those, paid packages, and packages that need the wizard or have a licence agreement can be installed in Package Center and then imported. Upgrades are not managed: `version` shows what DSM has. Uninstalling a package can delete its data, so `deletion_protection` defaults to true; system packages, packages DSM does not let uninstall, packages with an uninstall wizard and packages others depend on are never uninstalled. Starting or stopping a package that would start or stop other packages too is refused. An install, start, stop or uninstall refused because it would touch other packages names them.
+A package installed from Synology's catalogue in Package Center, such as PDF Viewer, and whether it runs. The provider installs the catalogue's current version the way Package Center's quick install does: DSM downloads it from Synology, so DSM needs Internet access. It changes one package at a time and never adopts an installed one: declare the packages it depends on as `synology_package` resources of their own, and import a package DSM has already. Paid, beta and third-party packages, and those that need Package Center's installation wizard, are installed in Package Center and then imported. A package's licence agreement is neither shown nor accepted (the `synology_package_eula` data source reads it), and installing a package that has one has not been verified on a DSM. Upgrades are not managed: `version` shows what DSM has.
 
 ## Example Usage
 
@@ -29,10 +29,10 @@ resource "synology_package" "pdf_viewer" {
 
 ### Optional
 
-- `deletion_protection` (Boolean) While true, Terraform refuses to uninstall the package, which can delete its data. Defaults to true; an imported package is protected.
-- `running` (Boolean) Whether the package runs. Unset, the package is started once installed and its run state is not managed afterwards. Only packages that can be started and stopped (`startable`) take it.
+- `deletion_protection` (Boolean) While true, Terraform refuses to uninstall the package, which can delete its data. Defaults to true; an imported package is protected. Even when false, a package is not uninstalled when Package Center does not offer it, asks questions first (an uninstall wizard), or would uninstall other packages too.
+- `running` (Boolean) Whether the package runs. Unset, the package is started once installed and its run state is not managed afterwards. Only packages that can be started and stopped (`startable`) take it, and a start or stop that would start or stop other packages too is refused.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
-- `volume` (String) The volume to install the package on, such as `/volume1`. Unset, DSM's only volume for packages is used; with several, set it. Null for a system package, which DSM installs with itself. DSM cannot move a package, so changing it is refused.
+- `volume` (String) The volume to install the package on, such as `/volume1`. Unset, DSM's only volume for packages is used; with several, set it. Null for a package installed with DSM itself. DSM cannot move a package, so changing it is refused.
 
 ### Read-Only
 
@@ -48,9 +48,9 @@ resource "synology_package" "pdf_viewer" {
 
 Optional:
 
-- `create` (String) Bounds an install, its download included. Defaults to 20m.
-- `delete` (String) Bounds an uninstall. Defaults to 15m.
-- `update` (String) Bounds a start or stop. Defaults to 15m.
+- `create` (String) Bounds an install, its download included. Packages are changed one at a time; waiting for another `synology_package` does not count. Defaults to 20m.
+- `delete` (String) Bounds an uninstall, not counting the wait for another `synology_package`. Defaults to 15m.
+- `update` (String) Bounds a start or stop, not counting the wait for another `synology_package`. Defaults to 15m.
 
 ## Import
 

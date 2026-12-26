@@ -21,7 +21,6 @@ func SetRecovery(ctx context.Context, c *client.Client, restorePower bool, curre
 }
 
 // SetHibernation writes the fields of h that are set; DSM keeps the others.
-// It never sends automatic power-off.
 func SetHibernation(ctx context.Context, c *client.Client, h Hibernation) error {
 	p := client.Params{}
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -16,9 +17,14 @@ import (
 // target write.
 const readBackBudget = 60 * time.Second
 
-// deleteBudget bounds how long a LUN delete waits for DSM to stop listing
+// lunDeleteBudget bounds how long a LUN delete waits for DSM to stop listing
 // the LUN, which it lists as deleting meanwhile.
-const deleteBudget = 5 * time.Minute
+const lunDeleteBudget = 5 * time.Minute
+
+// nameIdentityModel is the identity of a LUN and of a target: its name.
+type nameIdentityModel struct {
+	Name types.String `tfsdk:"name"`
+}
 
 // Family registers this package's resources and data sources with the
 // provider.

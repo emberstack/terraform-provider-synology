@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -64,22 +63,15 @@ func (r *aclResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 	resp.TypeName = req.ProviderTypeName + "_acl"
 }
 
-func stringSet(values ...string) types.Set {
-	elems := make([]attr.Value, 0, len(values))
-	for _, v := range values {
-		elems = append(elems, types.StringValue(v))
-	}
-
-	return types.SetValueMust(types.StringType, elems)
-}
-
 func (r *aclResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The explicit Windows ACL entries of one folder or file inside a shared folder (File Station > Properties > " +
 			"Permission), and whether it inherits its parent's. It is authoritative for the explicit entries: DSM's become exactly " +
-			"these, in any order; inherited entries are not managed. A shared folder's own root is refused: its permissions are " +
-			"`synology_share_permissions`. Creating refuses a path that already has other explicit entries, or whose inheritance " +
-			"differs from `inherit_parent` (import it instead), and an entry that would deny the account the provider signs in with. " +
+			"these, in any order; inherited entries are not managed. Creating refuses a path that already has other explicit entries, " +
+			"and, while `inherit_parent` is not set, one that does not inherit (import it instead). DSM gives " +
+			"the root of a shared folder an explicit entry for `administrators` and no inheritance: " +
+			"import a root, with `inherit_parent = false`. A root's entries are also what `synology_share_permissions` manages, and " +
+			"that resource cannot read a shared folder with an entry it cannot express: manage a root with one of the two. " +
 			"Descendants are not rewritten. Destroying forgets the ACL and leaves DSM as it is, because removing the entries could " +
 			"leave a folder nobody can open.",
 		Attributes: map[string]schema.Attribute{
@@ -89,8 +81,8 @@ func (r *aclResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"path": schema.StringAttribute{
-				Description: "Folder or file, as a path that starts with its shared folder, such as `/media/films`. Changing it " +
-					"forgets the ACL on the old path and writes it to the new one.",
+				Description: "Folder or file, as a path that starts with its shared folder, such as `/media/films`; `/media` is the " +
+					"shared folder's root. Changing it forgets the ACL on the old path and writes it to the new one.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -105,10 +97,11 @@ func (r *aclResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"inherit_parent": schema.BoolAttribute{
-				Description: "Inherit the parent folder's entries in addition to the explicit ones. Defaults to true, as DSM creates folders.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(true),
+				Description: "Inherit the parent folder's entries in addition to the explicit ones. Defaults to true, as DSM creates folders. " +
+					"Creating switches a path's inheritance only to a value set here, never to the default.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(true),
 			},
 			"entries": schema.ListNestedAttribute{
 				Description: "Explicit entries. An empty list leaves only what the path inherits. DSM keeps at most 200.",
@@ -119,8 +112,9 @@ func (r *aclResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 						Required:    true,
 					},
 					"principal": schema.StringAttribute{
-						Description: "Local user or group name; required for `user` and `group`, and left out for `owner` and `everyone`.",
-						Optional:    true,
+						Description: "Local user or group name; required for `user` and `group`, and left out for `owner` and `everyone`. " +
+							"Empty in state for an entry whose user or group DSM no longer recognises.",
+						Optional: true,
 					},
 					"type": schema.StringAttribute{Description: "`allow` or `deny`.", Required: true},
 					"permissions": schema.SetAttribute{
@@ -133,7 +127,7 @@ func (r *aclResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 						ElementType: types.StringType,
 						Optional:    true,
 						Computed:    true,
-						Default:     setdefault.StaticValue(stringSet(appliesTo...)),
+						Default:     setdefault.StaticValue(kit.StringSet(appliesTo)),
 					},
 					"no_propagate": schema.BoolAttribute{
 						Description: "Apply to the direct children only, not to everything below. Defaults to false.",
@@ -161,28 +155,6 @@ func (r *aclResource) Configure(_ context.Context, req resource.ConfigureRequest
 	r.data = data
 }
 
-// known reports a value that is neither null nor unknown.
-func known(v interface {
-	IsNull() bool
-	IsUnknown() bool
-},
-) bool {
-	return !v.IsNull() && !v.IsUnknown()
-}
-
-// pathProblem returns why p cannot be managed, or "".
-func pathProblem(p string) string {
-	if why := client.CheckNASPath(p); why != "" {
-		return why
-	}
-
-	if len(client.NASPathSegments(p)) < 2 {
-		return "names a shared folder's root, whose permissions are synology_share_permissions; name a folder or file inside it"
-	}
-
-	return ""
-}
-
 func (r *aclResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	// The entries are read as a list value: the list, an entry or a value
 	// in it may be unknown until apply, and each rule is skipped while its
@@ -198,13 +170,13 @@ func (r *aclResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 		return
 	}
 
-	if v := nasPath; !v.IsNull() && !v.IsUnknown() {
-		if why := pathProblem(v.ValueString()); why != "" {
+	if kit.Known(nasPath) {
+		if why := client.CheckNASPath(nasPath.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(path.Root("path"), "Invalid path", "path "+why+".")
 		}
 	}
 
-	if !known(entries) {
+	if !kit.Known(entries) {
 		return
 	}
 
@@ -216,7 +188,7 @@ func (r *aclResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 		at := path.Root("entries").AtListIndex(i)
 
 		object, ok := element.(types.Object)
-		if !ok || !known(object) {
+		if !ok || !kit.Known(object) {
 			continue
 		}
 
@@ -226,18 +198,18 @@ func (r *aclResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 			continue
 		}
 
-		if v := e.PrincipalType; !v.IsUnknown() && !v.IsNull() {
-			switch t := v.ValueString(); {
+		if kit.Known(e.PrincipalType) {
+			switch t := e.PrincipalType.ValueString(); {
 			case !slices.Contains(principalTypes, t):
 				resp.Diagnostics.AddAttributeError(at.AtName("principal_type"), "Invalid principal type", "Set principal_type to user, group, owner or everyone.")
 			case (t == dsmacl.OwnerUser || t == dsmacl.OwnerGroup) && e.Principal.IsNull():
 				resp.Diagnostics.AddAttributeError(at.AtName("principal"), "Missing principal", "A user or group entry names its user or group.")
-			case (t == dsmacl.OwnerOwner || t == dsmacl.OwnerEveryone) && !e.Principal.IsNull():
+			case (t == dsmacl.OwnerOwner || t == dsmacl.OwnerEveryone) && kit.Known(e.Principal):
 				resp.Diagnostics.AddAttributeError(at.AtName("principal"), "Unexpected principal", "An owner or everyone entry names no principal.")
 			}
 		}
 
-		if v := e.Type; !v.IsUnknown() && !v.IsNull() && v.ValueString() != "allow" && v.ValueString() != "deny" {
+		if kit.Known(e.Type) && e.Type.ValueString() != "allow" && e.Type.ValueString() != "deny" {
 			resp.Diagnostics.AddAttributeError(at.AtName("type"), "Invalid type", "Set type to allow or deny.")
 		}
 
@@ -246,17 +218,18 @@ func (r *aclResource) ValidateConfig(ctx context.Context, req resource.ValidateC
 			set     types.Set
 			allowed []string
 		}{{"permissions", e.Permissions, dsmacl.Permissions}, {"applies_to", e.AppliesTo, appliesTo}} {
-			if !known(s.set) {
+			if !kit.Known(s.set) {
 				continue
 			}
 
+			// DSM refuses an entry without either (6200).
 			if len(s.set.Elements()) == 0 {
 				resp.Diagnostics.AddAttributeError(at.AtName(s.name), "Empty "+s.name, "Name at least one.")
 			}
 
 			for _, element := range s.set.Elements() {
 				v, ok := element.(types.String)
-				if !ok || !known(v) {
+				if !ok || !kit.Known(v) {
 					continue
 				}
 
@@ -276,10 +249,10 @@ type target struct {
 
 // resolve finds the path's shared folder. found is false when DSM does not
 // list it.
-func (r *aclResource) resolve(ctx context.Context, nasPath string) (target, bool, error) {
+func resolve(ctx context.Context, c *client.Client, nasPath string) (target, bool, error) {
 	share := client.NASPathSegments(nasPath)[0]
 
-	sh, found, err := dsmshare.Find(ctx, r.data.Client, share)
+	sh, found, err := dsmshare.Find(ctx, c, share)
 	if err != nil || !found {
 		return target{}, false, err
 	}
@@ -302,7 +275,12 @@ func desiredEntries(ctx context.Context, entries []entryModel, diags *diag.Diagn
 
 func (r *aclResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan aclModel
+
+	var configured types.Bool
+
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("inherit_parent"), &configured)...)
+
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -312,7 +290,7 @@ func (r *aclResource) Create(ctx context.Context, req resource.CreateRequest, re
 		return
 	}
 
-	t, found, err := r.resolve(ctx, plan.Path.ValueString())
+	t, found, err := resolve(ctx, r.data.Client, plan.Path.ValueString())
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM shared folder", err)
 		return
@@ -330,34 +308,28 @@ func (r *aclResource) Create(ctx context.Context, req resource.CreateRequest, re
 	}
 
 	// Never adopt: explicit entries a new resource would replace, and an
-	// inheritance it would switch, cannot show in its plan. Entries that are
-	// already exactly the configured ones change nothing, and destroying
-	// only forgets them, so a replacement (after a taint, or -replace) finds
-	// the entries the resource wrote and goes on.
-	if explicit := current.Explicit(); len(explicit) > 0 && !sameSet(explicit, desired) {
+	// inheritance the default would switch, cannot show in its plan. Entries
+	// that are already exactly the configured ones change nothing, and
+	// destroying only forgets them, so a replacement (after a taint, or
+	// -replace) finds the entries the resource wrote and goes on.
+	if explicit := current.Explicit(); len(explicit) > 0 && !dsmacl.SameSet(explicit, desired) {
 		resp.Diagnostics.AddError("Path already has explicit ACL entries",
 			fmt.Sprintf("%q already has %d explicit ACL entries, which this resource would replace without the plan showing them. "+
 				"Import the ACL with an import block to review them as a diff.", t.nas, len(explicit)))
 		return
 	}
 
-	if inherit := plan.InheritParent.ValueBool(); current.Inherited != inherit {
+	// The plan holds the default like a configured value; only the
+	// configuration tells them apart.
+	if configured.IsNull() && current.Inherited != plan.InheritParent.ValueBool() {
 		resp.Diagnostics.AddAttributeError(path.Root("inherit_parent"), "Path inherits differently",
-			fmt.Sprintf("%q has inheritance %s in DSM, and this resource would switch it %s with inherit_parent = %t without the plan "+
-				"showing the change. Set inherit_parent = %t, or import the ACL with an import block to review the change as a diff.",
-				t.nas, onOff(current.Inherited), onOff(inherit), inherit, current.Inherited))
+			fmt.Sprintf("%q does not inherit its parent's entries in DSM. inherit_parent is not set, and its default, true, would switch "+
+				"inheritance on without the plan showing the change. Set inherit_parent to false to keep it off or to true to switch it "+
+				"on, or import the ACL with an import block to review the change as a diff.", t.nas))
 		return
 	}
 
 	r.write(ctx, t, current, desired, plan, &resp.State, resp.Identity, &resp.Diagnostics)
-}
-
-func onOff(b bool) string {
-	if b {
-		return "on"
-	}
-
-	return "off"
 }
 
 // ModifyPlan keeps state's entries when the configured ones are the same set
@@ -391,13 +363,13 @@ func (r *aclResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 
 	// Terraform accepts a planned value that differs from the configuration
 	// only when it is exactly the prior one.
-	if sameSet(desiredEntries(ctx, want, &resp.Diagnostics), desiredEntries(ctx, have, &resp.Diagnostics)) {
+	if dsmacl.SameSet(desiredEntries(ctx, want, &resp.Diagnostics), desiredEntries(ctx, have, &resp.Diagnostics)) {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("entries"), prior)...)
 	}
 }
 
-// read reads the ACL of a resolved path, explaining a missing path and
-// entries the provider cannot write back.
+// read reads the ACL of a resolved path before a write, explaining a missing
+// path and one whose ACL DSM does not let anyone change.
 func (r *aclResource) read(ctx context.Context, t target, diags *diag.Diagnostics) (dsmacl.ACL, bool) {
 	current, err := dsmacl.Get(ctx, r.data.Client, t.real)
 
@@ -413,13 +385,6 @@ func (r *aclResource) read(ctx context.Context, t target, diags *diag.Diagnostic
 		return current, false
 	}
 
-	if e := unrecognised(current.Explicit()); e != nil {
-		diags.AddError("ACL names an unrecognised principal",
-			fmt.Sprintf("%q has an explicit entry for %s, such as a user or group that was deleted. The provider cannot write it back; "+
-				"remove it in File Station first.", t.nas, describe(*e)))
-		return current, false
-	}
-
 	return current, true
 }
 
@@ -431,7 +396,7 @@ func (r *aclResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	}
 
 	nasPath := state.Path.ValueString()
-	seen := !state.ShareUUID.IsNull() && !state.ShareUUID.IsUnknown()
+	seen := kit.Known(state.ShareUUID)
 
 	remove := func() {
 		if resp.Identity != nil {
@@ -441,12 +406,12 @@ func (r *aclResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 		resp.State.RemoveResource(ctx)
 	}
 
-	if why := pathProblem(nasPath); why != "" {
+	if why := client.CheckNASPath(nasPath); why != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("path"), "Invalid path", "path "+why+".")
 		return
 	}
 
-	t, found, err := r.resolve(ctx, nasPath)
+	t, found, err := resolve(ctx, r.data.Client, nasPath)
 
 	switch {
 	case err != nil:
@@ -498,7 +463,7 @@ func (r *aclResource) Update(ctx context.Context, req resource.UpdateRequest, re
 		return
 	}
 
-	t, found, err := r.resolve(ctx, state.Path.ValueString())
+	t, found, err := resolve(ctx, r.data.Client, state.Path.ValueString())
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM shared folder", err)
 		return
@@ -506,7 +471,7 @@ func (r *aclResource) Update(ctx context.Context, req resource.UpdateRequest, re
 
 	if !found || t.uuid != state.ShareUUID.ValueString() {
 		resp.Diagnostics.AddError("Shared folder is gone or was replaced",
-			fmt.Sprintf("DSM no longer lists the shared folder of %q with the UUID in state. Refresh to see what Terraform plans next.", t.nas))
+			fmt.Sprintf("DSM no longer lists the shared folder of %q with the UUID in state. Refresh to see what Terraform plans next.", state.Path.ValueString()))
 		return
 	}
 
@@ -515,7 +480,7 @@ func (r *aclResource) Update(ctx context.Context, req resource.UpdateRequest, re
 		return
 	}
 
-	if !sameSet(current.Explicit(), prior) || current.Inherited != state.InheritParent.ValueBool() {
+	if !dsmacl.SameSet(current.Explicit(), prior) || current.Inherited != state.InheritParent.ValueBool() {
 		resp.Diagnostics.AddError("ACL changed after the plan",
 			fmt.Sprintf("The ACL of %q differs from what the plan was made against. Run terraform plan again and review the changes.", t.nas))
 		return
@@ -531,7 +496,7 @@ func (r *aclResource) Delete(_ context.Context, _ resource.DeleteRequest, resp *
 
 func (r *aclResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if req.ID != "" {
-		if why := pathProblem(req.ID); why != "" {
+		if why := client.CheckNASPath(req.ID); why != "" {
 			resp.Diagnostics.AddError("Invalid import ID", "The import ID is the path, starting with its shared folder; it "+why+".")
 			return
 		}
@@ -540,40 +505,24 @@ func (r *aclResource) ImportState(ctx context.Context, req resource.ImportStateR
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("path"), path.Root("path"), req, resp)
 }
 
-// write checks the change would not lock the provider's own account out,
-// writes it unless DSM already shows it, reads DSM back, and puts what DSM
-// shows into state.
+// write writes the ACL unless DSM already shows it, reads DSM back, and puts
+// what DSM shows into state.
 func (r *aclResource) write(ctx context.Context, t target, current dsmacl.ACL, desired []dsmacl.Entry, plan aclModel,
 	state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics,
 ) {
 	c, inherit := r.data.Client, plan.InheritParent.ValueBool()
 
-	if sameSet(current.Explicit(), desired) && current.Inherited == inherit {
+	if dsmacl.SameSet(current.Explicit(), desired) && current.Inherited == inherit {
 		setState(ctx, state, identity, t, current, plan.Entries, diags)
 		return
 	}
 
-	change := dsmacl.Change{RealPath: t.real, NASPath: t.nas, Entries: desired, Inherit: inherit}
-
-	denied, err := dsmacl.SelfDenied(ctx, c, change)
-	if err != nil {
-		kit.AddError(diags, "Checking the ACL against the provider's account", err)
-		return
-	}
-
-	if denied {
-		diags.AddAttributeError(path.Root("entries"), "ACL would deny the provider's account",
-			fmt.Sprintf("DSM reports that these entries would deny the account the provider signs in with access to %q. The provider "+
-				"does not lock itself out; change the entries.", t.nas))
-		return
-	}
-
-	observed, have := current, true
+	observed := current
 	budget := r.data.Budget(readBackBudget)
 
 	// DSM applies the ACL as a background task; once it finished, the task
 	// is ended, as DSM's dialog does.
-	taskID, err := dsmacl.Set(ctx, c, change)
+	taskID, err := dsmacl.Set(ctx, c, dsmacl.Change{RealPath: t.real, NASPath: t.nas, Entries: desired, Inherit: inherit})
 	if err == nil && taskID != "" {
 		finished, taskErr := kit.Converge(ctx, budget, func(ctx context.Context) (bool, error) {
 			return dsmacl.TaskFinished(ctx, c, taskID)
@@ -607,16 +556,14 @@ func (r *aclResource) write(ctx context.Context, t target, current dsmacl.ACL, d
 				return false, err
 			}
 
-			observed, have = got, true
+			observed = got
 
-			return sameSet(got.Explicit(), desired) && got.Inherited == inherit, nil
+			return dsmacl.SameSet(got.Explicit(), desired) && got.Inherited == inherit, nil
 		},
 		NotStored: fmt.Sprintf("DSM accepted the ACL of %q, but shows different entries.", t.nas),
 	})
 
-	if have {
-		setState(ctx, state, identity, t, observed, plan.Entries, diags)
-	}
+	setState(ctx, state, identity, t, observed, plan.Entries, diags)
 }
 
 // setState writes what DSM shows. When DSM's explicit entries are the
@@ -626,7 +573,7 @@ func setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceI
 	explicit := got.Explicit()
 
 	entries := make([]entryModel, 0, len(explicit))
-	if sameSet(explicit, desiredEntries(ctx, ordered, diags)) {
+	if dsmacl.SameSet(explicit, desiredEntries(ctx, ordered, diags)) {
 		for _, e := range ordered {
 			entries = append(entries, fromEntry(toEntry(ctx, e, diags)))
 		}

@@ -2,7 +2,6 @@ package pkgcenter
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -70,8 +69,8 @@ func (r *packageSettingsResource) Schema(_ context.Context, _ resource.SchemaReq
 			"auto_update": schema.StringAttribute{
 				Description: "Package Center's automatic-update policy (Package Center > Settings > Auto-update): `off` disables " +
 					"automatic updates, `important` updates every package to its important versions, which fix critical bugs or " +
-					"security vulnerabilities, and `all` updates every package to its latest version. DSM's `custom` policy, " +
-					"chosen per package, is shown as `custom` and cannot be configured; configuring another policy replaces it.",
+					"security vulnerabilities, `all` updates every package to its latest version, and `custom` updates the packages " +
+					"chosen one by one in Package Center: the provider turns the policy on and leaves the choices as DSM holds them.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{kit.KeepUnset()},
@@ -98,19 +97,13 @@ func (r *packageSettingsResource) ValidateConfig(ctx context.Context, req resour
 		return
 	}
 
-	if v := config.AutoUpdate; !v.IsNull() && !v.IsUnknown() {
-		switch dsmpkgcenter.AutoUpdate(v.ValueString()) {
-		case dsmpkgcenter.AutoUpdateOff, dsmpkgcenter.AutoUpdateImportant, dsmpkgcenter.AutoUpdateAll:
-		default:
-			resp.Diagnostics.AddAttributeError(path.Root("auto_update"), "Invalid auto_update",
-				fmt.Sprintf("auto_update must be \"off\", \"important\" or \"all\"; got %q.", v.ValueString()))
-		}
-	}
+	kit.CheckOneOf(&resp.Diagnostics, path.Root("auto_update"), kit.StringPtr(config.AutoUpdate),
+		string(dsmpkgcenter.AutoUpdateOff), string(dsmpkgcenter.AutoUpdateImportant), string(dsmpkgcenter.AutoUpdateAll), string(dsmpkgcenter.AutoUpdateCustom))
 }
 
-// change returns what makes s show every setting config sets; it carries
+// settingsChange returns what makes s show every setting config sets; it carries
 // nothing when s already does.
-func change(s dsmpkgcenter.Settings, config packageSettingsModel) dsmpkgcenter.SettingsChange {
+func settingsChange(s dsmpkgcenter.Settings, config packageSettingsModel) dsmpkgcenter.SettingsChange {
 	var ch dsmpkgcenter.SettingsChange
 
 	if v := config.NotifyOnDesktop; !v.IsNull() && s.NotifyOnDesktop != v.ValueBool() {
@@ -133,14 +126,14 @@ func (r *packageSettingsResource) apply(ctx context.Context, config packageSetti
 		Lock:   func() func() { return dsm.Serialize(c, settingsLock) },
 		Read:   func(ctx context.Context) (dsmpkgcenter.Settings, error) { return dsmpkgcenter.GetSettings(ctx, c) },
 		Write: func(ctx context.Context, current dsmpkgcenter.Settings) (bool, error) {
-			ch := change(current, config)
+			ch := settingsChange(current, config)
 			if ch == (dsmpkgcenter.SettingsChange{}) {
 				return false, nil
 			}
 
 			return true, dsmpkgcenter.SetSettings(ctx, c, ch)
 		},
-		Shows: func(s dsmpkgcenter.Settings) bool { return change(s, config) == dsmpkgcenter.SettingsChange{} },
+		Shows: func(s dsmpkgcenter.Settings) bool { return settingsChange(s, config) == dsmpkgcenter.SettingsChange{} },
 	})
 	if !ok {
 		return

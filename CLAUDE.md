@@ -20,7 +20,8 @@ is safe.
 3. **Secrets stay in the environment.** The DSM password comes from `SYNOLOGY_PASSWORD` or
    `SYNOLOGY_PASSWORD_FILE`; never write it to a file in the repository, a URL, a log or a
    diagnostic.
-4. **Layers only point down:** `client` ← `dsm/<family>` ← `kit` ← `service/<family>` ← `provider`.
+4. **Layers only point down:** `dsm/<family>` and `kit` both sit on `client` and do not know each
+   other; `service/<family>` uses both, and `provider` sits on top.
    `.golangci.yml` (depguard) enforces it.
 5. **Pinned fixtures come from DSM.** `internal/dsm/testdata/<version>/` is written by a recording
    run (`task test-acc-record`, then `task fixtures:pin`). Never edit one to make a test pass:
@@ -56,6 +57,7 @@ task lint
 task test
 task docs:check
 terraform fmt -check -recursive examples
+bash .github/scripts/scan-diff.sh <last release tag>
 ```
 
 A change to the client, a family, a method or the fake also needs `task test-acc-write` on a test

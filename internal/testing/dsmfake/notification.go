@@ -13,10 +13,11 @@ import (
 // providers (SYNO.Core.Notification.Push.Webhook.Provider), the events DSM
 // notifies of and rule templates (SYNO.Core.Notification.Advance.*), and the
 // message variables. Mail's password is kept apart and never answered. Mail
-// set wants the whole form (4600 otherwise); a template create with a taken
-// name answers 4732. A template set changes only the events it names, as on
-// DSM 7.4.1 (DSM's own editor sends only the events whose flag changed), and
-// ignores a tag DSM does not know, as DSM 7.4.1 does.
+// set wants the whole form (4600 otherwise), and with mail disabled keeps the
+// stored port and ignores the one sent, as DSM 7.4.1 does; a template create
+// with a taken name answers 4732. A template set changes only the events it
+// names, as on DSM 7.4.1 (DSM's own editor sends only the events whose flag
+// changed), and ignores a tag DSM does not know, as DSM 7.4.1 does.
 
 // fakeEvents are the event tags the fake knows.
 var fakeEvents = []string{"AutoBlockAdd", "BackupTaskFailed", "DiskFull", "SystemBoot", "VolumeCrashed"}
@@ -41,9 +42,6 @@ type fakeTemplate struct {
 }
 
 type notificationState struct {
-	// dropBodies makes webhook writes keep no body, as a DSM that refuses
-	// the body it is sent would.
-	dropBodies   bool
 	mailPassword string
 	webhooks     []*fakeWebhook
 	templates    []*fakeTemplate
@@ -139,6 +137,16 @@ func (f *Fake) mailConf(w http.ResponseWriter, method string, form url.Values) {
 		}
 	}
 
+	info, _ := jsonValue[map[string]any](form, "smtp_info")
+	if on, ok := jsonValue[bool](form, "enable_mail"); ok && !on && info != nil {
+		stored, _ := g.values["smtp_info"].(map[string]any)
+		info["port"] = stored["port"]
+
+		encoded, _ := json.Marshal(info)
+		form = cloneForm(form)
+		form.Set("smtp_info", string(encoded))
+	}
+
 	// The password travels in smtp_auth and is kept apart.
 	var pass *string
 
@@ -154,6 +162,11 @@ func (f *Fake) mailConf(w http.ResponseWriter, method string, form url.Values) {
 		}
 
 		delete(auth, "pass")
+
+		// DSM keeps no account while authentication is off.
+		if on, _ := auth["enable"].(bool); !on {
+			auth["user"] = ""
+		}
 
 		encoded, _ := json.Marshal(auth)
 		form = cloneForm(form)
@@ -238,8 +251,14 @@ func (f *Fake) webhook(w http.ResponseWriter, method string, form url.Values) {
 		templateID, _ := jsonValue[int64](form, "template_id")
 		name, _ := config["provider"].(string)
 
-		if s.dropBodies {
-			config["req_param"] = ""
+		id, _ := jsonValue[int64](form, "profile_id")
+		if method == "create" {
+			id = 0
+		}
+
+		if slices.ContainsFunc(s.webhooks, func(h *fakeWebhook) bool { return h.id != id && h.name == name }) {
+			replyFail(w, 4682)
+			return
 		}
 
 		if method == "create" {
@@ -250,8 +269,6 @@ func (f *Fake) webhook(w http.ResponseWriter, method string, form url.Values) {
 
 			return
 		}
-
-		id, _ := jsonValue[int64](form, "profile_id")
 
 		i := slices.IndexFunc(s.webhooks, func(h *fakeWebhook) bool { return h.id == id })
 		if i < 0 {
@@ -397,6 +414,11 @@ func (f *Fake) template(w http.ResponseWriter, method string, form url.Values) {
 			return
 		}
 
+		if slices.ContainsFunc(s.templates, func(x *fakeTemplate) bool { return x != t && x.name == name }) {
+			replyFail(w, 4732)
+			return
+		}
+
 		t.name = name
 		replyOK(w, nil)
 	case "delete":
@@ -413,13 +435,17 @@ func (f *Fake) template(w http.ResponseWriter, method string, form url.Values) {
 	}
 }
 
-// DropWebhookBodies makes webhook creates and sets keep no body from now on,
-// or keep it again.
-func (f *Fake) DropWebhookBodies(drop bool) {
+// ChangeWebhookBody changes the request body of the webhook named name outside
+// Terraform.
+func (f *Fake) ChangeWebhookBody(name, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.notifications().dropBodies = drop
+	for _, h := range f.notifications().webhooks {
+		if h.name == name {
+			h.config["req_param"] = body
+		}
+	}
 }
 
 // RenameWebhook renames the webhook named name outside Terraform, keeping its

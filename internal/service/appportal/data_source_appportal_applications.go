@@ -7,19 +7,20 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmappportal "github.com/emberstack/terraform-provider-synology/internal/dsm/appportal"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*applicationsDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*appPortalApplicationsDataSource)(nil)
 
 // NewAppPortalApplicationsDataSource returns the
 // synology_appportal_applications data source.
 func NewAppPortalApplicationsDataSource() datasource.DataSource {
-	return &applicationsDataSource{}
+	return &appPortalApplicationsDataSource{}
 }
 
-type applicationsDataSource struct {
+type appPortalApplicationsDataSource struct {
 	data *kit.ProviderData
 }
 
@@ -37,11 +38,11 @@ type applicationItemModel struct {
 	DefaultHTTPSPort       types.Int64  `tfsdk:"default_https_port"`
 }
 
-func (d *applicationsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *appPortalApplicationsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_appportal_applications"
 }
 
-func (d *applicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *appPortalApplicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Lists the DSM applications that have a login portal (Control Panel > Login Portal > Applications).",
 		Attributes: map[string]schema.Attribute{
@@ -64,13 +65,13 @@ func (d *applicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 	}
 }
 
-func (d *applicationsDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *appPortalApplicationsDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *applicationsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *appPortalApplicationsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	apps, err := dsmappportal.Applications(ctx, d.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM applications", err)
@@ -82,8 +83,8 @@ func (d *applicationsDataSource) Read(ctx context.Context, _ datasource.ReadRequ
 		state.Applications = append(state.Applications, applicationItemModel{
 			ID:                     types.StringValue(a.ID),
 			DisplayName:            types.StringValue(a.DisplayName),
-			Alias:                  types.StringValue(dsmStr(a.Alias)),
-			AccessControlProfileID: types.StringPointerValue(a.Profile),
+			Alias:                  types.StringValue(dsm.Deref(a.Alias)),
+			AccessControlProfileID: types.StringPointerValue(a.ProfileID),
 			DefaultAlias:           types.StringPointerValue(a.DefaultAlias),
 			DefaultHTTPPort:        types.Int64PointerValue(a.DefaultHTTPPort),
 			DefaultHTTPSPort:       types.Int64PointerValue(a.DefaultHTTPSPort),

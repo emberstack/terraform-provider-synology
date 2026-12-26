@@ -81,10 +81,6 @@ func TestUniversalSearchFolder(t *testing.T) {
 				ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "path",
 			},
 			{ResourceName: "synology_universal_search_folder.test", ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity},
-			{
-				ResourceName: "synology_universal_search_folder.test", ImportState: true, ImportStateId: "/docs",
-				ExpectError: regexp.MustCompile(`names\s+a\s+shared\s+folder`),
-			},
 		},
 	})
 }
@@ -160,6 +156,27 @@ resource "synology_universal_search" "test" {
 			{ResourceName: "synology_universal_search.test", ImportState: true, ImportStateId: "universal_search", ImportStateVerify: true},
 			{ResourceName: "synology_universal_search.test", ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity},
 		},
+	})
+}
+
+// A setting DSM does not report is not sent back as off: the fake answers 120
+// to a key it holds no value for.
+func TestUniversalSearchUnreportedSetting(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.ChangeSetting(settingsAPI, "enable_vmtouch", nil)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: acctest.FakeConfig(f, `resource "synology_universal_search" "test" { keyword_filter = false }`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				acctest.FakeHolds(f, settingsAPI, "enable_keyword_filter", false),
+				acctest.FakeHolds(f, settingsAPI, "display_vmtouch_option", true),
+				resource.TestCheckNoResourceAttr("synology_universal_search.test", "vmtouch_enabled"),
+			),
+		}},
 	})
 }
 

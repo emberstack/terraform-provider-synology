@@ -22,7 +22,7 @@ var ScheduledTasks = Kind{
 		var names []string
 
 		for _, t := range tasks {
-			if !t.Event() && t.ID != nil {
+			if !t.Triggered() && t.ID != nil {
 				names = append(names, t.Name)
 			}
 		}

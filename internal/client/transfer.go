@@ -33,9 +33,8 @@ func (c *Client) CallUpload(ctx context.Context, m Method, p Params, filename st
 
 // CallUploadFiles sends files, with params, in a multipart/form-data POST:
 // api, version, method and the session id first, then params in name order,
-// then the file parts in the order given. A method marked FieldsAfterFiles
-// sends the file parts before params instead. DSM reads multipart values
-// verbatim, even on a JSON-format API, so params are sent as plain text.
+// then the file parts in the order given. DSM reads multipart values verbatim,
+// even on a JSON-format API, so params are sent as plain text.
 //
 // It is a write: guarded, and never sent twice. When OutcomeUnknown reports
 // the error, DSM may have stored the files, and the caller reads them back.
@@ -64,7 +63,7 @@ func (c *Client) CallUploadFiles(ctx context.Context, m Method, p Params, files 
 			return refuse("the file field " + strconv.Quote(f.Field) + " is also a parameter")
 		}
 
-		if why := checkLeaf(f.Name); why != "" {
+		if why := leafProblem(f.Name); why != "" {
 			return refuse("the file name " + why)
 		}
 
@@ -92,18 +91,11 @@ func (c *Client) CallUploadFiles(ctx context.Context, m Method, p Params, files 
 	}
 
 	ex.keys = requestKeys(m, fields, names...)
-	ex.body = func(sid string) ([]byte, string, error) {
+	ex.body = func(sid Secret) ([]byte, string, error) {
 		return multipartBody(m, ex.version, sid, fields, files)
 	}
 
-	return c.send(ctx, ex, func(resp *http.Response, body []byte) error {
-		data, err := decodeResponse(m, ex.version, resp, body)
-		if err != nil {
-			return err
-		}
-
-		return decodeData(m, data, out)
-	})
+	return c.sendInto(ctx, ex, out)
 }
 
 // encodePlain encodes upload parameters as plain text.
@@ -134,49 +126,28 @@ func encodePlain(p Params, fields url.Values) error {
 	return nil
 }
 
-func multipartBody(m Method, version int, sid string, fields url.Values, files []FilePart) ([]byte, string, error) {
+func multipartBody(m Method, version int, sid Secret, fields url.Values, files []FilePart) ([]byte, string, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 
-	head := [][2]string{{"api", m.API}, {"version", strconv.Itoa(version)}, {"method", m.Name}, {"_sid", sid}}
+	head := [][2]string{{"api", m.API}, {"version", strconv.Itoa(version)}, {"method", m.Name}, {"_sid", sid.reveal()}}
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		head = append(head, [2]string{k, fields.Get(k)})
+	}
+
 	for _, kv := range head {
 		if err := w.WriteField(kv[0], kv[1]); err != nil {
 			return nil, "", err
 		}
 	}
 
-	writeFields := func() error {
-		for _, k := range slices.Sorted(maps.Keys(fields)) {
-			if err := w.WriteField(k, fields.Get(k)); err != nil {
-				return err
-			}
+	for _, f := range files {
+		part, err := w.CreateFormFile(f.Field, f.Name)
+		if err != nil {
+			return nil, "", err
 		}
 
-		return nil
-	}
-
-	writeFiles := func() error {
-		for _, f := range files {
-			part, err := w.CreateFormFile(f.Field, f.Name)
-			if err != nil {
-				return err
-			}
-
-			if _, err := part.Write(f.Content); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	}
-
-	order := []func() error{writeFields, writeFiles}
-	if m.FieldsAfterFiles {
-		order = []func() error{writeFiles, writeFields}
-	}
-
-	for _, write := range order {
-		if err := write(); err != nil {
+		if _, err := part.Write(f.Content); err != nil {
 			return nil, "", err
 		}
 	}
@@ -211,26 +182,22 @@ func (c *Client) CallDownload(ctx context.Context, m Method, p Params, limit int
 		return nil, err
 	}
 
-	ex.keys = requestKeys(m, form)
 	ex.limit = limit
 	ex.download = true
-	ex.body = func(sid string) ([]byte, string, error) {
-		return []byte(envelopeForm(m, ex.version, sid, form).Encode()), formContentType, nil
-	}
+	ex.setForm(form)
 
 	var file []byte
 
 	err = c.send(ctx, ex, func(resp *http.Response, body []byte) error {
-		dl := newDownloadShape(resp)
-		ok := resp.StatusCode >= 200 && resp.StatusCode <= 299
+		reply := newDownloadReply(resp)
 
 		switch {
-		case dl.file:
+		case reply.isFile:
 			file = body
 			return nil
-		case ok && isHTML(resp, body):
+		case isSuccess(resp) && isHTML(resp, body):
 			return &CrashError{API: m.API, Method: m.Name, StatusCode: resp.StatusCode}
-		case ok && dl.mediaType != "application/json":
+		case isSuccess(resp) && reply.mediaType != "application/json":
 			return &UnexpectedReplyError{API: m.API, Method: m.Name, What: "the reply is neither an attachment nor a JSON envelope"}
 		case resp.StatusCode == http.StatusNotFound:
 			// DSM answers a download of a missing file with an HTML 404
@@ -248,14 +215,21 @@ func (c *Client) CallDownload(ctx context.Context, m Method, p Params, limit int
 	return file, err
 }
 
-// newDownloadShape reads the two headers a download is decided by.
-func newDownloadShape(resp *http.Response) *downloadShape {
+// downloadReply is what the reply to a download is decided by: its media type
+// and whether it names an attachment. isFile is the decision: the body is the
+// file's content.
+type downloadReply struct {
+	mediaType  string
+	attachment bool
+	isFile     bool
+}
+
+func newDownloadReply(resp *http.Response) downloadReply {
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	disposition, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
 	attachment := disposition == "attachment"
-	ok := resp.StatusCode >= 200 && resp.StatusCode <= 299
 
-	return &downloadShape{mediaType: mediaType, disposition: attachment, file: ok && attachment}
+	return downloadReply{mediaType: mediaType, attachment: attachment, isFile: attachment && isSuccess(resp)}
 }
 
 // SizeText renders a byte count in MiB when it is a whole number of them.

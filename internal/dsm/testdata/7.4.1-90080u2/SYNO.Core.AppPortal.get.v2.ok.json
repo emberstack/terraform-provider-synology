@@ -12,7 +12,7 @@
   ],
   "response": {
     "data": {
-      "acl": "null",
+      "acl": "null|string",
       "additional": {
         "default_setting": {
           "alias": "string",

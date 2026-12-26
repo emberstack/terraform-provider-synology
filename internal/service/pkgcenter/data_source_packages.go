@@ -105,12 +105,12 @@ func (d *packagesDataSource) Read(ctx context.Context, _ datasource.ReadRequest,
 	state := packagesDataSourceModel{Packages: make([]packagesItemModel, 0, len(packages))}
 
 	for _, p := range packages {
-		apps, diags := types.ListValueFrom(ctx, types.StringType, nonNil(p.Apps()))
+		apps, diags := types.ListValueFrom(ctx, types.StringType, p.Apps())
 		resp.Diagnostics.Append(diags...)
 
 		item := packagesItemModel{
 			Name:                types.StringValue(p.ID),
-			DisplayName:         types.StringValue(p.Name),
+			DisplayName:         types.StringValue(p.DisplayName),
 			Version:             types.StringValue(p.Version),
 			Status:              types.StringPointerValue(p.Status),
 			Running:             types.BoolValue(p.Running()),
@@ -132,12 +132,4 @@ func (d *packagesDataSource) Read(ctx context.Context, _ datasource.ReadRequest,
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-
-	return s
 }

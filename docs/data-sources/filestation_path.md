@@ -43,7 +43,7 @@ output "media_bytes" {
 ### Optional
 
 - `check_writable` (Boolean) Compute `writable` with DSM's upload pre-check, which writes nothing.
-- `compute_folder_size` (Boolean) Compute `folder_size`, `file_count` and `folder_count` for a folder: DSM walks the whole tree below it.
+- `compute_folder_size` (Boolean) Compute `folder_size`, `file_count` and `folder_count` for a folder: DSM walks the whole tree below it. For a file, they are its own size, 1 and 0.
 - `compute_md5` (Boolean) Compute `md5` for a file: DSM reads the whole file, which loads the NAS for a large one.
 - `wait_for_exists` (Boolean) Wait until the path exists, reading every 2 s and then less often, up to `wait_timeout`; reading fails when it does not appear in time.
 - `wait_timeout` (String) How long `wait_for_exists`, `compute_md5` and `compute_folder_size` may each take, as a Go duration such as `90s` or `10m`. Defaults to `5m`.

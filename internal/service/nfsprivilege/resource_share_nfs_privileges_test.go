@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -192,19 +193,94 @@ func TestShareNFSPrivilegesNeverAdoptsIdenticalRules(t *testing.T) {
 	}
 }
 
+// DSM keeps the same client twice, in order: so does the resource.
+func TestShareNFSPrivilegesSameClientTwice(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+	r := "synology_share_nfs_privileges.test"
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: config(f, `
+    {
+      client = "host.example.com"
+      access = "read_only"
+    },
+    {
+      client = "HOST.example.com"
+      access = "read_write"
+    },
+    {
+      client = "host.example.com"
+      access = "read_only"
+    },
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					dsmRules(f, "host.example.com:ro:root", "HOST.example.com:rw:root", "host.example.com:ro:root"),
+					resource.TestCheckResourceAttr(r, "rules.#", "3"),
+				),
+			},
+			{
+				ResourceName:      r,
+				ImportState:       true,
+				ImportStateId:     "media",
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// An IPv4 address with a wildcard is stored and compared as configured.
+func TestShareNFSPrivilegesIPv4Wildcard(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+	r := "synology_share_nfs_privileges.test"
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: config(f, `
+    {
+      client = "192.0.2.*"
+      access = "read_write"
+    },
+    {
+      client = "192.0.2.?"
+      access = "read_only"
+    },
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					dsmRules(f, "192.0.2.*:rw:root", "192.0.2.?:ro:root"),
+					resource.TestCheckResourceAttr(r, "rules.0.client", "192.0.2.*"),
+					resource.TestCheckResourceAttr(r, "rules.1.client", "192.0.2.?"),
+				),
+			},
+			{
+				ResourceName:      r,
+				ImportState:       true,
+				ImportStateId:     "media",
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
 func TestShareNFSPrivilegesValidation(t *testing.T) {
 	t.Parallel()
 
 	for rules, want := range map[string]string{
-		`{ client = "10.0.0.*", access = "read_write" }`:                                       `IPv4 wildcard`,
-		`{ client = "a b", access = "read_write" }`:                                            `character DSM does not accept`,
-		`{ client = "192.0.2.0/", access = "read_write" }`:                                     `end in a slash`,
-		`{ client = "192.0.2.0/99", access = "read_write" }`:                                   `prefix length or netmask`,
-		`{ client = "*", access = "rw" }`:                                                      `Invalid access`,
-		`{ client = "*", access = "read_only", squash = "root" }`:                              `Invalid squash`,
-		`{ client = "*", access = "read_only", security = ["ntlm"] }`:                          `Invalid security flavour`,
-		`{ client = "*", access = "read_only", security = [] }`:                                `No security flavour`,
-		`{ client = "host", access = "read_only" }, { client = "HOST", access = "read_only" }`: `appears twice`,
+		`{ client = "a b", access = "read_write" }`:                   `space,[[:space:]]+which[[:space:]]+DSM[[:space:]]+does[[:space:]]+not[[:space:]]+accept`,
+		`{ client = "192.0.2.0/", access = "read_write" }`:            `end[[:space:]]+in[[:space:]]+a[[:space:]]+slash`,
+		`{ client = "192.0.2.0/99", access = "read_write" }`:          `prefix[[:space:]]+length[[:space:]]+or[[:space:]]+netmask`,
+		`{ client = "*", access = "rw" }`:                             `Invalid access`,
+		`{ client = "*", access = "read_only", squash = "root" }`:     `Invalid squash`,
+		`{ client = "*", access = "read_only", security = ["ntlm"] }`: `Invalid security flavour`,
+		`{ client = "*", access = "read_only", security = [] }`:       `No security flavour`,
 	} {
 		t.Run(want, func(t *testing.T) {
 			t.Parallel()
@@ -219,6 +295,48 @@ func TestShareNFSPrivilegesValidation(t *testing.T) {
 					ExpectError: regexp.MustCompile(want),
 				}},
 			})
+		})
+	}
+}
+
+// A shared folder recreated between the plan and the apply keeps its rules:
+// an update is refused, and a destroy leaves them as they are.
+func TestShareNFSPrivilegesShareReplacedAfterPlan(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		// config is the second step's: a change of the rules, or nothing.
+		config func(*dsmfake.Fake) string
+		want   *regexp.Regexp
+	}{
+		"update": {
+			func(f *dsmfake.Fake) string { return config(f, `{ client = "*", access = "read_only" }`) },
+			regexp.MustCompile(`Shared folder is gone or was replaced`),
+		},
+		"destroy": {func(f *dsmfake.Fake) string { return acctest.FakeConfig(f, "") }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t)
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				Steps: []resource.TestStep{
+					{Config: config(f, twoRules)},
+					{
+						Config: c.config(f),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { f.ReplaceShare("media") })},
+						},
+						ExpectError: c.want,
+					},
+				},
+			})
+
+			if n := f.NFSSaves(); n != 1 {
+				t.Errorf("%d saves, want 1 (the create)", n)
+			}
 		})
 	}
 }

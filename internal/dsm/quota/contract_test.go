@@ -31,7 +31,7 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		}
 	}
 
-	if err := user.Create(ctx, c, usr, client.NewSecret("Tf#"+name+name), "", ""); err != nil {
+	if err := user.Create(ctx, c, usr, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

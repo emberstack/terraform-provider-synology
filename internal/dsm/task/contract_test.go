@@ -81,11 +81,21 @@ func scheduledContract(ctx context.Context, t *testing.T, c *client.Client, me s
 		{Frequency: task.FrequencyDate, Date: "2027-01-15", DateRepeat: "none", Hour: 5, Minute: 45},
 		{Frequency: task.FrequencyDate, Date: "2027-03-01", DateRepeat: "yearly", Hour: 5},
 		{Frequency: task.FrequencyDaily, DateRepeat: "none", RepeatMinutes: 5, RepeatUntilHour: 23},
+		// Numbers DSM's UI never offers: hour 24, a 7-minute repeat, both
+		// repeats, and a last hour off the repeat grid.
+		{Frequency: task.FrequencyDaily, DateRepeat: "none", Hour: 24, RepeatMinutes: 7, RepeatHours: 2, RepeatUntilHour: 24},
+		{Frequency: task.FrequencyDaily, DateRepeat: "none", Hour: 1, RepeatHours: 2, RepeatUntilHour: 20},
 		{Frequency: task.FrequencyDaily, DateRepeat: "none", Hour: 1, RepeatHours: 2, RepeatUntilHour: 21},
 	} {
 		spec.Schedule = s
 		set(ctx, t, c, id, spec)
 	}
+
+	refusedSchedules(ctx, t, c, id, spec, me)
+
+	// A notification without addresses is stored as sent.
+	spec.Notify = true
+	set(ctx, t, c, id, spec)
 
 	// A rename, the notification and enable are set in place.
 	spec.Name, spec.Notify, spec.NotifyMail, spec.NotifyOnError = name("a2"), true, []string{"a@example.com", "b@example.com"}, true
@@ -205,8 +215,47 @@ func scheduledContract(ctx context.Context, t *testing.T, c *client.Client, me s
 		t.Errorf("run of a deleted task answered %v", err)
 	}
 
-	if runs, err := task.ScheduledHistory(ctx, c, id); err != nil || len(runs) != 0 {
+	if runs, err := task.ScheduledRuns(ctx, c, id); err != nil || len(runs) != 0 {
 		t.Errorf("history of a deleted task = %+v, %v", runs, err)
+	}
+}
+
+// refusedSchedules sends schedules the family refuses before sending: DSM
+// raises the last hour of a repeat to the first hour, and refuses a monthly
+// schedule without a week.
+func refusedSchedules(ctx context.Context, t *testing.T, c *client.Client, id int64, spec task.ScheduledSpec, me string) {
+	t.Helper()
+
+	send := func(key string, value any) error {
+		p := scheduledParams(t, spec, me)
+		p["id"] = id
+		delete(p, "type")
+
+		schedule, ok := p["schedule"].(map[string]any)
+		if !ok {
+			t.Fatalf("the schedule sent is %T", p["schedule"])
+		}
+
+		schedule[key] = value
+
+		return c.Call(ctx, task.MethodScheduledSet, p, nil)
+	}
+
+	spec.Schedule = task.Schedule{Frequency: task.FrequencyDaily, DateRepeat: "none", Hour: 10, RepeatHours: 2, RepeatUntilHour: 12}
+
+	if err := send("last_work_hour", 5); err != nil {
+		t.Errorf("a last hour before the first answered %v", err)
+	}
+
+	got, err := task.GetScheduled(ctx, c, id, "")
+	if err != nil || got.Schedule.RepeatUntilHour != 10 {
+		t.Errorf("a last hour of 5 with the first hour 10 = %+v, %v; want 10", got.Schedule, err)
+	}
+
+	spec.Schedule = task.Schedule{Frequency: task.FrequencyMonthly, DaysOfWeek: []string{"sunday"}, WeeksOfMonth: []string{"first"}, DateRepeat: "none", Hour: 2}
+
+	if err := send("monthly_week", []string{}); client.ErrorCode(err) != task.CodeEventFailed {
+		t.Errorf("a monthly schedule without a week answered %v, want code %d", err, task.CodeEventFailed)
 	}
 }
 
@@ -256,8 +305,34 @@ func triggeredContract(ctx context.Context, t *testing.T, c *client.Client, me s
 		t.Errorf("a script with %% was not refused before sending: %v", err)
 	}
 
-	b.Script = "echo b"
+	// Longer than a scheduled task's script may be; and the event changes in
+	// place, which DSM's UI does not offer.
+	b.Script, b.Event = strings.Repeat("true\n", 4000), "shutdown"
 	setTriggered(ctx, t, c, b)
+
+	b.Script, b.Event = "echo b", a.Event
+	setTriggered(ctx, t, c, b)
+
+	// A name may be longer than DSM's UI allows and hold brackets, also as a
+	// dependency.
+	long := a
+	long.Name = name("e[" + strings.Repeat("l", 130) + "]")
+
+	if err := task.CreateTriggered(ctx, c, long); err != nil {
+		t.Fatalf("create triggered with a long name: %v", err)
+	}
+
+	findTriggered(ctx, t, c, long)
+
+	b.DependsOn = []string{long.Name, a.Name}
+	setTriggered(ctx, t, c, b)
+
+	if err := task.DeleteTriggered(ctx, c, long.Name); err != nil {
+		t.Errorf("delete triggered with a long name: %v", err)
+	}
+
+	b.DependsOn = []string{a.Name}
+	findTriggered(ctx, t, c, b)
 
 	// While a triggered task exists, the scheduled-task list leaves out
 	// real_owner and lists triggered tasks with ids of their own.
@@ -267,7 +342,7 @@ func triggeredContract(ctx context.Context, t *testing.T, c *client.Client, me s
 	}
 
 	for _, l := range listed {
-		if l.Name == a.Name && (!l.Event() || l.ID == nil || dsmtest.Str(l.NextTriggerTime) != "bootup") {
+		if l.Name == a.Name && (!l.Triggered() || l.ID == nil || dsmtest.Str(l.NextTriggerTime) != "bootup") {
 			t.Errorf("the scheduled-task list shows the triggered task as %+v", l)
 		}
 
@@ -293,12 +368,12 @@ func triggeredContract(ctx context.Context, t *testing.T, c *client.Client, me s
 		t.Errorf("run of a missing task: %v", err)
 	}
 
-	if runs, err := task.TriggeredResults(ctx, c, missing.Name); err != nil || len(runs) != 0 {
+	if runs, err := task.TriggeredRuns(ctx, c, missing.Name); err != nil || len(runs) != 0 {
 		t.Errorf("results of a missing task = %+v, %v", runs, err)
 	}
 
 	// A run of a disabled boot-up task runs its script only.
-	if runs, err := task.TriggeredResults(ctx, c, a.Name); err != nil || len(runs) != 0 {
+	if runs, err := task.TriggeredRuns(ctx, c, a.Name); err != nil || len(runs) != 0 {
 		t.Errorf("results of a task that never ran = %+v, %v", runs, err)
 	}
 
@@ -447,7 +522,7 @@ func waitRuns(ctx context.Context, t *testing.T, c *client.Client, id int64, n i
 
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Second) {
 		var err error
-		if runs, err = task.ScheduledHistory(ctx, c, id); err != nil {
+		if runs, err = task.ScheduledRuns(ctx, c, id); err != nil {
 			t.Fatalf("history: %v", err)
 		}
 
@@ -464,7 +539,7 @@ func waitTriggered(ctx context.Context, t *testing.T, c *client.Client, name str
 
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Second) {
 		var err error
-		if runs, err = task.TriggeredResults(ctx, c, name); err != nil {
+		if runs, err = task.TriggeredRuns(ctx, c, name); err != nil {
 			t.Fatalf("results: %v", err)
 		}
 

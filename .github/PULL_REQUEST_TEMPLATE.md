@@ -26,6 +26,8 @@ changes do not release; they ride out with the next one. Pick one:
 - [ ] `task fmt`, `task lint`, `task test`
 - [ ] `task docs:check`
 - [ ] `terraform fmt -check -recursive examples`
+- [ ] `bash .github/scripts/scan-diff.sh <last release tag>`: no real IPv4 or e-mail address. Names of
+      hosts, accounts and shared folders it cannot tell: read the diff for those
 - [ ] A change to the client, a family, a method or the fake: `task test-acc-write` on a **test**
       DSM, and a new recording and pin when DSM's replies differ from the pinned shapes
 - [ ] New type: schema descriptions, examples, `task docs` and the family table in
@@ -34,4 +36,4 @@ changes do not release; they ride out with the next one. Pick one:
 
 ## Anything reviewers should look at twice
 
-<!-- Write guards, lockout guards, plan modifiers, private state, deliberately unmanaged settings. Delete if none. -->
+<!-- The NAS binding, `deletion_protection`, the write guard, plan modifiers, private state, deliberately unmanaged settings. Delete if none. -->

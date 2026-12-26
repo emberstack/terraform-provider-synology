@@ -88,6 +88,35 @@ func mailContract(t *testing.T, c *client.Client) {
 		!dsmtest.True(got.AuthEnabled) || dsmtest.Str(got.AuthUser) != "tfacc-user" {
 		t.Errorf("after a change of the sender name mail reads %+v, %v", got, err)
 	}
+
+	// The account and the authentication flag each change without the password.
+	if err := notification.SetMail(ctx, c, notification.Mail{AuthUser: ptr("tfacc-user-2")}, got, nil); err != nil {
+		t.Errorf("set the SMTP account without a password: %v", err)
+	}
+
+	account, err := notification.GetMail(ctx, c)
+	if err != nil || !dsmtest.True(account.AuthEnabled) || dsmtest.Str(account.AuthUser) != "tfacc-user-2" {
+		t.Errorf("after a change of the SMTP account mail reads %+v, %v", account, err)
+	}
+
+	if err := notification.SetMail(ctx, c, notification.Mail{AuthEnabled: ptr(false)}, account, nil); err != nil {
+		t.Errorf("turn SMTP authentication off without a password: %v", err)
+	}
+
+	// DSM drops the account with it, although the write names it.
+	if got, err := notification.GetMail(ctx, c); err != nil || got.AuthEnabled == nil || *got.AuthEnabled || got.AuthUser == nil || *got.AuthUser != "" {
+		t.Errorf("after turning SMTP authentication off mail has authentication %v and account %q, %v; want it off and no account",
+			dsmtest.True(got.AuthEnabled), dsmtest.Str(got.AuthUser), err)
+	}
+
+	// With mail disabled DSM keeps the port it has and ignores the one sent.
+	if err := notification.SetMail(ctx, c, notification.Mail{Enabled: ptr(false), Port: ptr(int64(2626))}, got, nil); err != nil {
+		t.Errorf("disable mail with another port: %v", err)
+	}
+
+	if got, err := notification.GetMail(ctx, c); err != nil || got.Enabled == nil || *got.Enabled || got.Port == nil || *got.Port != 2525 {
+		t.Errorf("after disabling mail with another port mail reads %+v, %v; want the port as it was", got, err)
+	}
 }
 
 // webhookContract creates, changes and deletes a webhook to a host that
@@ -127,8 +156,42 @@ func webhookContract(t *testing.T, c *client.Client, token string) {
 
 	h := hooks[i]
 	if dsmtest.Str(h.Type) != "custom" || dsmtest.Str(h.Method) != "post" || dsmtest.Str(h.ContentType) != "application/json" ||
-		dsmtest.Str(h.Prefix) != "[tfacc]" || h.TemplateID == nil || *h.TemplateID != notification.TemplateCritical {
+		dsmtest.Str(h.Prefix) != "[tfacc]" || dsmtest.Str(h.Body) != spec.Body || h.TemplateID == nil || *h.TemplateID != notification.TemplateCritical {
 		t.Errorf("after create the webhook reads %+v", h)
+	}
+
+	// A second name for both refusals: create and set of a taken one.
+	if err := notification.CreateWebhook(ctx, c, spec); client.ErrorCode(err) != notification.CodeWebhookExists {
+		t.Errorf("a second create of the same name answered %v, want code %d", err, notification.CodeWebhookExists)
+	}
+
+	// DSM takes a method and a content type its page does not offer.
+	other := spec
+	other.Name, other.Method, other.ContentType = name+"-2", "put", "text/plain"
+
+	if err := notification.CreateWebhook(ctx, c, other); err != nil {
+		t.Fatalf("create webhook with put: %v", err)
+	}
+
+	hooks, err = notification.ListWebhooks(ctx, c)
+	if err != nil {
+		t.Fatalf("list webhooks: %v", err)
+	}
+
+	if i := slices.IndexFunc(hooks, func(h notification.Webhook) bool { return h.Name == other.Name }); i < 0 {
+		t.Error("the put webhook is not listed after create")
+	} else {
+		if h := hooks[i]; dsmtest.Str(h.Method) != "put" || dsmtest.Str(h.ContentType) != "text/plain" || dsmtest.Str(h.Body) != other.Body {
+			t.Errorf("after create the put webhook reads %+v", h)
+		}
+
+		if err := notification.SetWebhook(ctx, c, hooks[i].ID, spec); client.ErrorCode(err) != notification.CodeWebhookExists {
+			t.Errorf("a set of a taken name answered %v, want code %d", err, notification.CodeWebhookExists)
+		}
+
+		if err := notification.DeleteWebhook(ctx, c, hooks[i].ID); err != nil {
+			t.Errorf("delete the put webhook: %v", err)
+		}
 	}
 
 	spec.Prefix, spec.TemplateID = "[tfacc-2]", notification.TemplateWarning
@@ -182,6 +245,24 @@ func templateContract(t *testing.T, c *client.Client, token string) {
 
 	if _, err := notification.CreateTemplate(ctx, c, name, events, enabled); client.ErrorCode(err) != notification.CodeTemplateExists {
 		t.Errorf("a second create of the same name answered %v, want code %d", err, notification.CodeTemplateExists)
+	}
+
+	// A template may have no events.
+	empty, err := notification.CreateTemplate(ctx, c, name+"-0", events, nil)
+	if err != nil {
+		t.Fatalf("create template without events: %v", err)
+	}
+
+	if got, _, err := notification.GetTemplate(ctx, c, empty); err != nil || len(got.Enabled) != 0 {
+		t.Errorf("the template without events reads %+v, %v", got, err)
+	}
+
+	if err := notification.SetTemplate(ctx, c, empty, name, events, nil); client.ErrorCode(err) != notification.CodeTemplateExists {
+		t.Errorf("a set of a taken name answered %v, want code %d", err, notification.CodeTemplateExists)
+	}
+
+	if err := notification.DeleteTemplate(ctx, c, empty); err != nil {
+		t.Errorf("delete the template without events: %v", err)
 	}
 
 	renamed := name + "-2"

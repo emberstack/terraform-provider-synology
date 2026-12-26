@@ -3,6 +3,7 @@ package dsmfake
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -12,8 +13,12 @@ import (
 // NTP set wants the whole form (5701 otherwise) and keeps only the first of
 // several comma-separated servers, as DSM 7.4.1 does.
 
-// codeNTPBadParameter answers an NTP set that lacks part of the form.
-const codeNTPBadParameter = 5701
+const (
+	// codeNTPBadParameter answers an NTP set that lacks part of the form.
+	codeNTPBadParameter = 5701
+	// codeNTPNoSuchZone answers one with a time zone DSM does not have.
+	codeNTPNoSuchZone = 5705
+)
 
 // fakeZones are the zones the fake's listzone answers.
 var fakeZones = []map[string]any{
@@ -78,6 +83,11 @@ func (f *Fake) ntp(w http.ResponseWriter, method string, form url.Values) {
 				replyFail(w, codeNTPBadParameter)
 				return
 			}
+		}
+
+		if zone, _ := jsonValue[string](form, "timezone"); !slices.ContainsFunc(fakeZones, func(z map[string]any) bool { return z["value"] == zone }) {
+			replyFail(w, codeNTPNoSuchZone)
+			return
 		}
 
 		if !f.settingsWrite(w, g, form) {

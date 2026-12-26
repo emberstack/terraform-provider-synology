@@ -1,27 +1,22 @@
 package group_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
-	dsmgroup "github.com/emberstack/terraform-provider-synology/internal/dsm/group"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
 func accGroupConfig(name, description string) string {
-	return fmt.Sprintf(`
-provider "synology" {}
-
+	return acctest.LiveConfig(fmt.Sprintf(`
 resource "synology_group" "test" {
   name                = %q
   description         = %q
   deletion_protection = false
 }
-`, name, description)
+`, name, description))
 }
 
 // TestAccGroup runs the synology_group lifecycle on a tfacc- group it creates
@@ -32,18 +27,7 @@ func TestAccGroup(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),
-		CheckDestroy: func(*terraform.State) error {
-			_, found, err := dsmgroup.Find(context.Background(), c, name)
-			if err != nil {
-				return err
-			}
-
-			if found {
-				return fmt.Errorf("group %s still exists", name)
-			}
-
-			return nil
-		},
+		CheckDestroy:             acctest.CheckGone(c, acctest.Groups, name),
 		Steps: []resource.TestStep{
 			{
 				Config: accGroupConfig(name, "created by an acceptance test"),
@@ -66,13 +50,11 @@ func TestAccGroup(t *testing.T) {
 				ImportStateVerifyIgnore: []string{"deletion_protection"},
 			},
 			{
-				Config: fmt.Sprintf(`
-provider "synology" {}
-
+				Config: acctest.LiveConfig(fmt.Sprintf(`
 resource "synology_group" "test" {
   name = %q
 }
-`, name),
+`, name)),
 				ResourceName:    "synology_group.test",
 				ImportState:     true,
 				ImportStateKind: resource.ImportBlockWithResourceIdentity,

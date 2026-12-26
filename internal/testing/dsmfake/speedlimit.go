@@ -2,15 +2,19 @@ package dsmfake
 
 import (
 	"encoding/json"
+	"maps"
+	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
 // Speed limits (SYNO.Core.BandwidthControl) of local users and groups per
 // service, and each service's switch (SYNO.Core.BandwidthControl.Protocol).
 // A principal's row reads "notexist" until a limit is set; set answers a
-// result per row, false for a row it does not store.
+// result per row, false for a row it does not store. A negative limit, which
+// crashes DSM's handler, fails the test.
 
 var speedLimitProtocols = []string{"FileStation", "FTP", "NetworkBackup"}
 
@@ -123,6 +127,12 @@ func (f *Fake) speedLimit(w http.ResponseWriter, method string, form url.Values)
 			return
 		}
 
+		if negativeSpeedLimit(rows) {
+			f.t.Errorf("dsmfake: SYNO.Core.BandwidthControl.set with a negative limit, which crashes DSM's handler")
+			replyFail(w, 101)
+			return
+		}
+
 		results := make([]bool, 0, len(rows))
 		for _, row := range rows {
 			results = append(results, f.storeSpeedLimit(row))
@@ -132,6 +142,28 @@ func (f *Fake) speedLimit(w http.ResponseWriter, method string, form url.Values)
 	default:
 		replyFail(w, 103)
 	}
+}
+
+// speedLimitKeys are the four limits of a row.
+var speedLimitKeys = []string{"upload_limit_1", "download_limit_1", "upload_limit_2", "download_limit_2"}
+
+// fakeSpeedPlan reports whether DSM takes plan: one of 0, 1 and 2 for each hour
+// of the week.
+func fakeSpeedPlan(plan string) bool {
+	return len(plan) == 168 && strings.Trim(plan, "012") == ""
+}
+
+// negativeSpeedLimit reports whether a row holds a negative limit.
+func negativeSpeedLimit(rows []map[string]any) bool {
+	for _, row := range rows {
+		for _, key := range speedLimitKeys {
+			if n, ok := row[key].(float64); ok && n < 0 {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // storeSpeedLimit stores one row and reports whether DSM would. Callers hold
@@ -170,10 +202,15 @@ func (f *Fake) storeSpeedLimit(row map[string]any) bool {
 		return false
 	}
 
+	plan, _ := row["schedule_plan"].(string)
+	if !fakeSpeedPlan(plan) {
+		return false
+	}
+
 	stored := map[string]any{"policy": policy, "schedule_plan": row["schedule_plan"]}
-	for _, key := range []string{"upload_limit_1", "download_limit_1", "upload_limit_2", "download_limit_2"} {
+	for _, key := range speedLimitKeys {
 		n, ok := row[key].(float64)
-		if !ok || n < 0 {
+		if !ok || n > math.MaxInt32 {
 			return false
 		}
 
@@ -205,6 +242,8 @@ func (f *Fake) speedLimitService(w http.ResponseWriter, method string, form url.
 	case "get":
 		replyOK(w, services[protocol])
 	case "set":
+		next := map[string]any{}
+
 		for _, key := range []string{"policy", "schedule_plan"} {
 			if raw, ok := form[key]; ok {
 				var v string
@@ -214,9 +253,16 @@ func (f *Fake) speedLimitService(w http.ResponseWriter, method string, form url.
 					return
 				}
 
-				services[protocol][key] = v
+				if key == "policy" && !slices.Contains([]string{"disabled", "enabled", "scheduled"}, v) || key == "schedule_plan" && !fakeSpeedPlan(v) {
+					replyFail(w, 5300)
+					return
+				}
+
+				next[key] = v
 			}
 		}
+
+		maps.Copy(services[protocol], next)
 
 		replyOK(w, nil)
 	default:
@@ -253,7 +299,7 @@ func (f *Fake) SetSpeedLimitOnRead(nth int, ownerType, name, protocol, policy st
 // storeSpeedLimitRow is SetSpeedLimit. Callers hold f.mu.
 func (f *Fake) storeSpeedLimitRow(ownerType, name, protocol, policy string, limits ...int64) {
 	stored := map[string]any{"policy": policy, "schedule_plan": strings.Repeat("1", 168), "upload_limit_1": int64(0), "download_limit_1": int64(0), "upload_limit_2": int64(0), "download_limit_2": int64(0)}
-	for i, key := range []string{"upload_limit_1", "download_limit_1", "upload_limit_2", "download_limit_2"} {
+	for i, key := range speedLimitKeys {
 		if i < len(limits) {
 			stored[key] = limits[i]
 		}

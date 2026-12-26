@@ -17,9 +17,7 @@ func limitFake(t *testing.T) *dsmfake.Fake {
 	t.Helper()
 
 	f := dsmfake.New(t)
-	f.Users = append(f.Users,
-		map[string]any{"name": "tfacc-u", "uid": 1100, "description": "", "email": "", "expired": "normal"},
-		map[string]any{"name": f.Username, "uid": 1026, "description": "", "email": "", "expired": "normal"})
+	f.Users = append(f.Users, map[string]any{"name": "tfacc-u", "uid": 1100, "description": "", "email": "", "expired": "normal"})
 	f.Groups = append(f.Groups, map[string]any{"name": "tfacc-g", "gid": 65600, "description": ""})
 
 	return f
@@ -100,98 +98,6 @@ func TestSpeedLimitLifecycle(t *testing.T) {
 	})
 }
 
-// A limit is stored while the service's switch is off, with a warning; the
-// switch resource turns it on and leaves it on when destroyed.
-func TestSpeedLimitService(t *testing.T) {
-	t.Parallel()
-
-	f := limitFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		CheckDestroy: func(*terraform.State) error {
-			if policy, _ := f.SpeedLimitService("FTP"); policy != "enabled" {
-				return fmt.Errorf("destroy changed the FTP switch to %s", policy)
-			}
-			return nil
-		},
-		Steps: []resource.TestStep{
-			{
-				Config: limitConfig(f, "group", "tfacc-g", "FTP", "  policy = \"enabled\"\n  upload_kbps = 5") + `
-resource "synology_speed_limit_service" "ftp" {
-  service = "FTP"
-  policy  = "enabled"
-}
-`,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					dsmLimit(f, "local_group", "tfacc-g", "FTP", "upload_limit_1", 5),
-					resource.TestCheckResourceAttr("synology_speed_limit_service.ftp", "id", "FTP"),
-					resource.TestCheckResourceAttr("synology_speed_limit_service.ftp", "schedule", strings.Repeat("1", 168)),
-					func(*terraform.State) error {
-						if policy, _ := f.SpeedLimitService("FTP"); policy != "enabled" {
-							return fmt.Errorf("FTP switch = %s", policy)
-						}
-						return nil
-					},
-				),
-			},
-			{
-				// An unset schedule is not managed.
-				PreConfig: func() {},
-				Config: limitConfig(f, "group", "tfacc-g", "FTP", "  policy = \"enabled\"\n  upload_kbps = 5") + `
-resource "synology_speed_limit_service" "ftp" {
-  service  = "FTP"
-  policy   = "scheduled"
-  schedule = "` + strings.Repeat("0", 168) + `"
-}
-`,
-				Check: func(*terraform.State) error {
-					if policy, schedule := f.SpeedLimitService("FTP"); policy != "scheduled" || schedule != strings.Repeat("0", 168) {
-						return fmt.Errorf("FTP switch = %s %s", policy, schedule)
-					}
-					return nil
-				},
-			},
-			{
-				ResourceName:      "synology_speed_limit_service.ftp",
-				ImportState:       true,
-				ImportStateId:     "FTP",
-				ImportStateVerify: true,
-			},
-			{
-				ResourceName:    "synology_speed_limit_service.ftp",
-				ImportState:     true,
-				ImportStateKind: resource.ImportBlockWithResourceIdentity,
-			},
-			{
-				Config: limitConfig(f, "group", "tfacc-g", "FTP", "  policy = \"enabled\"\n  upload_kbps = 5") + `
-resource "synology_speed_limit_service" "ftp" {
-  service = "FTP"
-  policy  = "enabled"
-}
-`,
-			},
-		},
-	})
-}
-
-func TestSpeedLimitServiceInvalidImportID(t *testing.T) {
-	t.Parallel()
-
-	f := limitFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			Config:        acctest.FakeConfig(f, "resource \"synology_speed_limit_service\" \"x\" {\n  service = \"FTP\"\n}\n"),
-			ResourceName:  "synology_speed_limit_service.x",
-			ImportState:   true,
-			ImportStateId: "SMB",
-			ExpectError:   regexp.MustCompile(`Invalid import ID`),
-		}},
-	})
-}
-
 func TestSpeedLimitCreateNeverAdopts(t *testing.T) {
 	t.Parallel()
 
@@ -231,33 +137,91 @@ func TestSpeedLimitRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := limitFake(t)
-	f.Groups = append(f.Groups, map[string]any{"name": "tfacc-mine", "gid": 65601, "description": ""})
-	f.SetMembers("tfacc-mine", f.Username)
 
 	cases := []struct {
 		config string
 		want   string
 	}{
-		{limitConfig(f, "user", f.Username, "FTP", `  policy = "enabled"`), `The provider's own account is never limited`},
-		{limitConfig(f, "group", "tfacc-mine", "FileStation", `  policy = "enabled"`), `The provider's own account is never limited`},
 		{limitConfig(f, "user", "tfacc-u", "SMB", `  policy = "enabled"`), `Invalid service`},
 		{limitConfig(f, "users", "tfacc-u", "FTP", `  policy = "enabled"`), `Invalid principal_type`},
 		{limitConfig(f, "user", "tfacc-u", "FTP", `  policy = "notexist"`), `Invalid policy`},
 		{limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"enabled\"\n  upload_kbps = -1"), `Invalid upload_kbps`},
-		{limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"enabled\"\n  download_kbps = 1000000000"), `Invalid download_kbps`},
+		{limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"enabled\"\n  download_kbps = 2147483648"), `Invalid download_kbps`},
 		{limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"scheduled\"\n  schedule = \"123\""), `Invalid schedule`},
 		{limitConfig(f, "user", "tfacc-nobody", "FTP", `  policy = "enabled"`), `No such user`},
 	}
 
-	steps := make([]resource.TestStep, 0, len(cases)+1)
+	steps := make([]resource.TestStep, 0, len(cases))
 	for _, tc := range cases {
 		steps = append(steps, resource.TestStep{Config: tc.config, ExpectError: regexp.MustCompile(tc.want)})
 	}
 
-	// FTP limits on a group the provider's account is in are allowed.
-	steps = append(steps, resource.TestStep{Config: limitConfig(f, "group", "tfacc-mine", "FTP", `  policy = "enabled"`)})
+	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: steps})
+
+	if f.Calls("SYNO.Core.BandwidthControl.set") != 0 {
+		t.Fatal("a set was sent for a refused configuration")
+	}
+}
+
+// DSM stores a File Station limit below the 10 KB/s its dialog asks for.
+func TestSpeedLimitFileStationLow(t *testing.T) {
+	t.Parallel()
+
+	f := limitFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: limitConfig(f, "user", "tfacc-u", "FileStation", "  policy = \"enabled\"\n  upload_kbps = 5\n"),
+			Check:  dsmLimit(f, "local_user", "tfacc-u", "FileStation", "upload_limit_1", 5),
+		}},
+	})
+}
+
+func TestSpeedLimitInvalidImportID(t *testing.T) {
+	t.Parallel()
+
+	f := limitFake(t)
+
+	// A part missing, a type and a service that are none, and no name.
+	ids := []string{"user:tfacc-u", "users:tfacc-u:FTP", "user:tfacc-u:SMB", "user::FTP"}
+
+	steps := make([]resource.TestStep, 0, len(ids))
+	for _, id := range ids {
+		steps = append(steps, resource.TestStep{
+			Config:        limitConfig(f, "user", "tfacc-u", "FTP", `  policy = "enabled"`),
+			ResourceName:  limitAddress,
+			ImportState:   true,
+			ImportStateId: id,
+			ExpectError:   regexp.MustCompile(`Invalid import ID`),
+		})
+	}
 
 	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: steps})
+}
+
+// DSM stores a limit while the service's own switch is off, and so does the
+// provider, without looking at the switch.
+func TestSpeedLimitSwitchOff(t *testing.T) {
+	t.Parallel()
+
+	f := limitFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: limitConfig(f, "user", "tfacc-u", "FTP", "  policy = \"enabled\"\n  upload_kbps = 100"),
+			Check:  dsmLimit(f, "local_user", "tfacc-u", "FTP", "upload_limit_1", 100),
+		}},
+	})
+
+	if policy, _ := f.SpeedLimitService("FTP"); policy != "disabled" {
+		t.Fatalf("the FTP switch is %s, want disabled", policy)
+	}
+
+	if got := f.Calls("SYNO.Core.BandwidthControl.Protocol.get"); got != 0 {
+		t.Fatalf("the switch was read %d times, want 0", got)
+	}
 }
 
 // A principal DSM does not have is refused before anything is sent; DSM

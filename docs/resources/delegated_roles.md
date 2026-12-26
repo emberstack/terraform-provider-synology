@@ -3,12 +3,12 @@
 page_title: "synology_delegated_roles Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The delegated administration roles of one local user or group (Control Panel > User & Group > Delegation): limited administrative rights without membership of administrators. It is authoritative for that principal. Creating refuses a principal that already holds roles (import it instead). Destroying the resource removes every role the principal holds, because a delegated right left behind is an administrative grant nobody manages. administrators, its members, admin, guest and the provider's own account are refused. DSM drops the roles of a deleted principal, so the resource is bound to the principal's ID (principal_id), not only its name.
+  The delegated administration roles of one local user or group (Control Panel > User & Group > Delegation): limited administrative rights without membership of administrators. It is authoritative for that principal. Creating refuses a principal that already holds roles (import it instead). Destroying the resource removes every role the principal holds, because a delegated right left behind is an administrative grant nobody manages. DSM drops the roles of a deleted principal, so the resource is bound to the principal's ID (principal_id), not only its name.
 ---
 
 # synology_delegated_roles (Resource)
 
-The delegated administration roles of one local user or group (Control Panel > User & Group > Delegation): limited administrative rights without membership of `administrators`. It is authoritative for that principal. Creating refuses a principal that already holds roles (import it instead). Destroying the resource removes every role the principal holds, because a delegated right left behind is an administrative grant nobody manages. `administrators`, its members, `admin`, `guest` and the provider's own account are refused. DSM drops the roles of a deleted principal, so the resource is bound to the principal's ID (`principal_id`), not only its name.
+The delegated administration roles of one local user or group (Control Panel > User & Group > Delegation): limited administrative rights without membership of `administrators`. It is authoritative for that principal. Creating refuses a principal that already holds roles (import it instead). Destroying the resource removes every role the principal holds, because a delegated right left behind is an administrative grant nobody manages. DSM drops the roles of a deleted principal, so the resource is bound to the principal's ID (`principal_id`), not only its name.
 
 ## Example Usage
 
@@ -29,7 +29,7 @@ resource "synology_delegated_roles" "helpdesk" {
 
 - `name` (String) The local user or group, which must exist.
 - `principal_type` (String) `user` or `group`.
-- `roles` (Set of String) The roles: `local_account` (manage local users and groups), `directory_account` (manage directory accounts), `shared_folder` (manage shared folders), `login` (access control: sign-in and blocking), `system_monitoring` (monitor the system) and `service` (service maintenance). An empty set removes every role.
+- `roles` (Set of String) The roles, by ID. DSM 7.4.1 ships `local_account` (manage local users and groups), `directory_account` (manage directory accounts), `shared_folder` (manage shared folders), `login` (access control: sign-in and blocking), `system_monitoring` (monitor the system) and `service` (service maintenance). Any other ID is sent as it is, for a DSM that has more. An empty set removes every role.
 
 ### Read-Only
 

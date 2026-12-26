@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/action/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -20,18 +21,22 @@ import (
 // permission report.
 const reportBudget = 30 * time.Minute
 
+// stopTimeout bounds ending the report task, which the action also does once its
+// own context has ended.
+const stopTimeout = 30 * time.Second
+
 var (
-	_ action.ActionWithConfigure      = (*permissionReportAction)(nil)
-	_ action.ActionWithValidateConfig = (*permissionReportAction)(nil)
+	_ action.ActionWithConfigure      = (*sharePermissionReportAction)(nil)
+	_ action.ActionWithValidateConfig = (*sharePermissionReportAction)(nil)
 )
 
 // NewSharePermissionReportAction returns the synology_share_permission_report
 // action.
 func NewSharePermissionReportAction() action.Action {
-	return &permissionReportAction{}
+	return &sharePermissionReportAction{}
 }
 
-type permissionReportAction struct {
+type sharePermissionReportAction struct {
 	data *kit.ProviderData
 }
 
@@ -59,11 +64,11 @@ func (m permissionReportModel) names() []types.String {
 	return out
 }
 
-func (a *permissionReportAction) Metadata(_ context.Context, req action.MetadataRequest, resp *action.MetadataResponse) {
+func (a *sharePermissionReportAction) Metadata(_ context.Context, req action.MetadataRequest, resp *action.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_share_permission_report"
 }
 
-func (a *permissionReportAction) Schema(_ context.Context, _ action.SchemaRequest, resp *action.SchemaResponse) {
+func (a *sharePermissionReportAction) Schema(_ context.Context, _ action.SchemaRequest, resp *action.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Writes a permission report (Control Panel > Shared Folder > Action > Export permission report): a file listing " +
 			"who may access every folder and file of the shared folders named, saved into a folder on DSM. It waits up to 30 minutes " +
@@ -82,41 +87,51 @@ func (a *permissionReportAction) Schema(_ context.Context, _ action.SchemaReques
 	}
 }
 
-func (a *permissionReportAction) Configure(_ context.Context, req action.ConfigureRequest, resp *action.ConfigureResponse) {
+func (a *sharePermissionReportAction) Configure(_ context.Context, req action.ConfigureRequest, resp *action.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	a.data = data
 }
 
-func (a *permissionReportAction) ValidateConfig(ctx context.Context, req action.ValidateConfigRequest, resp *action.ValidateConfigResponse) {
+func (a *sharePermissionReportAction) ValidateConfig(ctx context.Context, req action.ValidateConfigRequest, resp *action.ValidateConfigResponse) {
 	var config permissionReportModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if known(config.Shares) && len(config.Shares.Elements()) == 0 {
-		resp.Diagnostics.AddAttributeError(path.Root("shares"), "No shared folders", "Name at least one shared folder for the report.")
+	config.check(&resp.Diagnostics)
+}
+
+// check checks the values known so far. Invoke repeats it: a value unknown at
+// validation is known only then.
+func (m permissionReportModel) check(diags *diag.Diagnostics) {
+	if kit.Known(m.Shares) && len(m.Shares.Elements()) == 0 {
+		diags.AddAttributeError(path.Root("shares"), "No shared folders", "Name at least one shared folder for the report.")
 	}
 
-	for i, s := range config.names() {
-		if known(s) && (s.ValueString() == "" || strings.ContainsAny(s.ValueString(), "/\\")) {
-			resp.Diagnostics.AddAttributeError(path.Root("shares").AtListIndex(i), "Invalid shared folder name",
+	for i, s := range m.names() {
+		if kit.Known(s) && (s.ValueString() == "" || strings.ContainsAny(s.ValueString(), "/\\")) {
+			diags.AddAttributeError(path.Root("shares").AtListIndex(i), "Invalid shared folder name",
 				"Name a shared folder, without slashes.")
 		}
 	}
 
-	if v := config.SavePath; known(v) {
+	if v := m.SavePath; !v.IsUnknown() {
 		if why := client.CheckNASPath(v.ValueString()); why != "" {
-			resp.Diagnostics.AddAttributeError(path.Root("save_path"), "Invalid save path", "save_path "+why+".")
+			diags.AddAttributeError(path.Root("save_path"), "Invalid save path", "save_path "+why+".")
 		}
 	}
 }
 
-func (a *permissionReportAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
+func (a *sharePermissionReportAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
 	var config permissionReportModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if config.check(&resp.Diagnostics); resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -179,23 +194,31 @@ func (a *permissionReportAction) Invoke(ctx context.Context, req action.InvokeRe
 		return s.Done, err
 	})
 
-	// DSM's dialog ends the task once the report is written, and to cancel
-	// it.
-	stopErr := dsmshare.StopReport(ctx, c, task)
+	// DSM's dialog ends the task once the report is written, and to cancel it.
+	// The action's own context may be the one that ended.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+
+	stopErr := dsmshare.StopReport(stopCtx, c, task)
 
 	switch {
-	case err != nil:
-		// A report DSM could not write answers the status read with an
-		// error.
+	case client.ErrorCode(err) == dsmshare.CodeReportFailed:
 		kit.AddError(&resp.Diagnostics, "DSM could not write the permission report", err)
+	case err != nil:
+		kit.AddError(&resp.Diagnostics, "Reading the state of DSM's permission report", err)
+	case !done && stopErr != nil:
+		resp.Diagnostics.AddError("DSM did not finish the permission report",
+			fmt.Sprintf("DSM was still writing the report after %s, and the provider could not stop it: it may go on in the background.", reportBudget))
 	case !done:
 		resp.Diagnostics.AddError("DSM did not finish the permission report",
 			fmt.Sprintf("DSM was still writing the report after %s, so the provider stopped it.", reportBudget))
 	case !state.Written:
 		resp.Diagnostics.AddError("DSM could not write the permission report", "DSM ended the report task without reporting success.")
-	case stopErr != nil:
-		kit.AddWarning(&resp.Diagnostics, "Ending DSM permission report task", stopErr)
 	default:
 		resp.SendProgress(action.InvokeProgressEvent{Message: "Permission report saved into " + savePath})
+	}
+
+	if stopErr != nil {
+		kit.AddWarning(&resp.Diagnostics, "Ending DSM permission report task", stopErr)
 	}
 }

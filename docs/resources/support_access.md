@@ -3,18 +3,17 @@
 page_title: "synology_support_access Resource - Synology DSM"
 subcategory: ""
 description: |-
-  Access for Synology support and device analytics (Support Center > Support Services, and Control Panel > Info Center > Device Analytics). Meant as a hardening baseline: set all three to false. Turning one on opens the DSM to Synology or sends data off it, and fast support needs a Synology account signed in to DSM. Support Center's debug switches are not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID support_access. Destroying the resource leaves DSM's settings as they are.
+  Access for Synology support and device analytics (Support Center > Support Services, and Control Panel > Info Center > Device Analytics). Turning one on opens the DSM to Synology or sends data off it, and fast support needs a Synology account signed in to DSM. Support Center's debug switches are not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID support_access. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_support_access (Resource)
 
-Access for Synology support and device analytics (Support Center > Support Services, and Control Panel > Info Center > Device Analytics). Meant as a hardening baseline: set all three to false. Turning one on opens the DSM to Synology or sends data off it, and fast support needs a Synology account signed in to DSM. Support Center's debug switches are not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `support_access`. Destroying the resource leaves DSM's settings as they are.
+Access for Synology support and device analytics (Support Center > Support Services, and Control Panel > Info Center > Device Analytics). Turning one on opens the DSM to Synology or sends data off it, and fast support needs a Synology account signed in to DSM. Support Center's debug switches are not managed. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `support_access`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
 ```terraform
-# The hardening baseline: nothing lets Synology reach this DSM or receive
-# data from it.
+# With all three off, Synology cannot reach this DSM or receive data from it.
 resource "synology_support_access" "this" {
   remote_support_enabled = false
   fast_support           = false

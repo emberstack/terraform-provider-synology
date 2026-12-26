@@ -2,8 +2,6 @@ package speedlimit_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -79,12 +77,7 @@ func TestAccSpeedLimit(t *testing.T) {
 	user, group := prefix+"-u", prefix+"-g"
 	schedule := strings.Repeat("12", 84)
 
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-
-	password := "Tf#9" + hex.EncodeToString(b)
+	password := acctest.Password(t)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),

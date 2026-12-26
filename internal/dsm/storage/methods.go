@@ -48,7 +48,8 @@ var (
 // interval 0, start_time 0 and run_all_time, and ignores the plan it is sent.
 // set_data_scrubbing_schedule takes every space DSM can scrub on a schedule,
 // each {space_path, scheduled "1" or "0"}, and the scheduled ones' space
-// paths in run order, joined by spaces; an unknown space answers 117.
+// paths in run order, joined by spaces; an unknown space answers 117. So does
+// an empty order while the plan has no interval, but DSM applies it.
 // set_schedule_plan takes set_new_schedule, start_time (epoch seconds),
 // schedule_plan, interval, scheEnabled (0 or 1) and runTimeOption; it stores
 // start_time either way, but plans the next run from it only with
@@ -56,7 +57,8 @@ var (
 // load_info answers Storage Manager's whole view; the provider reads the
 // spaces it can schedule from it. get_space_reclaim_schedule answers
 // {schedule_table, run_time_option, delay_end_time};
-// set_space_reclaim_schedule takes schedule_table and run_time_option.
+// set_space_reclaim_schedule takes schedule_table, which may hold no hour, and
+// run_time_option.
 // BtrfsDedupe get_schedule_plan and set_schedule_plan carry one
 // schedule_plan.
 //

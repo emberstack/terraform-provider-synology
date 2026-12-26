@@ -3,7 +3,6 @@ package user_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -12,14 +11,11 @@ import (
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmuser "github.com/emberstack/terraform-provider-synology/internal/dsm/user"
-	"github.com/emberstack/terraform-provider-synology/internal/provider"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
 
 func accSettingsConfig(name, password, extra string) string {
-	return fmt.Sprintf(`
-provider "synology" {}
-
+	return acctest.LiveConfig(fmt.Sprintf(`
 resource "synology_user" "test" {
   name                = %q
   password_wo         = %q
@@ -27,7 +23,7 @@ resource "synology_user" "test" {
   deletion_protection = false
 %s
 }
-`, name, password, extra)
+`, name, password, extra))
 }
 
 // dsmExpired checks the user's expired value and cannot_chg_passwd as DSM
@@ -53,7 +49,7 @@ func dsmExpired(c *client.Client, name, expired string, cannotChange bool) resou
 func TestAccUserAccountSettings(t *testing.T) {
 	c, token := acctest.Setup(t, acctest.Users)
 	name := acctest.Prefix + token
-	password := accPassword(t)
+	password := acctest.Password(t)
 
 	nextYear := time.Now().UTC().AddDate(1, 0, 0)
 	date := nextYear.Format("2006-01-02")
@@ -99,40 +95,5 @@ func TestAccUserAccountSettings(t *testing.T) {
 				Check:  dsmExpired(c, name, dsmuser.ExpiredNormal, false),
 			},
 		},
-	})
-}
-
-// TestAccUserDataSource reads built-in accounts and the provider's own,
-// changing nothing.
-func TestAccUserDataSource(t *testing.T) {
-	acctest.PreCheck(t)
-	t.Cleanup(func() { client.CloseAll(5 * time.Second) })
-
-	self := os.Getenv(provider.EnvUsername)
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.LiveFactories(),
-		Steps: []resource.TestStep{{
-			Config: acctest.LiveConfig(fmt.Sprintf(`
-data "synology_user" "admin" {
-  name = "admin"
-}
-
-data "synology_user" "self" {
-  name = %q
-}
-`, self)),
-			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckResourceAttrSet("data.synology_user.admin", "uid"),
-				resource.TestCheckResourceAttrSet("data.synology_user.admin", "disabled"),
-				resource.TestCheckResourceAttrSet("data.synology_user.admin", "cannot_change_password"),
-				resource.TestCheckTypeSetElemAttr("data.synology_user.admin", "groups.*", "administrators"),
-				resource.TestCheckResourceAttr("data.synology_user.self", "disabled", "false"),
-				resource.TestCheckResourceAttr("data.synology_user.self", "expiration_date", ""),
-				resource.TestCheckResourceAttr("data.synology_user.self", "two_factor_enabled", "false"),
-				resource.TestCheckTypeSetElemAttr("data.synology_user.self", "groups.*", "administrators"),
-				resource.TestCheckTypeSetElemAttr("data.synology_user.self", "groups.*", "users"),
-			),
-		}},
 	})
 }

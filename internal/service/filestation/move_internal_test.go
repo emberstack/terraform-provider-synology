@@ -6,12 +6,14 @@ import (
 	"path"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmfilestation "github.com/emberstack/terraform-provider-synology/internal/dsm/filestation"
+	"github.com/emberstack/terraform-provider-synology/internal/kit"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
@@ -34,8 +36,14 @@ func fakeClient(t *testing.T) (*dsmfake.Fake, *client.Client) {
 	return f, c
 }
 
-// moveSteps returns the place the first of two steps makes (via) once that
-// step was sent and DSM did not refuse it: the second step can stop with the
+// testMove is the move of a folder from oldPath to newPath, whose object same
+// recognises.
+func testMove(c *client.Client, oldPath, newPath string, same sameObject) move {
+	return move{data: &kit.ProviderData{Client: c, ReadBackBudget: time.Second}, oldPath: oldPath, newPath: newPath, isDir: true, same: same}
+}
+
+// steps returns the place the first of two steps makes (via) once that step
+// was sent and DSM did not refuse it: the second step can stop with the
 // object there. A first step DSM refused made nothing. It also reports
 // whether the step into the planned path (the only step, or the second of
 // two) was sent and DSM did not refuse it: only then can the object stand at
@@ -89,11 +97,10 @@ func TestMoveStepsReturnsWhereTheStepsCouldLeaveIt(t *testing.T) {
 			f.AddFolder("/tfacc-s/a/x")
 			tc.prepare(f)
 
-			var diags diag.Diagnostics
-
-			via, reached, err := moveSteps(ctx, c, "/tfacc-s/a/x", tc.to, moveBudget, &diags)
-			if via != tc.via || reached != tc.reached || diags.HasError() != tc.refused {
-				t.Errorf("via %q (want %q), reached %v (want %v), error %v, diagnostics %v", via, tc.via, reached, tc.reached, err, diags)
+			st := testMove(c, "/tfacc-s/a/x", tc.to, nil).steps(ctx, "/tfacc-s/a/x")
+			if st.via != tc.via || st.reached != tc.reached || (st.refused != nil) != tc.refused {
+				t.Errorf("via %q (want %q), reached %v (want %v), refused %v (want %v), error %v",
+					st.via, tc.via, st.reached, tc.reached, st.refused, tc.refused, st.err)
 			}
 		})
 	}
@@ -123,7 +130,8 @@ func TestStoppedAtCountsWhereTheStepsBegan(t *testing.T) {
 	stopped := func() (dsmfilestation.Entry, diag.Diagnostics) {
 		var diags diag.Diagnostics
 
-		e := stoppedAt(ctx, c, "/tfacc-s/a/x", from, "/tfacc-s/b/x", "/tfacc-s/b/y", true, same, "folder", &diags)
+		e := testMove(c, "/tfacc-s/a/x", "/tfacc-s/b/y", same).
+			stoppedAt(ctx, from, stepsResult{via: "/tfacc-s/b/x", reached: true}, &diags)
 
 		return e, diags
 	}
@@ -211,8 +219,8 @@ func TestStoppedAtBindsWhereTheStepsCouldHaveLeftIt(t *testing.T) {
 
 			var diags diag.Diagnostics
 
-			e := stoppedAt(ctx, c, "/tfacc-s/a/x", from, tc.via, tc.newPath, true,
-				sameCrtime(c, types.StringValue(unixTime(*from.CrTime)), "x"), "folder", &diags)
+			e := testMove(c, "/tfacc-s/a/x", tc.newPath, sameCrtime(c, types.StringValue(unixTime(*from.CrTime)), "x")).
+				stoppedAt(ctx, from, stepsResult{via: tc.via, reached: true}, &diags)
 			if e.Path != tc.at || diags.HasError() {
 				t.Errorf("got %q, %v; want %s and no error", e.Path, diags, tc.at)
 			}
@@ -313,7 +321,10 @@ func TestContentBoundNeedsItsSecondOnlyHalfWay(t *testing.T) {
 
 			var diags diag.Diagnostics
 
-			e := stoppedAt(ctx, c, "/tfacc-s/a/x.txt", from, "/tfacc-s/a/y.txt", "/tfacc-s/b/y.txt", false, same, "file", &diags)
+			m := testMove(c, "/tfacc-s/a/x.txt", "/tfacc-s/b/y.txt", same)
+			m.isDir = false
+
+			e := m.stoppedAt(ctx, from, stepsResult{via: "/tfacc-s/a/y.txt", reached: true}, &diags)
 			if e.Path != "" || diags.HasError() {
 				t.Errorf("got %q, %v; want nothing followed and no error", e.Path, diags)
 			}
@@ -344,8 +355,8 @@ func TestStoppedAtIgnoresAnotherTypeWhereTheStepsBegan(t *testing.T) {
 
 	var diags diag.Diagnostics
 
-	e := stoppedAt(ctx, c, "/tfacc-s/a/x", from, "/tfacc-s/b/x", "/tfacc-s/b/y", true,
-		sameCrtime(c, types.StringValue(unixTime(*from.CrTime)), "x"), "folder", &diags)
+	e := testMove(c, "/tfacc-s/a/x", "/tfacc-s/b/y", sameCrtime(c, types.StringValue(unixTime(*from.CrTime)), "x")).
+		stoppedAt(ctx, from, stepsResult{via: "/tfacc-s/b/x", reached: true}, &diags)
 	if e.Path != "/tfacc-s/b/x" || diags.HasError() {
 		t.Errorf("got %q, %v; want /tfacc-s/b/x and no error", e.Path, diags)
 	}
@@ -357,20 +368,107 @@ func TestStoppedAtIgnoresAnotherTypeWhereTheStepsBegan(t *testing.T) {
 func TestStopHalfWayWarnsWhereStateFollows(t *testing.T) {
 	t.Parallel()
 
+	m := testMove(nil, "/tfacc-s/a/x", "/tfacc-s/b/y", nil)
+
 	var diags diag.Diagnostics
 
-	e, done := stopHalfWay(dsmfilestation.Entry{Path: "/tfacc-s/a/y"}, "folder", &diags)
-	if e.Path != "/tfacc-s/a/y" || done {
-		t.Errorf("followed: got %q, %v; want the entry, not done", e.Path, done)
+	res := m.stopHalfWay(dsmfilestation.Entry{Path: "/tfacc-s/a/y"}, &diags)
+	if res.entry.Path != "/tfacc-s/a/y" || res.outcome != moveFollowed {
+		t.Errorf("followed: got %+v; want the entry, followed", res)
 	}
 
 	if len(diags) != 1 || diags.HasError() || diags[0].Summary() != "State follows the folder" || !strings.Contains(diags[0].Detail(), `"/tfacc-s/a/y"`) {
 		t.Errorf("followed: diagnostics %v; want one warning that names the path", diags)
 	}
 
-	diags = nil
+	for name, e := range map[string]dsmfilestation.Entry{"not found": {}, "at its old path": {Path: "/tfacc-s/a/x"}} {
+		diags = nil
 
-	if e, done := stopHalfWay(dsmfilestation.Entry{}, "folder", &diags); e.Path != "" || done || len(diags) != 0 {
-		t.Errorf("kept: got %q, %v, %v; want nothing", e.Path, done, diags)
+		if res := m.stopHalfWay(e, &diags); res.entry.Path != "" || res.outcome != moveNone || len(diags) != 0 {
+			t.Errorf("%s: got %+v, %v; want nothing", name, res, diags)
+		}
+	}
+}
+
+// A folder whose real path DSM did not report cannot be compared with the
+// mounts, so it is refused as such, not as one that holds a mount point; with
+// nothing mounted, there is nothing to compare.
+func TestRefuseMountInsideWithoutARealPath(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f, c := fakeClient(t)
+	folder := dsmfilestation.Entry{Path: "/tfacc-s/a", IsDir: true}
+
+	var diags diag.Diagnostics
+
+	if !refuseMountInside(ctx, c, folder, "moved", &diags) || len(diags) != 0 {
+		t.Errorf("nothing mounted: %v; want no refusal", diags)
+	}
+
+	f.AddFile("/tfacc-s/image.iso", []byte("iso"))
+	f.AddFolder("/tfacc-s/mnt")
+	f.MountISO("/tfacc-s/image.iso", "/tfacc-s/mnt")
+
+	if refuseMountInside(ctx, c, folder, "moved", &diags) || len(diags) != 1 || diags[0].Summary() != "Cannot check the folder for mount points" {
+		t.Errorf("a mount elsewhere: %v; want one error that the folder cannot be checked", diags)
+	}
+}
+
+// A file whose size DSM does not report is left to the download, which is
+// bounded itself.
+func TestCheckFileSize(t *testing.T) {
+	t.Parallel()
+
+	size := func(n int64) *int64 { return &n }
+
+	for _, tc := range []struct {
+		name string
+		size *int64
+		ok   bool
+	}{
+		{"not reported", nil, true},
+		{"at the limit", size(client.MaxTransferBytes), true},
+		{"over the limit", size(client.MaxTransferBytes + 1), false},
+	} {
+		var diags diag.Diagnostics
+
+		if ok := checkFileSize(dsmfilestation.Entry{Path: "/tfacc-s/a", Size: tc.size}, &diags); ok != tc.ok || diags.HasError() == tc.ok {
+			t.Errorf("%s: got %v, %v; want %v", tc.name, ok, diags, tc.ok)
+		}
+	}
+}
+
+// A task that outlasts its budget: a move is decided by reading DSM, which
+// shows it done here, and an MD5 task is an error. It changes the budgets, so
+// it is not parallel.
+func TestTasksThatOutlastTheirBudget(t *testing.T) {
+	defer func(task, md5 time.Duration) { taskBudget, md5Budget = task, md5 }(taskBudget, md5Budget)
+
+	taskBudget, md5Budget = 10*time.Millisecond, 10*time.Millisecond
+
+	ctx := context.Background()
+
+	f, c := fakeClient(t)
+	f.SetTaskPolls(1000)
+	f.AddFolder("/tfacc-s/a/x")
+	f.AddFolder("/tfacc-s/b")
+	f.AddFile("/tfacc-s/big", make([]byte, digestThreshold+1))
+
+	var diags diag.Diagnostics
+
+	res := testMove(c, "/tfacc-s/a/x", "/tfacc-s/b/x", nil).relocate(ctx, &diags)
+	if res.outcome != moveDone || res.entry.Path != "/tfacc-s/b/x" || len(diags) != 1 || diags[0].Summary() != "DSM reported an error, but the move took effect" {
+		t.Errorf("move: got %+v, %v; want it done, with a warning", res, diags)
+	}
+
+	big, _, err := dsmfilestation.Stat(ctx, c, "/tfacc-s/big")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var timeout *dsmfilestation.TaskTimeoutError
+	if _, err := fileHolds(ctx, c, big, make([]byte, digestThreshold+1)); !errors.As(err, &timeout) {
+		t.Errorf("MD5: got %v, want a TaskTimeoutError", err)
 	}
 }

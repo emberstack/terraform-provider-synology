@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -29,7 +31,7 @@ func NewFileStationISOResource() resource.Resource {
 }
 
 type fileStationISOResource struct {
-	data *kit.ProviderData
+	imageResource
 }
 
 type fileStationISOResourceModel struct {
@@ -71,19 +73,9 @@ func (r *fileStationISOResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"give the same bytes, so `md5` is known at plan time and a change outside Terraform shows as a diff. Creating refuses " +
 			"a file that already exists (import it instead); changing `path` renames or moves the file in place. Importing reads " +
 			"the image's digest only, so the next plan updates it in place, and uploads nothing when DSM's image already matches. " +
-			"Images up to 16 MiB.",
+			"Images up to 16 MiB. " + moveLimits("image", "with its configured content"),
 		Attributes: attrs,
 	}
-}
-
-func (r *fileStationISOResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
-	imageIdentitySchema(resp)
-}
-
-func (r *fileStationISOResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	data, diags := kit.ProviderDataFrom(req.ProviderData)
-	resp.Diagnostics.Append(diags...)
-	r.data = data
 }
 
 func (r *fileStationISOResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -95,7 +87,7 @@ func (r *fileStationISOResource) ValidateConfig(ctx context.Context, req resourc
 
 	checkPath(config.Path, &resp.Diagnostics)
 
-	if !config.VolumeLabel.IsNull() && !config.VolumeLabel.IsUnknown() {
+	if kit.Known(config.VolumeLabel) {
 		if why := iso.CheckLabel(config.VolumeLabel.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(path.Root("volume_label"), "Invalid volume label", "volume_label "+why+".")
 		}
@@ -105,47 +97,68 @@ func (r *fileStationISOResource) ValidateConfig(ctx context.Context, req resourc
 }
 
 // files returns the image's files, and whether all are known. Invalid paths,
-// a path in both maps and invalid base64 are attribute errors.
+// a path given twice or below another file, and invalid base64 are attribute
+// errors.
 func (r *fileStationISOResource) files(ctx context.Context, m fileStationISOResourceModel, diags *diag.Diagnostics) ([]iso.File, bool) {
 	if m.Files.IsUnknown() || m.FilesBase64.IsUnknown() {
 		return nil, false
 	}
 
-	var text, binary map[string]types.String
-	diags.Append(m.Files.ElementsAs(ctx, &text, true)...)
-	diags.Append(m.FilesBase64.ElementsAs(ctx, &binary, true)...)
+	// Errors of other attributes, which diags may hold, do not hide those of
+	// the files.
+	var own diag.Diagnostics
+	defer func() { diags.Append(own...) }()
 
-	if diags.HasError() {
+	var text, binary map[string]types.String
+	own.Append(m.Files.ElementsAs(ctx, &text, true)...)
+	own.Append(m.FilesBase64.ElementsAs(ctx, &binary, true)...)
+
+	if own.HasError() {
 		return nil, false
 	}
 
-	var out []iso.File
+	var (
+		out   []iso.File
+		paths []string
+	)
 
-	known := true
+	allKnown := true
+	at := map[string]path.Path{}
 
-	for name, attr := range map[string]map[string]types.String{"files": text, "files_base64": binary} {
-		for p, v := range attr {
+	for _, name := range []string{"files", "files_base64"} {
+		attr, encoded := text, name == "files_base64"
+		if encoded {
+			attr = binary
+		}
+
+		for _, p := range slices.Sorted(maps.Keys(attr)) {
+			key := path.Root(name).AtMapKey(p)
+
 			if why := iso.CheckPath(p); why != "" {
-				diags.AddAttributeError(path.Root(name).AtMapKey(p), "Invalid image path", fmt.Sprintf("Path %q %s.", p, why))
+				own.AddAttributeError(key, "Invalid image path", fmt.Sprintf("Path %q %s.", p, why))
 				continue
 			}
 
-			if _, both := text[p]; both && name == "files_base64" {
-				diags.AddAttributeError(path.Root("files_base64").AtMapKey(p), "Path given twice", fmt.Sprintf("Path %q is in both files and files_base64.", p))
+			if _, both := at[p]; both {
+				own.AddAttributeError(key, "Path given twice", fmt.Sprintf("Path %q is in both files and files_base64.", p))
 				continue
 			}
 
+			at[p] = key
+			paths = append(paths, p)
+
+			v := attr[p]
 			if v.IsUnknown() {
-				known = false
+				allKnown = false
 				continue
 			}
 
 			data := []byte(v.ValueString())
 
-			if name == "files_base64" {
+			if encoded {
 				b, err := base64.StdEncoding.DecodeString(v.ValueString())
 				if err != nil {
-					diags.AddAttributeError(path.Root("files_base64").AtMapKey(p), "Invalid base64", "Each value of files_base64 must be standard base64 with padding.")
+					own.AddAttributeError(key, "Invalid base64", "Each value of files_base64 must be standard base64 with padding.")
 					continue
 				}
 
@@ -156,23 +169,27 @@ func (r *fileStationISOResource) files(ctx context.Context, m fileStationISOReso
 		}
 	}
 
-	return out, known
+	if p, why := iso.CheckTree(paths); why != "" {
+		own.AddAttributeError(at[p], "Invalid image path", fmt.Sprintf("Path %q %s.", p, why))
+	}
+
+	return out, allKnown
 }
 
-// build returns the image for m, and whether every input is known.
-func (r *fileStationISOResource) build(ctx context.Context, m fileStationISOResourceModel, diags *diag.Diagnostics) ([]byte, bool) {
-	files, known := r.files(ctx, m, diags)
-	if !known || m.VolumeLabel.IsUnknown() || diags.HasError() {
-		return nil, false
+// build returns the image for m, once every input is known.
+func (r *fileStationISOResource) build(ctx context.Context, m fileStationISOResourceModel, diags *diag.Diagnostics) imageContent {
+	files, allKnown := r.files(ctx, m, diags)
+	if !allKnown || m.VolumeLabel.IsUnknown() || diags.HasError() {
+		return imageContent{}
 	}
 
 	img, err := iso.Build(m.VolumeLabel.ValueString(), files)
 	if err != nil {
-		diags.AddError("Cannot build the image", err.Error())
-		return nil, false
+		kit.AddError(diags, "Cannot build the image", err)
+		return imageContent{}
 	}
 
-	return img, true
+	return imageContent{bytes: img, known: true}
 }
 
 func (r *fileStationISOResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -195,20 +212,19 @@ func (r *fileStationISOResource) ModifyPlan(ctx context.Context, req resource.Mo
 		return
 	}
 
-	img, known := r.build(ctx, plan, &resp.Diagnostics)
-	planImage(&plan.imageModel, prior, img, known, false, false, &resp.Diagnostics)
+	planImage(&plan.imageModel, prior, r.build(ctx, plan, &resp.Diagnostics), &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 }
 
 func (r *fileStationISOResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan fileStationISOResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	img, _ := r.build(ctx, plan, &resp.Diagnostics)
+	content := r.build(ctx, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if createImage(ctx, r.data.Client, &plan.imageModel, img, false, &resp.Diagnostics) {
+	if createImage(ctx, r.data.Client, &plan.imageModel, content, &resp.Diagnostics) {
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		setImageIdentity(ctx, resp.Identity, plan.Path, &resp.Diagnostics)
 	}
@@ -223,7 +239,7 @@ func (r *fileStationISOResource) Read(ctx context.Context, req resource.ReadRequ
 
 	setImageIdentity(ctx, resp.Identity, state.Path, &resp.Diagnostics)
 
-	if readImage(ctx, r.data.Client, &state.imageModel, false, func() { resp.State.RemoveResource(ctx) }, &resp.Diagnostics) {
+	if readImage(ctx, r.data.Client, &state.imageModel, imageContent{}, func() { resp.State.RemoveResource(ctx) }, &resp.Diagnostics) {
 		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 	}
 }
@@ -232,7 +248,7 @@ func (r *fileStationISOResource) Update(ctx context.Context, req resource.Update
 	var plan, state fileStationISOResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	img, _ := r.build(ctx, plan, &resp.Diagnostics)
+	content := r.build(ctx, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -246,22 +262,8 @@ func (r *fileStationISOResource) Update(ctx context.Context, req resource.Update
 		setImageIdentity(ctx, resp.Identity, m.Path, &resp.Diagnostics)
 	}
 
-	if updateImage(ctx, r.data, &plan.imageModel, &state.imageModel, img, false, false, saved, &resp.Diagnostics) {
+	if updateImage(ctx, r.data, &plan.imageModel, &state.imageModel, content, saved, &resp.Diagnostics) {
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		setImageIdentity(ctx, resp.Identity, plan.Path, &resp.Diagnostics)
 	}
-}
-
-func (r *fileStationISOResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state fileStationISOResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteFile(ctx, r.data, state.Path.ValueString(), state.CreatedTime, &resp.Diagnostics)
-}
-
-func (r *fileStationISOResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	importPath(ctx, req, resp)
 }

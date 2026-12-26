@@ -9,6 +9,6 @@ resource "synology_fileservice_time_machine" "this" {
   smb_enabled = true
   shares      = ["timemachine"]
 
-  # DSM needs the SMB settings above before Time Machine over SMB.
+  # DSM's own page sets the SMB settings above with Time Machine over SMB.
   depends_on = [synology_fileservice_smb.this]
 }

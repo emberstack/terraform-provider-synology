@@ -15,6 +15,10 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
+// slow is a compose file whose build takes the fake longer than the 1 s
+// timeouts below.
+const slow = "services:\n  app:\n    image: alpine:3.20\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n"
+
 func containersRun(f *dsmfake.Fake, name string, want bool) resource.TestCheckFunc {
 	return func(*terraform.State) error {
 		if p, _ := f.FindContainerProject(name); p.Running != want {
@@ -513,7 +517,6 @@ func TestContainerProjectCreateBuildTimesOut(t *testing.T) {
 	t.Parallel()
 
 	f := containerFake(t)
-	slow := "services:\n  app:\n    image: alpine:3.20\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n"
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
@@ -529,6 +532,91 @@ func TestContainerProjectCreateBuildTimesOut(t *testing.T) {
 					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate),
 				}},
 				Check: projectIs(f, project, "RUNNING"),
+			},
+		},
+	})
+}
+
+// An update whose build outlasts the update timeout keeps the write on
+// record, so destroy still deletes the compose file.
+func TestContainerProjectUpdateBuildTimesOut(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: contentConfig(f, appV1, "")},
+			{
+				Config:      contentConfig(f, slow, "  timeouts {\n    update = \"1s\"\n  }\n"),
+				ExpectError: regexp.MustCompile(`Building DSM container project`),
+			},
+			{
+				PreConfig: func() { f.SetContainerStatus(project, "RUNNING") },
+				Config:    acctest.FakeConfig(f, ""),
+				Check:     resource.ComposeAggregateTestCheckFunc(projectGone(f, project), fileGone(f, compose)),
+			},
+		},
+	})
+}
+
+// An update whose build worked but whose final read failed is an error with
+// the build on record, so the next plan has nothing to do.
+func TestContainerProjectUpdateUnreadAfterBuild(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+	sent := newCalls(f)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             resource.ComposeTestCheckFunc(projectGone(f, project), fileGone(f, compose)),
+		Steps: []resource.TestStep{
+			{Config: contentConfig(f, appV1, ""), Check: sent("build", 1)},
+			{
+				PreConfig: func() {
+					f.BeforeContainerCall("build", func() { f.FailOnce("SYNO.Docker.Project.list", 100) })
+				},
+				Config:      contentConfig(f, appV2, ""),
+				ExpectError: regexp.MustCompile(`Reading DSM container project after the change`),
+			},
+			{
+				Config: contentConfig(f, appV2, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectEmptyPlan(),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					sent("build", 1),
+					resource.TestCheckResourceAttr(addr, "built_content_sha256", sum(appV2)),
+					resource.TestCheckResourceAttr(addr, "written_content_sha256", sum(appV2)),
+				),
+			},
+		},
+	})
+}
+
+// An update whose write DSM took, but which could not be read back, keeps the
+// write on record too.
+func TestContainerProjectUpdateWriteUnread(t *testing.T) {
+	t.Parallel()
+
+	f := containerFake(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: contentConfig(f, appV1, "")},
+			{
+				PreConfig: func() {
+					f.AfterContainerCall("update", func() { f.FailOnce("SYNO.Docker.Project.get", 103) })
+				},
+				Config:      contentConfig(f, appV2, ""),
+				ExpectError: regexp.MustCompile(`Reading DSM after the change`),
+			},
+			{
+				Config: acctest.FakeConfig(f, ""),
+				Check:  resource.ComposeAggregateTestCheckFunc(projectGone(f, project), fileGone(f, compose)),
 			},
 		},
 	})

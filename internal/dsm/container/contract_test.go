@@ -57,8 +57,8 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		}
 	}
 
-	if _, err := container.ShareInfo(ctx, c, root+"-missing/x"); client.ErrorCode(err) != container.CodeNoLog {
-		t.Errorf("get_share_info in a missing shared folder answered %v, want code %d", err, container.CodeNoLog)
+	if _, err := container.ShareInfo(ctx, c, root+"-missing/x"); client.ErrorCode(err) != container.CodeShareMissing {
+		t.Errorf("get_share_info in a missing shared folder answered %v, want code %d", err, container.CodeShareMissing)
 	}
 
 	a, err := container.Create(ctx, c, nameA, root+"/a", sleeper)
@@ -67,7 +67,7 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 	}
 
 	if a.Name != nameA || dsmtest.Str(a.Content) != sleeper || dsmtest.Str(a.Status) != container.StatusCreated ||
-		dsmtest.Str(a.SharePath) != root+"/a" || dsmtest.Str(a.RealPath) != volume+root+"/a" || a.Package() {
+		dsmtest.Str(a.SharePath) != root+"/a" || dsmtest.Str(a.RealPath) != volume+root+"/a" || dsmtest.True(a.IsPackage) {
 		t.Errorf("create answered %+v", a)
 	}
 
@@ -448,6 +448,33 @@ func TestContainerContract(t *testing.T) {
 	}
 
 	dsmtest.CheckShapes(t, recordings, "SYNO.Docker.Project.")
+}
+
+// The write guard admits a project only when its shared folder, too, has the
+// test prefix.
+func TestContainerGuardNeedsPrefixedShare(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.Shares = []map[string]any{{"name": "docker", "vol_path": "/volume1", "desc": "", "uuid": "uuid-d",
+		"hidden": false, "enable_recycle_bin": true, "recycle_bin_admin_only": false}}
+	f.AddContainerProject(dsmtest.Prefix+"p", "/docker/app", sleeper, container.StatusRunning, false)
+
+	c, _ := dsmtest.FakeClient(t, f)
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+
+	p, found, err := container.Find(context.Background(), c, dsmtest.Prefix+"p")
+	if err != nil || !found {
+		t.Fatalf("find = %v, %v", found, err)
+	}
+
+	if _, err := container.Stop(context.Background(), c, p.ID); err == nil || client.OutcomeUnknown(err) {
+		t.Fatalf("stop of a project outside a prefixed shared folder = %v, want a refusal", err)
+	}
+
+	if n := f.Calls("SYNO.Docker.Project.stop"); n != 0 {
+		t.Fatalf("stop reached DSM %d times", n)
+	}
 }
 
 func TestAccContainerContract(t *testing.T) {

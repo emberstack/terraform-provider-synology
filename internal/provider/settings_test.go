@@ -213,7 +213,7 @@ func (r *testSettingsResource) apply(ctx context.Context, config testSettingsMod
 		Lock:   func() func() { return dsm.Serialize(c, testSettingsAPI) },
 		Read:   r.read,
 		Write: func(ctx context.Context, current map[string]any) (bool, error) {
-			write, changed := kit.MergeSettings(current, want, false)
+			write, changed := kit.MergeSettings(current, want)
 			if !changed {
 				return false, nil
 			}

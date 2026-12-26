@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmtask "github.com/emberstack/terraform-provider-synology/internal/dsm/task"
 	dsmuser "github.com/emberstack/terraform-provider-synology/internal/dsm/user"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
@@ -29,7 +30,6 @@ var (
 	_ resource.ResourceWithConfigure      = (*taskTriggeredScriptResource)(nil)
 	_ resource.ResourceWithImportState    = (*taskTriggeredScriptResource)(nil)
 	_ resource.ResourceWithIdentity       = (*taskTriggeredScriptResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*taskTriggeredScriptResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*taskTriggeredScriptResource)(nil)
 )
 
@@ -72,7 +72,7 @@ func (r *taskTriggeredScriptResource) Schema(_ context.Context, _ resource.Schem
 			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 		},
 		"name": schema.StringAttribute{
-			Description: "Task name, which DSM keys triggered tasks by: at most 128 characters, without `[` or `]`. Changing it " +
+			Description: "Task name, which DSM keys triggered tasks by, without `][`, which separates the names in `depends_on_tasks`. Changing it " +
 				"replaces the task. Creating refuses a name a triggered task already has (import that task instead).",
 			Required:      true,
 			PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
@@ -82,10 +82,9 @@ func (r *taskTriggeredScriptResource) Schema(_ context.Context, _ resource.Schem
 			Required:    true,
 		},
 		"event": schema.StringAttribute{
-			Description: "When the script runs: `bootup`, after DSM starts, or `shutdown`, while it stops. Changing it replaces the " +
-				"task, as DSM's UI does not change it either.",
-			Required:      true,
-			PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			Description: "The event that runs the script. DSM 7.4.1 offers `bootup`, after DSM starts, and `shutdown`, while it " +
+				"stops; it stores any other name unchecked. Changed in place, which DSM's UI does not offer.",
+			Required: true,
 		},
 		"enabled": schema.BoolAttribute{
 			Description: "Whether the event runs the task. Defaults to `true`.",
@@ -101,15 +100,13 @@ func (r *taskTriggeredScriptResource) Schema(_ context.Context, _ resource.Schem
 		},
 		"notification": notificationAttribute(),
 	}
-	scriptAttributes(attrs)
-	attrs["script"] = withNote(attrs["script"], " DSM cannot store a triggered task's script that contains `%`; run such commands from a script file.")
+	scriptAttributes(attrs, "DSM cannot store a triggered task's script that contains `%`; run such commands from a script file.")
 
 	resp.Schema = schema.Schema{
 		Description: "A task that runs a user-defined script when DSM boots or shuts down (Control Panel > Task Scheduler > Create > " +
-			"Triggered Task > User-defined script). Creating and changing it needs `allow_script_tasks` in the provider " +
-			"configuration, and a task owned by `root` also `allow_root_tasks`. DSM keys such tasks by name and keeps no other id, " +
-			"so a task deleted and created again under the same name in DSM is taken for the same task. A task owned by uid 0 runs as " +
-			"root whatever name DSM shows with it. A triggered task that does not run a user-defined script is never imported, " +
+			"Triggered Task > User-defined script). DSM keys such tasks by name and keeps no other id, so a task deleted and " +
+			"created again under the same name in DSM is taken for the same task. A task DSM holds under uid 0 is " +
+			"shown as owned by `root`, whatever name DSM keeps with it. A triggered task that does not run a user-defined script is never imported, " +
 			"changed or deleted; forget one with a `removed` block (`lifecycle { destroy = false }`). Destroying deletes the task.",
 		Attributes: attrs,
 	}
@@ -141,18 +138,17 @@ func (r *taskTriggeredScriptResource) ValidateConfig(ctx context.Context, req re
 
 	resp.Diagnostics.Append(checkScript(config.Script, config.ScriptWO, config.ScriptWOVersion)...)
 	resp.Diagnostics.Append(checkNotification(ctx, config.Notification)...)
-	resp.Diagnostics.Append(checkTaskName(config.Name)...)
+	resp.Diagnostics.Append(checkTriggeredName(config.Name)...)
 
 	for name, v := range map[string]types.String{"script": config.Script, "script_wo": config.ScriptWO} {
-		if !v.IsNull() && !v.IsUnknown() && strings.Contains(v.ValueString(), "%") {
-			resp.Diagnostics.AddAttributeError(path.Root(name), "Script not storable", "T"+dsmtask.ScriptPercentProblem[1:]+".")
+		if kit.Known(v) && strings.Contains(v.ValueString(), "%") {
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Script not storable",
+				"The script contains %, which DSM's EventScheduler cannot store: it answers HTTP 502 and stores nothing. Move the command "+
+					"into a script file and run that file instead.")
 		}
 	}
-	resp.Diagnostics.Append(checkOwner(config.Owner)...)
 
-	if !config.Event.IsNull() && !config.Event.IsUnknown() && !slices.Contains(dsmtask.Events, config.Event.ValueString()) {
-		resp.Diagnostics.AddAttributeError(path.Root("event"), "Invalid event", "event must be one of "+strings.Join(dsmtask.Events, ", ")+".")
-	}
+	resp.Diagnostics.Append(checkOwner(config.Owner)...)
 
 	if config.DependsOnTasks.IsUnknown() {
 		return
@@ -164,47 +160,33 @@ func (r *taskTriggeredScriptResource) ValidateConfig(ctx context.Context, req re
 			continue
 		}
 
-		switch {
-		case s.IsNull() || strings.TrimSpace(s.ValueString()) == "" || strings.ContainsAny(s.ValueString(), "[]"):
+		if s.IsNull() || strings.TrimSpace(s.ValueString()) == "" || strings.Contains(s.ValueString(), "][") {
 			resp.Diagnostics.AddAttributeError(path.Root("depends_on_tasks"), "Invalid task name",
-				"Each entry names a triggered task: not empty, and without [ or ].")
-		case !config.Name.IsUnknown() && s.ValueString() == config.Name.ValueString():
-			resp.Diagnostics.AddAttributeError(path.Root("depends_on_tasks"), "Task depends on itself", "A task cannot run after itself.")
+				"Each entry names a triggered task: not empty, and without ][.")
 		}
 	}
 }
 
-func (r *taskTriggeredScriptResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
-		return
+// checkTriggeredName checks a triggered task's name: not empty, and without
+// "][". DSM stores a name with brackets, and lists dependencies as "[a][b]", so
+// only that pair would read back as two names.
+func checkTriggeredName(name types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+
+	if !kit.Known(name) {
+		return diags
 	}
 
-	var plan, state taskTriggeredScriptResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if !req.State.Raw.IsNull() {
-		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	n := name.ValueString()
+
+	switch {
+	case strings.TrimSpace(n) == "":
+		diags.AddAttributeError(path.Root("name"), "Invalid task name", "A task name must not be empty.")
+	case strings.Contains(n, "]["):
+		diags.AddAttributeError(path.Root("name"), "Invalid task name", "A task name must not contain ][, which DSM puts between the names of a list of dependencies.")
 	}
 
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	root := dsmtask.IsRoot(plan.Owner.ValueString()) || dsmtask.IsRoot(state.Owner.ValueString())
-
-	// DSM runs a task owned by uid 0 as root whatever name goes with it, and
-	// state keeps only the name. A read that fails is left to the apply,
-	// which checks again.
-	if !root && r.data != nil && r.data.AllowScriptTasks && !r.data.AllowRootTasks && !req.State.Raw.IsNull() {
-		if t, found, err := dsmtask.FindTriggered(ctx, r.data.Client, state.Name.ValueString()); err == nil && found {
-			root = t.Root()
-		}
-	}
-
-	resp.Diagnostics.Append(gate(r.data, "This triggered task", root)...)
-
-	if dsmtask.IsRoot(plan.Owner.ValueString()) {
-		rootWarning(&resp.Diagnostics, plan.Name.ValueString())
-	}
+	return diags
 }
 
 // spec builds what a write sends from the plan, with the owner's uid.
@@ -252,22 +234,14 @@ func (r *taskTriggeredScriptResource) spec(ctx context.Context, plan taskTrigger
 	return spec, diags
 }
 
-// triggeredShows reports whether DSM's task is what spec wrote, owner uid
-// included: DSM stores whatever uid it is sent, and runs the task as root
-// for uid 0.
-func triggeredShows(got dsmtask.Triggered, spec dsmtask.TriggeredSpec) bool {
-	if got.Name != spec.Name || got.Owner != spec.Owner || got.OwnerUID != spec.UID() || got.Event != spec.Event || got.Enabled != spec.Enabled ||
-		got.OperationType != dsmtask.OperationScript || got.Script != spec.Script || !slices.Equal(got.DependsOn, spec.DependsOn) {
-		return false
-	}
-
-	notify := got.Notify != nil && *got.Notify
-	if notify != spec.Notify {
-		return false
-	}
-
-	return !notify || (got.NotifyMail != nil && *got.NotifyMail == strings.Join(spec.NotifyMail, ",") &&
-		got.NotifyOnError != nil && *got.NotifyOnError == spec.NotifyOnError)
+// triggeredMatches reports whether DSM's task is what spec wrote, owner uid
+// included: DSM stores whatever uid it is sent.
+func triggeredMatches(got dsmtask.Triggered, spec dsmtask.TriggeredSpec) bool {
+	return got.Name == spec.Name && got.Owner == spec.Owner && got.OwnerUID == spec.UID() && got.Event == spec.Event &&
+		got.Enabled == spec.Enabled && got.OperationType == dsmtask.OperationScript && got.Script == spec.Script &&
+		slices.Equal(got.DependsOn, spec.DependsOn) &&
+		notificationMatches(got.Notify, got.NotifyMail, got.NotifyOnError,
+			notification{On: spec.Notify, Emails: spec.NotifyMail, OnlyOnError: spec.NotifyOnError})
 }
 
 func (r *taskTriggeredScriptResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -278,10 +252,6 @@ func (r *taskTriggeredScriptResource) Create(ctx context.Context, req resource.C
 	}
 
 	name := plan.Name.ValueString()
-
-	if resp.Diagnostics.Append(gate(r.data, "This triggered task", dsmtask.IsRoot(plan.Owner.ValueString()))...); resp.Diagnostics.HasError() {
-		return
-	}
 
 	c := r.data.Client
 
@@ -306,13 +276,15 @@ func (r *taskTriggeredScriptResource) Create(ctx context.Context, req resource.C
 		return
 	}
 
+	planned := scriptMode{Keep: !plan.Script.IsNull(), Version: plan.ScriptWOVersion}
+
 	if err := dsmtask.CreateTriggered(ctx, c, spec); err != nil {
 		if client.OutcomeUnknown(err) {
 			// Read instead of sending the create again. DSM answers a name
 			// another task took meanwhile with the same code as a busy
 			// system, so only a task that is exactly what was sent is saved.
-			if t, found, readErr := dsmtask.FindTriggered(ctx, c, name); readErr == nil && found && triggeredShows(t, spec) {
-				r.setState(ctx, &resp.State, resp.Identity, t, !plan.Script.IsNull(), plan.DependsOnTasks, plan.ScriptWOVersion, &resp.Diagnostics)
+			if t, found, readErr := dsmtask.FindTriggered(ctx, c, name); readErr == nil && found && triggeredMatches(t, spec) {
+				r.setState(ctx, &resp.State, resp.Identity, t, planned, plan.DependsOnTasks, &resp.Diagnostics)
 				kit.LostReply(&resp.Diagnostics, triggeredKind, name, false)
 			}
 		}
@@ -330,7 +302,7 @@ func (r *taskTriggeredScriptResource) Create(ctx context.Context, req resource.C
 			created = &t
 		}
 
-		return found && triggeredShows(t, spec), err
+		return found && triggeredMatches(t, spec), err
 	})
 
 	switch {
@@ -348,7 +320,7 @@ func (r *taskTriggeredScriptResource) Create(ctx context.Context, req resource.C
 		return
 	}
 
-	r.setState(ctx, &resp.State, resp.Identity, *created, !plan.Script.IsNull(), plan.DependsOnTasks, plan.ScriptWOVersion, &resp.Diagnostics)
+	r.setState(ctx, &resp.State, resp.Identity, *created, planned, plan.DependsOnTasks, &resp.Diagnostics)
 
 	if !converged && err == nil {
 		kit.NotStored(&resp.Diagnostics, triggeredKind, "owner, event, dependencies, script or notification", false)
@@ -383,7 +355,8 @@ func (r *taskTriggeredScriptResource) Read(ctx context.Context, req resource.Rea
 		return
 	}
 
-	r.setState(ctx, &resp.State, resp.Identity, t, showsTriggeredScript(state), state.DependsOnTasks, state.ScriptWOVersion, &resp.Diagnostics)
+	mode := scriptMode{Keep: keepsTriggeredScript(state), Version: state.ScriptWOVersion}
+	r.setState(ctx, &resp.State, resp.Identity, t, mode, state.DependsOnTasks, &resp.Diagnostics)
 }
 
 func (r *taskTriggeredScriptResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -395,11 +368,6 @@ func (r *taskTriggeredScriptResource) Update(ctx context.Context, req resource.U
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
-
-	root := dsmtask.IsRoot(plan.Owner.ValueString()) || dsmtask.IsRoot(state.Owner.ValueString())
-	if resp.Diagnostics.Append(gate(r.data, "This triggered task", root)...); resp.Diagnostics.HasError() {
-		return
-	}
 
 	c := r.data.Client
 	name := state.Name.ValueString()
@@ -420,12 +388,6 @@ func (r *taskTriggeredScriptResource) Update(ctx context.Context, req resource.U
 		return
 	case current.OperationType != dsmtask.OperationScript:
 		resp.Diagnostics.AddError("Triggered task is not a user-defined script", notScriptDetail(current))
-		return
-	}
-
-	// DSM runs a task owned by uid 0 as root whatever name goes with it; the
-	// gate above saw only the names in state and plan.
-	if resp.Diagnostics.Append(gate(r.data, "This triggered task", current.Root())...); resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -451,27 +413,23 @@ func (r *taskTriggeredScriptResource) Update(ctx context.Context, req resource.U
 				updated = &t
 			}
 
-			return found && triggeredShows(t, spec), err
+			return found && triggeredMatches(t, spec), err
 		},
 		NotStored: "The task reads back differently from the configuration.",
 	})
 
-	// A write-only script DSM did not show may still be applied later, so
-	// until DSM shows it state keeps no script: a read never copies a
-	// write-only script into state.
-	pendingWriteOnly := plan.Script.IsNull() && mayHaveApplied(writeErr)
+	var shown *string
+	if updated != nil {
+		shown = &updated.Script
+	}
+
+	mode := scriptModeAfter(scriptMode{Keep: !plan.Script.IsNull(), Version: plan.ScriptWOVersion},
+		scriptMode{Keep: keepsTriggeredScript(state), Version: state.ScriptWOVersion}, script, shown, writeErr)
 
 	switch {
 	case updated != nil:
-		// State takes the plan's script mode and version once DSM shows the
-		// script sent; until then it keeps the prior version.
-		show, version := showsTriggeredScript(state) && !pendingWriteOnly, state.ScriptWOVersion
-		if updated.Script == script {
-			show, version = !plan.Script.IsNull(), plan.ScriptWOVersion
-		}
-
-		r.setState(ctx, &resp.State, resp.Identity, *updated, show, plan.DependsOnTasks, version, &resp.Diagnostics)
-	case pendingWriteOnly && !state.Script.IsNull():
+		r.setState(ctx, &resp.State, resp.Identity, *updated, mode, plan.DependsOnTasks, &resp.Diagnostics)
+	case !mode.Keep && !state.Script.IsNull():
 		state.Script = types.StringNull()
 		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 	}
@@ -501,6 +459,7 @@ func (r *taskTriggeredScriptResource) Delete(ctx context.Context, req resource.D
 	for _, t := range tasks {
 		if t.Name == name {
 			current = &t
+			continue
 		}
 
 		if slices.Contains(t.DependsOn, name) {
@@ -516,12 +475,7 @@ func (r *taskTriggeredScriptResource) Delete(ctx context.Context, req resource.D
 		return
 	}
 
-	if len(dependents) > 0 {
-		resp.Diagnostics.AddWarning("Other tasks depended on the deleted task",
-			fmt.Sprintf("DSM removes %q from the dependencies of %s, which no longer wait for it.", name, strings.Join(quoted(dependents), ", ")))
-	}
-
-	kit.Settle(ctx, &resp.Diagnostics, kit.Write{
+	deleted := kit.Settle(ctx, &resp.Diagnostics, kit.Write{
 		Summary: "Deleting DSM triggered task",
 		Err:     dsmtask.DeleteTriggered(ctx, c, name),
 		Budget:  r.data.Budget(readBackBudget),
@@ -531,6 +485,11 @@ func (r *taskTriggeredScriptResource) Delete(ctx context.Context, req resource.D
 		},
 		NotStored: fmt.Sprintf("The triggered task %q is still listed.", name),
 	})
+
+	if deleted && len(dependents) > 0 {
+		resp.Diagnostics.AddWarning("Other tasks depended on the deleted task",
+			fmt.Sprintf("DSM removed %q from the dependencies of %s, which no longer wait for it.", name, strings.Join(quoted(dependents), ", ")))
+	}
 }
 
 func (r *taskTriggeredScriptResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -546,23 +505,22 @@ func quoted(names []string) []string {
 	return out
 }
 
-// setState writes an observed task to state and identity. show keeps DSM's
-// script in state; without it the script stays null, as it does while
-// managed write-only. dependsOn is the list the configuration or state holds,
-// which decides whether no dependencies read as null or as an empty list.
-// Only its own errors stop it: the caller's diagnostics may already hold the
-// error of a write DSM applied, and state must follow DSM all the same.
+// setState writes an observed task to state and identity. dependsOn is the
+// list the configuration or state holds, which decides whether no dependencies
+// read as null or as an empty list. Only its own errors stop it: the caller's
+// diagnostics may already hold the error of a write DSM applied, and state must
+// follow DSM all the same.
 func (r *taskTriggeredScriptResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, t dsmtask.Triggered,
-	show bool, dependsOn types.List, version types.Int64, diags *diag.Diagnostics,
+	mode scriptMode, dependsOn types.List, diags *diag.Diagnostics,
 ) {
 	var own diag.Diagnostics
 	defer func() { diags.Append(own...) }()
 
-	notify, d := notificationValue(t.Notify != nil && *t.Notify, deref(t.NotifyMail), t.NotifyOnError != nil && *t.NotifyOnError)
+	notify, d := notificationValue(t.Notify != nil && *t.Notify, dsm.Deref(t.NotifyMail), t.NotifyOnError != nil && *t.NotifyOnError)
 	own.Append(d...)
 
 	depends := types.ListNull(types.StringType)
-	if !dependsOn.IsNull() && !dependsOn.IsUnknown() && len(dependsOn.Elements()) == 0 {
+	if kit.Known(dependsOn) && len(dependsOn.Elements()) == 0 {
 		depends = types.ListValueMust(types.StringType, nil)
 	}
 
@@ -573,8 +531,15 @@ func (r *taskTriggeredScriptResource) setState(ctx context.Context, state *tfsdk
 		depends = list
 	}
 
+	// DSM keeps uid and name apart, and root is uid 0: a task under it whose
+	// name says otherwise shows as root's, so that the next set corrects it.
+	owner := t.Owner
+	if t.OwnerUID == dsmtask.RootUID {
+		owner = dsmtask.RootOwner
+	}
+
 	script := types.StringNull()
-	if show {
+	if mode.Keep {
 		script = types.StringValue(t.Script)
 	}
 
@@ -585,13 +550,13 @@ func (r *taskTriggeredScriptResource) setState(ctx context.Context, state *tfsdk
 	own.Append(state.Set(ctx, taskTriggeredScriptResourceModel{
 		ID:              types.StringValue(t.Name),
 		Name:            types.StringValue(t.Name),
-		Owner:           types.StringValue(t.Owner),
+		Owner:           types.StringValue(owner),
 		Event:           types.StringValue(t.Event),
 		Enabled:         types.BoolValue(t.Enabled),
 		DependsOnTasks:  depends,
 		Script:          script,
 		ScriptWO:        types.StringNull(),
-		ScriptWOVersion: version,
+		ScriptWOVersion: mode.Version,
 		Notification:    notify,
 	})...)
 
@@ -600,11 +565,11 @@ func (r *taskTriggeredScriptResource) setState(ctx context.Context, state *tfsdk
 	}
 }
 
-// showsTriggeredScript reports whether a read keeps DSM's script in state:
+// keepsTriggeredScript reports whether a read keeps DSM's script in state:
 // state holds the script already, or the task was just imported (state has
 // no id yet). A script managed write-only, or being switched to it, stays
 // null.
-func showsTriggeredScript(state taskTriggeredScriptResourceModel) bool {
+func keepsTriggeredScript(state taskTriggeredScriptResourceModel) bool {
 	return !state.Script.IsNull() || state.ID.IsNull()
 }
 

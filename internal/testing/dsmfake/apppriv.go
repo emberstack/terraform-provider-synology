@@ -5,12 +5,15 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 )
 
 // Application privileges (SYNO.Core.AppPriv): a fixed set of applications,
 // each with DSM's default "everyone" allow rule, and rules per principal that
-// set merges by principal and application. Rules naming principals that no
+// set merges by principal and application. A set of the everyone rule merges and
+// answers like any other; a delete of it, which DSM was never recorded
+// answering, fails the test. Rules naming principals that no
 // longer exist are not listed, as DSM drops them.
 
 type appRule struct {
@@ -40,9 +43,6 @@ func init() {
 	}, func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
 		switch {
 		case key == "SYNO.Core.AppPriv.App.list":
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.readHooks(key)
 			replyOK(w, map[string]any{"applications": fakeApps, "total": len(fakeApps)})
 		case strings.HasPrefix(key, "SYNO.Core.AppPriv.Rule."):
 			f.mu.Lock()
@@ -106,12 +106,19 @@ func (f *Fake) appRule(w http.ResponseWriter, method string, form url.Values) {
 		}
 
 		for _, r := range rules {
-			if r.Type == "everyone" {
-				f.t.Errorf("dsmfake: SYNO.Core.AppPriv.Rule.%s touches the everyone rule", method)
+			if r.Type == "everyone" && (method == "delete" || r.Name != "everyone") {
+				f.t.Errorf("dsmfake: SYNO.Core.AppPriv.Rule.%s of the everyone rule, named %q", method, r.Name)
+				replyFail(w, 101)
+				return
 			}
 
 			if method == "set" && !f.liveRule(r) {
 				replyFail(w, 3400)
+				return
+			}
+
+			if method == "set" && len(r.AllowIP) == 0 && len(r.DenyIP) == 0 {
+				replyFail(w, 3405)
 				return
 			}
 		}
@@ -187,27 +194,11 @@ func (f *Fake) SetAppRuleOnRead(nth int, appID, typ, name string, allow, deny []
 	f.onRead("SYNO.Core.AppPriv.Rule.list", nth, func() { f.storeAppRule(appID, typ, name, allow, deny) })
 }
 
-// SetMembersOnAppListRead makes names the explicit members of group right
-// before the nth application list from now answers. The provider reads that
-// list only to check rules it is about to write, after every plan.
-func (f *Fake) SetMembersOnAppListRead(nth int, group string, names ...string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.onRead("SYNO.Core.AppPriv.App.list", nth, func() { f.setMembers(group, names) })
-}
-
 // storeAppRule stores a principal's rule. Callers hold f.mu.
 func (f *Fake) storeAppRule(appID, typ, name string, allow, deny []string) {
 	state := f.appPriv()
-	kept := state.rules[:0]
-	for _, have := range state.rules {
-		if have.Type != typ || have.Name != name || have.AppID != appID {
-			kept = append(kept, have)
-		}
-	}
-
-	state.rules = append(kept, appRule{Type: typ, Name: name, AppID: appID, AllowIP: append([]string{}, allow...), DenyIP: append([]string{}, deny...)})
+	state.rules = slices.DeleteFunc(state.rules, func(r appRule) bool { return r.Type == typ && r.Name == name && r.AppID == appID })
+	state.rules = append(state.rules, appRule{Type: typ, Name: name, AppID: appID, AllowIP: append([]string{}, allow...), DenyIP: append([]string{}, deny...)})
 }
 
 // AppRule returns a principal's rule for an application as

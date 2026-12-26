@@ -6,6 +6,9 @@ package accountpolicy
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -28,31 +31,28 @@ const readBackBudget = 30 * time.Second
 // and import ID.
 const passwordPolicyGroup = "password_policy"
 
-// The lengths DSM's dialog offers.
-const (
-	minLength = 8
-	maxLength = 127
-)
+// defaultMinLength is the length DSM's dialog starts from.
+const defaultMinLength = 8
 
 var (
-	_ resource.ResourceWithConfigure      = (*passwordPolicyResource)(nil)
-	_ resource.ResourceWithImportState    = (*passwordPolicyResource)(nil)
-	_ resource.ResourceWithIdentity       = (*passwordPolicyResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*passwordPolicyResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*passwordPolicyResource)(nil)
+	_ resource.ResourceWithConfigure      = (*userPasswordPolicyResource)(nil)
+	_ resource.ResourceWithImportState    = (*userPasswordPolicyResource)(nil)
+	_ resource.ResourceWithIdentity       = (*userPasswordPolicyResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*userPasswordPolicyResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*userPasswordPolicyResource)(nil)
 )
 
 // NewUserPasswordPolicyResource returns the synology_user_password_policy
 // resource.
 func NewUserPasswordPolicyResource() resource.Resource {
-	return &passwordPolicyResource{}
+	return &userPasswordPolicyResource{}
 }
 
-type passwordPolicyResource struct {
+type userPasswordPolicyResource struct {
 	data *kit.ProviderData
 }
 
-type passwordPolicyModel struct {
+type userPasswordPolicyResourceModel struct {
 	ID                      types.String `tfsdk:"id"`
 	StrengthRulesEnabled    types.Bool   `tfsdk:"strength_rules_enabled"`
 	ExcludeUsername         types.Bool   `tfsdk:"exclude_username"`
@@ -64,20 +64,20 @@ type passwordPolicyModel struct {
 	MinLength               types.Int64  `tfsdk:"min_length"`
 }
 
-func (r *passwordPolicyResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *userPasswordPolicyResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_user_password_policy"
 }
 
 func rule(description string) schema.BoolAttribute {
 	return schema.BoolAttribute{
-		Description:   description + " Null while strength rules are off. Setting it needs `strength_rules_enabled = true`.",
+		Description:   description + " Null while strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.",
 		Optional:      true,
 		Computed:      true,
 		PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
 	}
 }
 
-func (r *passwordPolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *userPasswordPolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "DSM's password strength rules for local accounts (Control Panel > User & Group > Advanced > Password Settings). " +
 			"They apply to passwords set afterwards, by `synology_user` too: a password that breaks them is refused. Changing " +
@@ -86,7 +86,7 @@ func (r *passwordPolicyResource) Schema(_ context.Context, _ resource.SchemaRequ
 		Attributes: map[string]schema.Attribute{
 			"id": kit.SettingsIDAttribute(passwordPolicyGroup),
 			"strength_rules_enabled": schema.BoolAttribute{
-				Description:   "Whether passwords must meet the strength rules. Turning it on needs at least one rule. Turning it off clears every rule in DSM.",
+				Description:   "Whether passwords must meet the strength rules. Turning it off clears every rule in DSM.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Bool{kit.KeepUnset()},
@@ -98,8 +98,8 @@ func (r *passwordPolicyResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"exclude_common_passwords":  rule("Whether common passwords are refused."),
 			"min_length_enabled":        rule("Whether `min_length` applies."),
 			"min_length": schema.Int64Attribute{
-				Description: fmt.Sprintf("The minimum password length, from %d to %d, applied while `min_length_enabled` is true. Null while "+
-					"strength rules are off. Setting it needs `strength_rules_enabled = true`.", minLength, maxLength),
+				Description: "The minimum password length, applied while `min_length_enabled` is true; DSM's UI offers 8 to 127. Null while " +
+					"strength rules are off. Setting it needs strength rules on, in the configuration or already in DSM.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Int64{kit.KeepUnset()},
@@ -108,18 +108,18 @@ func (r *passwordPolicyResource) Schema(_ context.Context, _ resource.SchemaRequ
 	}
 }
 
-func (r *passwordPolicyResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *userPasswordPolicyResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = kit.SettingsIdentitySchema(passwordPolicyGroup)
 }
 
-func (r *passwordPolicyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *userPasswordPolicyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-// rules lists the configured rule attributes, by name.
-func rules(m passwordPolicyModel) map[string]types.Bool {
+// rules are the rules of m that turn on and off, by attribute name.
+func rules(m userPasswordPolicyResourceModel) map[string]types.Bool {
 	return map[string]types.Bool{
 		"exclude_username": m.ExcludeUsername, "require_mixed_case": m.RequireMixedCase, "require_digit": m.RequireDigit,
 		"require_special_character": m.RequireSpecialCharacter, "exclude_common_passwords": m.ExcludeCommonPasswords,
@@ -127,8 +127,21 @@ func rules(m passwordPolicyModel) map[string]types.Bool {
 	}
 }
 
-func (r *passwordPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config passwordPolicyModel
+// setsRule reports whether m configures a rule.
+func setsRule(m userPasswordPolicyResourceModel) bool {
+	for _, v := range rules(m) {
+		if !v.IsNull() {
+			return true
+		}
+	}
+
+	return !m.MinLength.IsNull()
+}
+
+// ValidateConfig refuses a rule beside strength rules configured off. Left
+// unset, they may be on in DSM, so the apply checks them.
+func (r *userPasswordPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config userPasswordPolicyResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -136,7 +149,7 @@ func (r *passwordPolicyResource) ValidateConfig(ctx context.Context, req resourc
 
 	enabled := config.StrengthRulesEnabled
 	needsEnabled := func(attribute string) {
-		if enabled.IsUnknown() || enabled.ValueBool() {
+		if !kit.Known(enabled) || enabled.ValueBool() {
 			return
 		}
 
@@ -144,8 +157,9 @@ func (r *passwordPolicyResource) ValidateConfig(ctx context.Context, req resourc
 			fmt.Sprintf("%s is a strength rule, which DSM keeps only while strength rules are on: set strength_rules_enabled = true.", attribute))
 	}
 
-	for attribute, v := range rules(config) {
-		if !v.IsNull() {
+	booleans := rules(config)
+	for _, attribute := range slices.Sorted(maps.Keys(booleans)) {
+		if !booleans[attribute].IsNull() {
 			needsEnabled(attribute)
 		}
 	}
@@ -153,21 +167,18 @@ func (r *passwordPolicyResource) ValidateConfig(ctx context.Context, req resourc
 	if v := config.MinLength; !v.IsNull() {
 		needsEnabled("min_length")
 
-		if !v.IsUnknown() && (v.ValueInt64() < minLength || v.ValueInt64() > maxLength) {
-			resp.Diagnostics.AddAttributeError(path.Root("min_length"), "Invalid min_length",
-				fmt.Sprintf("min_length must be from %d to %d; got %d.", minLength, maxLength, v.ValueInt64()))
-		}
+		kit.CheckBetween(&resp.Diagnostics, path.Root("min_length"), kit.Int64Ptr(v), 0, math.MaxInt32)
 	}
 }
 
 // ModifyPlan leaves the unset rules unknown when strength rules turn on or
 // off: DSM then shows rules it did not show before, or clears them.
-func (r *passwordPolicyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *userPasswordPolicyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
 
-	var plan, state, config passwordPolicyModel
+	var plan, state, config userPasswordPolicyResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -187,11 +198,11 @@ func (r *passwordPolicyResource) ModifyPlan(ctx context.Context, req resource.Mo
 }
 
 // merged is DSM's rules with the configured ones over them.
-func merged(current dsmaccountpolicy.Strength, config passwordPolicyModel) dsmaccountpolicy.Strength {
+func merged(current dsmaccountpolicy.Strength, config userPasswordPolicyResourceModel) dsmaccountpolicy.Strength {
 	s := current
 
 	set := func(dst *bool, v types.Bool) {
-		if !v.IsNull() && !v.IsUnknown() {
+		if kit.Known(v) {
 			*dst = v.ValueBool()
 		}
 	}
@@ -204,7 +215,7 @@ func merged(current dsmaccountpolicy.Strength, config passwordPolicyModel) dsmac
 
 	// Rules turned on from off start from DSM's dialog defaults.
 	if !current.Enabled && s.MinLength == 0 {
-		s.MinLength = minLength
+		s.MinLength = defaultMinLength
 	}
 
 	set(&s.ExcludeUsername, config.ExcludeUsername)
@@ -214,23 +225,15 @@ func merged(current dsmaccountpolicy.Strength, config passwordPolicyModel) dsmac
 	set(&s.ExcludeCommon, config.ExcludeCommonPasswords)
 	set(&s.MinLengthEnabled, config.MinLengthEnabled)
 
-	if v := config.MinLength; !v.IsNull() && !v.IsUnknown() {
+	if v := config.MinLength; kit.Known(v) {
 		s.MinLength = v.ValueInt64()
 	}
 
 	return s
 }
 
-// anyRule reports whether strength rules that are on hold a rule: DSM's
-// dialog refuses strength rules without one.
-func anyRule(s dsmaccountpolicy.Strength) bool {
-	return s.ExcludeUsername || s.MixedCase || s.Digit || s.SpecialCharacter || s.ExcludeCommon || s.MinLengthEnabled || s.HistoryEnabled
-}
-
-func (r *passwordPolicyResource) apply(ctx context.Context, config passwordPolicyModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+func (r *userPasswordPolicyResource) apply(ctx context.Context, config userPasswordPolicyResourceModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
 	c := r.data.Client
-
-	var refused bool
 
 	got, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[dsmaccountpolicy.Strength]{
 		Kind:   "password strength rules",
@@ -241,12 +244,11 @@ func (r *passwordPolicyResource) apply(ctx context.Context, config passwordPolic
 		},
 		Write: func(ctx context.Context, current dsmaccountpolicy.Strength) (bool, error) {
 			want := merged(current, config)
-			if want == current {
-				return false, nil
+			if !want.Enabled && setsRule(config) {
+				return false, kit.Problemf("strength rules are off in DSM, which keeps a rule only while they are on: configure strength_rules_enabled = true")
 			}
 
-			if want.Enabled && !anyRule(want) {
-				refused = true
+			if want == current {
 				return false, nil
 			}
 
@@ -254,12 +256,6 @@ func (r *passwordPolicyResource) apply(ctx context.Context, config passwordPolic
 		},
 		Shows: func(s dsmaccountpolicy.Strength) bool { return merged(s, config) == s },
 	})
-
-	if refused {
-		diags.AddError("Strength rules without a rule",
-			"strength_rules_enabled = true needs at least one rule that is on, such as require_digit or min_length_enabled.")
-	}
-
 	if !ok {
 		return
 	}
@@ -270,8 +266,8 @@ func (r *passwordPolicyResource) apply(ctx context.Context, config passwordPolic
 
 // toModel is the state for DSM's rules: the rules are null while strength
 // rules are off.
-func toModel(s dsmaccountpolicy.Strength) passwordPolicyModel {
-	m := passwordPolicyModel{
+func toModel(s dsmaccountpolicy.Strength) userPasswordPolicyResourceModel {
+	m := userPasswordPolicyResourceModel{
 		ID:                      types.StringValue(passwordPolicyGroup),
 		StrengthRulesEnabled:    types.BoolValue(s.Enabled),
 		ExcludeUsername:         types.BoolNull(),
@@ -296,8 +292,8 @@ func toModel(s dsmaccountpolicy.Strength) passwordPolicyModel {
 	return m
 }
 
-func (r *passwordPolicyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var config passwordPolicyModel
+func (r *userPasswordPolicyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var config userPasswordPolicyResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -306,7 +302,7 @@ func (r *passwordPolicyResource) Create(ctx context.Context, req resource.Create
 	r.apply(ctx, config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
-func (r *passwordPolicyResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *userPasswordPolicyResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
 	s, err := dsmaccountpolicy.PasswordStrength(ctx, r.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM password strength rules", err)
@@ -317,8 +313,8 @@ func (r *passwordPolicyResource) Read(ctx context.Context, _ resource.ReadReques
 	kit.SetSettingsIdentity(ctx, resp.Identity, passwordPolicyGroup, &resp.Diagnostics)
 }
 
-func (r *passwordPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var config passwordPolicyModel
+func (r *userPasswordPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var config userPasswordPolicyResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, req.State.Raw)...)
 	if resp.Diagnostics.HasError() {
@@ -329,9 +325,9 @@ func (r *passwordPolicyResource) Update(ctx context.Context, req resource.Update
 }
 
 // Delete leaves DSM's settings as they are.
-func (r *passwordPolicyResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
+func (r *userPasswordPolicyResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
 }
 
-func (r *passwordPolicyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *userPasswordPolicyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	kit.ImportSettings(ctx, passwordPolicyGroup, req, resp)
 }

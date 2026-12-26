@@ -104,8 +104,8 @@ func TestFileStationMoveTree(t *testing.T) {
 				ConfigPlanChecks: expectUpdate("synology_filestation_folder.root", "synology_filestation_folder.child", "synology_filestation_file.text", "synology_filestation_file.secret"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					pathGone(f, "/tfacc-s/app"),
-					fileHolds(f, "/tfacc-s/renamed/child/a.txt", "text"),
-					fileHolds(f, "/tfacc-s/renamed/child/s.env", "TOKEN=1"),
+					fileContentIs(f, "/tfacc-s/renamed/child/a.txt", "text"),
+					fileContentIs(f, "/tfacc-s/renamed/child/s.env", "TOKEN=1"),
 					crtimeKept(f, "/tfacc-s/renamed/child/s.env", &crtime),
 					resource.TestCheckResourceAttr("synology_filestation_folder.root", "id", "/tfacc-s/renamed"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.child", "real_path", "/volume1/tfacc-s/renamed/child"),
@@ -117,7 +117,7 @@ func TestFileStationMoveTree(t *testing.T) {
 				ConfigPlanChecks: expectUpdate("synology_filestation_folder.root"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					pathGone(f, "/tfacc-s/renamed"),
-					fileHolds(f, "/tfacc-t/moved/child/a.txt", "text"),
+					fileContentIs(f, "/tfacc-t/moved/child/a.txt", "text"),
 					crtimeKept(f, "/tfacc-t/moved/child/s.env", &crtime),
 					resource.TestCheckResourceAttr("synology_filestation_file.text", "real_path", "/volume1/tfacc-t/moved/child/a.txt"),
 				),
@@ -160,17 +160,17 @@ func TestFileStationMoveFile(t *testing.T) {
 			{
 				Config:           config("/tfacc-s/b.txt", "x"),
 				ConfigPlanChecks: expectUpdate("synology_filestation_file.test"),
-				Check:            resource.ComposeAggregateTestCheckFunc(pathGone(f, "/tfacc-s/a.txt"), fileHolds(f, "/tfacc-s/b.txt", "x")),
+				Check:            resource.ComposeAggregateTestCheckFunc(pathGone(f, "/tfacc-s/a.txt"), fileContentIs(f, "/tfacc-s/b.txt", "x")),
 			},
 			{
 				Config: config("/tfacc-t/dir/b.txt", "x"),
-				Check:  resource.ComposeAggregateTestCheckFunc(pathGone(f, "/tfacc-s/b.txt"), fileHolds(f, "/tfacc-t/dir/b.txt", "x")),
+				Check:  resource.ComposeAggregateTestCheckFunc(pathGone(f, "/tfacc-s/b.txt"), fileContentIs(f, "/tfacc-t/dir/b.txt", "x")),
 			},
 			{
 				Config: config("/tfacc-s/c.txt", "y"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					pathGone(f, "/tfacc-t/dir/b.txt"),
-					fileHolds(f, "/tfacc-s/c.txt", "y"),
+					fileContentIs(f, "/tfacc-s/c.txt", "y"),
 					resource.TestCheckResourceAttr("synology_filestation_file.test", "id", "/tfacc-s/c.txt"),
 				),
 			},
@@ -203,7 +203,7 @@ func TestFileStationMoveAndRenameBlocked(t *testing.T) {
 				// The move-first order works once the old name is free there.
 				PreConfig: func() { f.RemovePath("/tfacc-t/a.txt") },
 				Config:    fileConfig(f, "  path = \"/tfacc-t/b.txt\"\n  content = \"x\""),
-				Check:     fileHolds(f, "/tfacc-t/b.txt", "x"),
+				Check:     fileContentIs(f, "/tfacc-t/b.txt", "x"),
 			},
 		},
 	})
@@ -278,60 +278,6 @@ func TestFileStationMoveOutcomeUnknown(t *testing.T) {
 				t.Errorf("%d moves were sent, want 1", n)
 			}
 		})
-	}
-}
-
-// force_destroy deletes a folder with contents; the recycle bin keeps them.
-// A folder that holds a mount point is never deleted recursively.
-func TestFileStationFolderForceDestroy(t *testing.T) {
-	t.Parallel()
-
-	f := twoShareFake(t)
-	config := folderConfig(f, "  path = \"/tfacc-s/app\"\n  deletion_protection = false\n  force_destroy = true")
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		CheckDestroy:             pathGone(f, "/tfacc-s/app"),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				Check:  resource.TestCheckResourceAttr("synology_filestation_folder.test", "force_destroy", "true"),
-			},
-			{
-				PreConfig: func() {
-					f.AddFile("/tfacc-s/app/x/y/data.bin", []byte{0, 1})
-					f.AddFile("/tfacc-s/app/iso/image.iso", []byte("iso"))
-					f.AddFolder("/tfacc-s/app/mnt")
-					f.MountISO("/tfacc-s/app/iso/image.iso", "/tfacc-s/app/mnt")
-				},
-				Config:      config,
-				Destroy:     true,
-				ExpectError: regexp.MustCompile(`Folder holds a mount point`),
-			},
-			{
-				PreConfig: func() {
-					if !f.PathExists("/tfacc-s/app/x/y/data.bin") {
-						t.Fatal("the refused destroy deleted content")
-					}
-
-					f.UnmountISO("/tfacc-s/app/mnt")
-					f.SetTaskPolls(1)
-				},
-				Config:  config,
-				Destroy: true,
-				Check: func(*terraform.State) error {
-					if _, ok := f.FileContent("/tfacc-s/#recycle/app/x/y/data.bin"); !ok {
-						return fmt.Errorf("the recycle bin does not hold the deleted content")
-					}
-
-					return nil
-				},
-			},
-		},
-	})
-
-	if n := f.Calls("SYNO.FileStation.Delete.start"); n != 1 {
-		t.Errorf("%d recursive deletes were sent, want 1", n)
 	}
 }
 
@@ -436,7 +382,7 @@ func TestFileStationMoveNotShown(t *testing.T) {
 			{
 				// State kept the old path, so the next apply moves it.
 				Config: fileConfig(f, "  path = \"/tfacc-s/b.txt\"\n  content = \"x\""),
-				Check:  fileHolds(f, "/tfacc-s/b.txt", "x"),
+				Check:  fileContentIs(f, "/tfacc-s/b.txt", "x"),
 			},
 		},
 	})
@@ -479,7 +425,7 @@ resource "synology_filestation_file" "text" {
 			{
 				Config: config("/tfacc-s/b", "y"),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, "/tfacc-s/b/y/a.txt", "text"),
+					fileContentIs(f, "/tfacc-s/b/y/a.txt", "text"),
 					crtimeKept(f, "/tfacc-s/b/y", &crtime),
 					pathGone(f, "/tfacc-s/b/x"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.child", "path", "/tfacc-s/b/y"),
@@ -520,7 +466,7 @@ resource "synology_filestation_folder" "child" {
 			{
 				PreConfig: func() { f.AddFile("/tfacc-s/a/x/data.bin", []byte("payload")) },
 				Config:    config("/tfacc-s/b", "y"),
-				Check:     resource.ComposeAggregateTestCheckFunc(fileHolds(f, "/tfacc-s/b/y/data.bin", "payload"), pathGone(f, "/tfacc-s/b/x")),
+				Check:     resource.ComposeAggregateTestCheckFunc(fileContentIs(f, "/tfacc-s/b/y/data.bin", "payload"), pathGone(f, "/tfacc-s/b/x")),
 			},
 		},
 	})
@@ -597,7 +543,7 @@ func TestFileStationUnfinishedMoveNextApply(t *testing.T) {
 			},
 			{
 				Config: b + "\nimport {\n  to = synology_filestation_file.test\n  id = \"/tfacc-s/b.txt\"\n}\n",
-				Check:  fileHolds(f, "/tfacc-s/b.txt", "x"),
+				Check:  fileContentIs(f, "/tfacc-s/b.txt", "x"),
 			},
 			{Config: b, PlanOnly: true},
 		},
@@ -619,7 +565,7 @@ func TestFileStationMoveTreeWithSameSecondSiblings(t *testing.T) {
 			{
 				PreConfig: func() { f.SetCrtime("/tfacc-s/app/child/a.txt", f.Crtime("/tfacc-s/app/child/s.env")) },
 				Config:    treeConfig(f, "/tfacc-s/renamed"),
-				Check:     fileHolds(f, "/tfacc-s/renamed/child/s.env", "TOKEN=1"),
+				Check:     fileContentIs(f, "/tfacc-s/renamed/child/s.env", "TOKEN=1"),
 			},
 		},
 	})
@@ -659,9 +605,9 @@ resource "synology_filestation_folder" "other" {
 `, root, a, aExtra, b, bExtra))
 }
 
-// sameSecond gives the entries at paths the creation time of the first, as
+// setSameSecond gives the entries at paths the creation time of the first, as
 // objects one apply creates side by side on DSM often share a second.
-func sameSecond(f *dsmfake.Fake, paths ...string) {
+func setSameSecond(f *dsmfake.Fake, paths ...string) {
 	for _, p := range paths[1:] {
 		f.SetCrtime(p, f.Crtime(paths[0]))
 	}
@@ -682,7 +628,7 @@ func TestFileStationParentMoveWithChildRenameBesideSameSecondSiblings(t *testing
 			{
 				Config: siblingsConfig(f, "/tfacc-s/app", "a", "b", ""),
 				Check: func(*terraform.State) error {
-					sameSecond(f, "/tfacc-s/app/a", "/tfacc-s/app/b", "/tfacc-s/app/other")
+					setSameSecond(f, "/tfacc-s/app/a", "/tfacc-s/app/b", "/tfacc-s/app/other")
 					f.AddFile("/tfacc-s/app/a/data.bin", []byte("payload"))
 
 					return nil
@@ -691,7 +637,7 @@ func TestFileStationParentMoveWithChildRenameBesideSameSecondSiblings(t *testing
 			{
 				Config: siblingsConfig(f, "/tfacc-s/new", "renamed", "b", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, "/tfacc-s/new/renamed/data.bin", "payload"),
+					fileContentIs(f, "/tfacc-s/new/renamed/data.bin", "payload"),
 					pathGone(f, "/tfacc-s/new/a"),
 					isFolder(f, "/tfacc-s/new/b"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.a", "path", "/tfacc-s/new/renamed"),
@@ -755,15 +701,15 @@ func TestFileStationMoveStopsHalfWayBeforeASibling(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("synology_filestation_folder.a", "path", "/tfacc-s/new/a"),
 					notInState("synology_filestation_folder.b"),
-					fileHolds(f, "/tfacc-s/new/a/A.txt", "a"),
-					fileHolds(f, "/tfacc-s/new/b/B.txt", "b"),
+					fileContentIs(f, "/tfacc-s/new/a/A.txt", "a"),
+					fileContentIs(f, "/tfacc-s/new/b/B.txt", "b"),
 				),
 			},
 			{
 				Config: swapped,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, "/tfacc-s/new/b/A.txt", "a"),
-					fileHolds(f, "/tfacc-s/new/c/B.txt", "b"),
+					fileContentIs(f, "/tfacc-s/new/b/A.txt", "a"),
+					fileContentIs(f, "/tfacc-s/new/c/B.txt", "b"),
 					pathGone(f, "/tfacc-s/new/a"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.a", "path", "/tfacc-s/new/b"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.b", "path", "/tfacc-s/new/c"),
@@ -793,7 +739,7 @@ func TestFileStationMoveNeverTakesASiblingOfTheSameSecond(t *testing.T) {
 			{
 				Config: siblingsConfig(f, "/tfacc-s/app", "a", "b", ""),
 				Check: func(*terraform.State) error {
-					sameSecond(f, "/tfacc-s/app/a", "/tfacc-s/app/b")
+					setSameSecond(f, "/tfacc-s/app/a", "/tfacc-s/app/b")
 					f.AddFile("/tfacc-s/app/a/A.txt", []byte("a"))
 					f.AddFile("/tfacc-s/app/b/B.txt", []byte("b"))
 
@@ -811,15 +757,15 @@ func TestFileStationMoveNeverTakesASiblingOfTheSameSecond(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					notInState("synology_filestation_folder.a"),
 					notInState("synology_filestation_folder.b"),
-					fileHolds(f, "/tfacc-s/new/a/A.txt", "a"),
-					fileHolds(f, "/tfacc-s/new/b/B.txt", "b"),
+					fileContentIs(f, "/tfacc-s/new/a/A.txt", "a"),
+					fileContentIs(f, "/tfacc-s/new/b/B.txt", "b"),
 				),
 			},
 			{
 				Config: swapped,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, "/tfacc-s/new/b/A.txt", "a"),
-					fileHolds(f, "/tfacc-s/new/c/B.txt", "b"),
+					fileContentIs(f, "/tfacc-s/new/b/A.txt", "a"),
+					fileContentIs(f, "/tfacc-s/new/c/B.txt", "b"),
 					pathGone(f, "/tfacc-s/new/a"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.a", "path", "/tfacc-s/new/b"),
 					resource.TestCheckResourceAttr("synology_filestation_folder.b", "path", "/tfacc-s/new/c"),
@@ -845,7 +791,7 @@ func TestFileStationMoveRefusesAnAmbiguousCrtime(t *testing.T) {
 			{
 				Config: siblingsConfig(f, "/tfacc-s/app", "a", "b", ""),
 				Check: func(*terraform.State) error {
-					sameSecond(f, "/tfacc-s/app/a", "/tfacc-s/app/other")
+					setSameSecond(f, "/tfacc-s/app/a", "/tfacc-s/app/other")
 					return nil
 				},
 			},

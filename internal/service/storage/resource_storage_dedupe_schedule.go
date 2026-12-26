@@ -10,7 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmstorage "github.com/emberstack/terraform-provider-synology/internal/dsm/storage"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -34,7 +33,7 @@ type storageDedupeScheduleResource struct {
 	data *kit.ProviderData
 }
 
-type dedupeModel struct {
+type storageDedupeScheduleResourceModel struct {
 	ID        types.String `tfsdk:"id"`
 	RunWindow types.Map    `tfsdk:"run_window"`
 }
@@ -66,7 +65,7 @@ func (r *storageDedupeScheduleResource) Configure(_ context.Context, req resourc
 }
 
 func (r *storageDedupeScheduleResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config dedupeModel
+	var config storageDedupeScheduleResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -75,14 +74,14 @@ func (r *storageDedupeScheduleResource) ValidateConfig(ctx context.Context, req 
 	validateWindow(ctx, path.Root("run_window"), config.RunWindow, &resp.Diagnostics)
 }
 
-func (r *storageDedupeScheduleResource) toModel(w dsmstorage.Week, diags *diag.Diagnostics) dedupeModel {
+func (r *storageDedupeScheduleResource) toModel(w dsmstorage.Week, diags *diag.Diagnostics) storageDedupeScheduleResourceModel {
 	window, ds := weekValue(w)
 	diags.Append(ds...)
 
-	return dedupeModel{ID: types.StringValue(dedupeGroup), RunWindow: window}
+	return storageDedupeScheduleResourceModel{ID: types.StringValue(dedupeGroup), RunWindow: window}
 }
 
-func (r *storageDedupeScheduleResource) apply(ctx context.Context, config dedupeModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+func (r *storageDedupeScheduleResource) apply(ctx context.Context, config storageDedupeScheduleResourceModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
 	c := r.data.Client
 
 	var want *dsmstorage.Week
@@ -96,7 +95,6 @@ func (r *storageDedupeScheduleResource) apply(ctx context.Context, config dedupe
 	got, ok := kit.ApplySettings(ctx, diags, kit.SettingsWrite[dsmstorage.Week]{
 		Kind:   "deduplication schedule",
 		Budget: r.data.Budget(readBackBudget),
-		Lock:   func() func() { return dsm.Serialize(c, dedupeGroup) },
 		Read:   func(ctx context.Context) (dsmstorage.Week, error) { return dsmstorage.GetDedupe(ctx, c) },
 		Write: func(ctx context.Context, current dsmstorage.Week) (bool, error) {
 			if want == nil || *want == current {
@@ -107,8 +105,8 @@ func (r *storageDedupeScheduleResource) apply(ctx context.Context, config dedupe
 		},
 		Shows: func(w dsmstorage.Week) bool { return want == nil || *want == w },
 	})
-	// After an error, state stays as it was (nothing, on create): DSM's read
-	// would contradict the plan. The next refresh shows what DSM has.
+	// After an error, state stays as it was (nothing, on create). The next
+	// refresh shows what DSM has.
 	if !ok || diags.HasError() {
 		return
 	}
@@ -118,7 +116,7 @@ func (r *storageDedupeScheduleResource) apply(ctx context.Context, config dedupe
 }
 
 func (r *storageDedupeScheduleResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var config dedupeModel
+	var config storageDedupeScheduleResourceModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
@@ -140,7 +138,7 @@ func (r *storageDedupeScheduleResource) Read(ctx context.Context, _ resource.Rea
 }
 
 func (r *storageDedupeScheduleResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var config dedupeModel
+	var config storageDedupeScheduleResourceModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, req.State.Raw)...)

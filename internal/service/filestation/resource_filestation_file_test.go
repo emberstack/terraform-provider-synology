@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
@@ -18,7 +19,7 @@ func fileConfig(f *dsmfake.Fake, body string) string {
 	return acctest.FakeConfig(f, "\nresource \"synology_filestation_file\" \"test\" {\n"+body+"\n}\n")
 }
 
-func fileHolds(f *dsmfake.Fake, p, want string) resource.TestCheckFunc {
+func fileContentIs(f *dsmfake.Fake, p, want string) resource.TestCheckFunc {
 	return func(*terraform.State) error {
 		got, ok := f.FileContent(p)
 		if !ok {
@@ -52,7 +53,7 @@ func TestFileStationFileLifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr("synology_filestation_file.test", "id", p),
 					resource.TestCheckResourceAttr("synology_filestation_file.test", "real_path", "/volume1"+p),
 					resource.TestCheckResourceAttr("synology_filestation_file.test", "content", "line one\r\nline two\n"),
-					fileHolds(f, p, "line one\r\nline two\n"),
+					fileContentIs(f, p, "line one\r\nline two\n"),
 				),
 			},
 			{
@@ -71,14 +72,14 @@ func TestFileStationFileLifecycle(t *testing.T) {
   path    = "/tfacc-s/app.conf"
   content = "line one\r\nline two\n"
 `),
-				Check: fileHolds(f, p, "line one\r\nline two\n"),
+				Check: fileContentIs(f, p, "line one\r\nline two\n"),
 			},
 			{
 				Config: fileConfig(f, `
   path    = "/tfacc-s/app.conf"
   content = "version two"
 `),
-				Check: fileHolds(f, p, "version two"),
+				Check: fileContentIs(f, p, "version two"),
 			},
 			{
 				ResourceName:      "synology_filestation_file.test",
@@ -122,7 +123,7 @@ func TestFileStationFileWriteOnlyContent(t *testing.T) {
 			{
 				Config: config("TOKEN=one", 1),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, p, "TOKEN=one"),
+					fileContentIs(f, p, "TOKEN=one"),
 					resource.TestCheckNoResourceAttr("synology_filestation_file.test", "content"),
 					resource.TestCheckNoResourceAttr("synology_filestation_file.test", "content_wo"),
 					resource.TestCheckResourceAttr("synology_filestation_file.test", "content_wo_version", "1"),
@@ -134,7 +135,7 @@ func TestFileStationFileWriteOnlyContent(t *testing.T) {
 			},
 			{
 				Config: config("TOKEN=two", 2),
-				Check:  fileHolds(f, p, "TOKEN=two"),
+				Check:  fileContentIs(f, p, "TOKEN=two"),
 			},
 			{
 				PreConfig: func() { f.EditFile(p, []byte("edited in DSM")) },
@@ -189,7 +190,7 @@ func TestFileStationFileParentMustExistUnlessAsked(t *testing.T) {
 			},
 			{
 				Config: fileConfig(f, "  path = \"/tfacc-s/a/b.txt\"\n  content = \"x\"\n  create_parents = true"),
-				Check:  fileHolds(f, "/tfacc-s/a/b.txt", "x"),
+				Check:  fileContentIs(f, "/tfacc-s/a/b.txt", "x"),
 			},
 		},
 	})
@@ -207,7 +208,7 @@ func TestFileStationFileLostUploadReplyIsReadBack(t *testing.T) {
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config: fileConfig(f, "  path = \"/tfacc-s/app.conf\"\n  content = \"x\""),
-			Check:  fileHolds(f, "/tfacc-s/app.conf", "x"),
+			Check:  fileContentIs(f, "/tfacc-s/app.conf", "x"),
 		}},
 	})
 
@@ -240,6 +241,9 @@ func TestFileStationFileValidation(t *testing.T) {
 
 	f := fileStationFake(t)
 
+	// One byte over the limit: a string padded to that width.
+	tooLarge := fmt.Sprintf(`format("%%%ds", "")`, client.MaxTransferBytes+1)
+
 	cases := map[string]string{
 		`Conflicting content`:               "  path = \"/tfacc-s/a\"\n  content = \"x\"\n  content_wo = \"y\"\n  content_wo_version = 1",
 		`Missing content`:                   "  path = \"/tfacc-s/a\"",
@@ -251,6 +255,9 @@ func TestFileStationFileValidation(t *testing.T) {
 		`Invalid path.*backslash`:           "  path = \"/tfacc-s/a\\\\b\"\n  content = \"x\"",
 		`Invalid path.*trailing slash`:      "  path = \"/tfacc-s/a/\"\n  content = \"x\"",
 		`Invalid path.*not\s+the\s+shared`:  "  path = \"/tfacc-s\"\n  content_wo = \"y\"\n  content_wo_version = 1",
+		`Invalid base64`:                    "  path = \"/tfacc-s/a\"\n  content_base64 = \"not base64\"",
+		`File too large.*content = `:        "  path = \"/tfacc-s/a\"\n  content = " + tooLarge,
+		`File too large.*content_base64 = `: "  path = \"/tfacc-s/a\"\n  content_base64 = base64encode(" + tooLarge + ")",
 	}
 
 	for want, body := range cases {
@@ -265,6 +272,51 @@ func TestFileStationFileValidation(t *testing.T) {
 					ExpectError: regexp.MustCompile(`(?s)` + want),
 				}},
 			})
+		})
+	}
+}
+
+// A form of the content that is unknown while planning may still turn out
+// null, so it conflicts with nothing and makes nothing missing until it is
+// known.
+func TestFileStationFileUnknownContent(t *testing.T) {
+	t.Parallel()
+
+	const source = "\nresource \"terraform_data\" \"text\" {\n  input = \"x\"\n}\n"
+
+	absent := "terraform_data.text.output == \"y\" ? \"never\" : null"
+
+	for name, tc := range map[string]struct {
+		body string
+		err  *regexp.Regexp
+	}{
+		"plain content, the other absent": {body: "  content = \"x\"\n  content_base64 = " + absent},
+		"write-only content, the other absent": {
+			body: "  content = " + absent + "\n  content_wo = \"x\"\n  content_wo_version = 1",
+		},
+		"write-only content with its version, all unknown": {
+			body: "  content_wo = terraform_data.text.output\n  content_wo_version = length(terraform_data.text.output)",
+		},
+		"known at apply, and two of them": {
+			body: "  content = \"x\"\n  content_base64 = base64encode(terraform_data.text.output)",
+			err:  regexp.MustCompile(`Conflicting content`),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+			step := resource.TestStep{Config: fileConfig(f, "  path = \"/tfacc-s/app.conf\"\n"+tc.body) + source, ExpectError: tc.err}
+
+			if tc.err == nil {
+				step.Check = fileContentIs(f, "/tfacc-s/app.conf", "x")
+			}
+
+			resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: []resource.TestStep{step}})
+
+			if tc.err != nil && f.PathExists("/tfacc-s/app.conf") {
+				t.Error("the file was written")
+			}
 		})
 	}
 }
@@ -319,7 +371,7 @@ func TestFileStationFileMissingIsCreatedAgain(t *testing.T) {
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
 			},
-			{Config: config, Check: fileHolds(f, "/tfacc-s/app.conf", "x")},
+			{Config: config, Check: fileContentIs(f, "/tfacc-s/app.conf", "x")},
 		},
 	})
 }
@@ -417,7 +469,7 @@ func TestFileStationFileBinary(t *testing.T) {
 			{
 				Config: config,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, p, string(data)),
+					fileContentIs(f, p, string(data)),
 					resource.TestCheckResourceAttr(name, "md5", md5Of(data)),
 					resource.TestCheckResourceAttr(name, "size", "5"),
 					resource.TestCheckNoResourceAttr(name, "content"),
@@ -431,7 +483,7 @@ func TestFileStationFileBinary(t *testing.T) {
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
 			},
-			{Config: config, Check: fileHolds(f, p, string(data))},
+			{Config: config, Check: fileContentIs(f, p, string(data))},
 			{
 				ResourceName:      name,
 				ImportState:       true,
@@ -500,7 +552,7 @@ func TestFileStationFileWriteOnlyBase64(t *testing.T) {
 			{
 				Config: fileConfig(f, fmt.Sprintf("  path = %q\n  content_base64_wo = \"AAEC\"\n  content_wo_version = 1", p)),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					fileHolds(f, p, "\x00\x01\x02"),
+					fileContentIs(f, p, "\x00\x01\x02"),
 					resource.TestCheckNoResourceAttr(name, "md5"),
 					resource.TestCheckResourceAttr(name, "size", "3"),
 				),
@@ -533,9 +585,9 @@ func TestFileStationFileWriteOnlyVersionKeptAfterRefusedUpload(t *testing.T) {
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: config("one", 1)},
-			{PreConfig: func() { f.FailOnce("SYNO.FileStation.Upload.upload", 407) }, Config: config("two", 2), ExpectError: regexp.MustCompile(`.`)},
+			{PreConfig: func() { f.FailOnce("SYNO.FileStation.Upload.upload", 407) }, Config: config("two", 2), ExpectError: regexp.MustCompile(`Updating DSM file`)},
 			{Config: config("two", 2), PlanOnly: true, ExpectNonEmptyPlan: true},
-			{Config: config("two", 2), Check: resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(name, "content_wo_version", "2"), fileHolds(f, "/tfacc-s/s.env", "two"))},
+			{Config: config("two", 2), Check: resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(name, "content_wo_version", "2"), fileContentIs(f, "/tfacc-s/s.env", "two"))},
 		},
 	})
 }
@@ -608,33 +660,6 @@ func TestFileStationFileDeleteRefusesAnotherFile(t *testing.T) {
 	})
 }
 
-// The same for a folder.
-func TestFileStationFolderDeleteRefusesAnotherFolder(t *testing.T) {
-	t.Parallel()
-
-	f := fileStationFake(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
-		Steps: []resource.TestStep{
-			{Config: folderConfig(f, `  path = "/tfacc-s/app"
-  deletion_protection = false`)},
-			{
-				PreConfig: func() {
-					f.RemovePath("/tfacc-s/app")
-					f.AddFolder("/tfacc-s/app")
-				},
-				Config:      acctest.FakeConfig(f, ""),
-				ExpectError: regexp.MustCompile(`Another folder is at the path`),
-			},
-			// A refresh reads what is there now; the destroy after it deletes
-			// it.
-			{RefreshState: true, ExpectNonEmptyPlan: true},
-		},
-	})
-}
-
 // A file and an image changed in DSM after the last refresh, then changed by
 // a plan made without a refresh in what DSM decides nothing about (a file's
 // create_parents, an image's name): the apply returns the size and times it
@@ -663,6 +688,126 @@ func TestFileStationChangedOutsideThenUpdatedWithoutRefresh(t *testing.T) {
 						Config:    acctest.FakeConfig(f, tc.after),
 					},
 					{RefreshState: true, ExpectNonEmptyPlan: true},
+				},
+			})
+		})
+	}
+}
+
+// A file that grew over the limit outside Terraform is an error on refresh:
+// its content does not fit in state.
+func TestFileStationFileGrownOverTheLimit(t *testing.T) {
+	t.Parallel()
+
+	f := fileStationFake(t)
+	config := fileConfig(f, "  path = \"/tfacc-s/a.txt\"\n  content = \"x\"")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				PreConfig:   func() { f.EditFile("/tfacc-s/a.txt", make([]byte, client.MaxTransferBytes+1)) },
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`File too large`),
+			},
+			{
+				PreConfig: func() { f.EditFile("/tfacc-s/a.txt", []byte("x")) },
+				Config:    config,
+				PlanOnly:  true,
+			},
+		},
+	})
+}
+
+// An update of a file that DSM no longer has fails, whether or not it has
+// content to send, and does not upload the file again; while its shared folder
+// is unavailable, the error says that instead.
+func TestFileStationFileUpdateNeedsTheFile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, changed string }{
+		{"content unchanged", "  path = \"/tfacc-s/a.txt\"\n  content = \"x\"\n  create_parents = true"},
+		{"content changed", "  path = \"/tfacc-s/a.txt\"\n  content = \"y\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+
+			var saved map[string]any
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+				Steps: []resource.TestStep{
+					{Config: fileConfig(f, "  path = \"/tfacc-s/a.txt\"\n  content = \"x\"")},
+					{
+						PreConfig:   func() { saved = f.RemoveShare("tfacc-s") },
+						Config:      fileConfig(f, tc.changed),
+						ExpectError: regexp.MustCompile(`(?s)Shared folder is unavailable.*cannot\s+be\s+updated`),
+					},
+					{
+						PreConfig: func() {
+							f.AddShare(saved)
+							f.RemovePath("/tfacc-s/a.txt")
+						},
+						Config:      fileConfig(f, tc.changed),
+						ExpectError: regexp.MustCompile(`File is missing on DSM`),
+					},
+					{RefreshState: true, ExpectNonEmptyPlan: true},
+				},
+			})
+
+			if n := f.Calls("SYNO.FileStation.Upload.upload"); n != 1 {
+				t.Errorf("%d uploads were sent, want 1", n)
+			}
+		})
+	}
+}
+
+// A folder that took a file's path is an error on refresh, and a destroy
+// planned without one does not delete it.
+func TestFileStationFileReplacedByAFolder(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		noRefresh bool
+		err       string
+	}{
+		{"refresh", false, `A folder is where the file was`},
+		{"destroy without a refresh", true, `(?s)A folder is where the file was.*so\s+it\s+is\s+not\s+deleted`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fileStationFake(t)
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: tc.noRefresh}},
+				Steps: []resource.TestStep{
+					{Config: fileConfig(f, "  path = \"/tfacc-s/a\"\n  content = \"x\"")},
+					{
+						PreConfig: func() {
+							f.RemovePath("/tfacc-s/a")
+							f.AddFolder("/tfacc-s/a")
+						},
+						Config:      acctest.FakeConfig(f, ""),
+						ExpectError: regexp.MustCompile(tc.err),
+					},
+					{
+						PreConfig: func() {
+							if !f.IsFolder("/tfacc-s/a") {
+								t.Error("the folder was deleted")
+							}
+
+							f.RemovePath("/tfacc-s/a")
+						},
+						Config: acctest.FakeConfig(f, ""),
+					},
 				},
 			})
 		})

@@ -50,6 +50,7 @@ func NewUniversalSearchResource() resource.Resource {
 			}
 
 			v := settingsgroup.Values{}
+			settingsgroup.SetSnapshot(v, s)
 			settingsgroup.BoolValue(v, "keyword_filter", s.KeywordFilter)
 			settingsgroup.BoolValue(v, "preload_indices", s.PreloadIndices)
 			settingsgroup.BoolValue(v, "chinese_dictionary", s.ChineseDictionary)
@@ -58,20 +59,18 @@ func NewUniversalSearchResource() resource.Resource {
 
 			return v, nil
 		},
-		// DSM takes the settings as one object.
+		// DSM takes the settings as one object, with one no attribute shows.
 		Send: func(ctx context.Context, c *client.Client, current, changed settingsgroup.Values, _ map[string]string) error {
-			now, err := dsmuniversalsearch.GetSettings(ctx, c)
-			if err != nil {
-				return err
-			}
+			all := settingsgroup.Merged(current, changed)
 
 			return dsmuniversalsearch.SetSettings(ctx, c, dsmuniversalsearch.Settings{
-				KeywordFilter:     settingsgroup.BoolOf(changed, "keyword_filter"),
-				PreloadIndices:    settingsgroup.BoolOf(changed, "preload_indices"),
-				ChineseDictionary: settingsgroup.BoolOf(changed, "chinese_dictionary"),
-				Vmtouch:           settingsgroup.BoolOf(changed, "vmtouch_enabled"),
-				VmtouchReserve:    settingsgroup.IntOf(changed, "vmtouch_reserve_memory"),
-			}, now)
+				KeywordFilter:     settingsgroup.BoolOf(all, "keyword_filter"),
+				PreloadIndices:    settingsgroup.BoolOf(all, "preload_indices"),
+				ChineseDictionary: settingsgroup.BoolOf(all, "chinese_dictionary"),
+				Vmtouch:           settingsgroup.BoolOf(all, "vmtouch_enabled"),
+				VmtouchReserve:    settingsgroup.IntOf(all, "vmtouch_reserve_memory"),
+				VmtouchOption:     settingsgroup.SnapshotOf[dsmuniversalsearch.Settings](current).VmtouchOption,
+			})
 		},
 		Validate: func(want settingsgroup.Values, diags *diag.Diagnostics) {
 			if n := settingsgroup.IntOf(want, "vmtouch_reserve_memory"); n != nil && *n < 0 {

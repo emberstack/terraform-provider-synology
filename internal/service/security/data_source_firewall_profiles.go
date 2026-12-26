@@ -23,19 +23,6 @@ type firewallProfilesDataSource struct {
 	data *kit.ProviderData
 }
 
-type namesModel struct {
-	Names []types.String `tfsdk:"names"`
-}
-
-func stringValues(in []string) []types.String {
-	out := make([]types.String, 0, len(in))
-	for _, s := range in {
-		out = append(out, types.StringValue(s))
-	}
-
-	return out
-}
-
 func (d *firewallProfilesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_firewall_profiles"
 }

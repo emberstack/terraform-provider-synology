@@ -3,7 +3,6 @@ package fileservice
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -27,25 +26,32 @@ func shareSetAttr(desc string, managed bool) schema.SetAttribute {
 
 var timeMachineSpec = &spec{
 	typeName: "fileservice_time_machine",
-	group:    "time_machine",
+	id:       "time_machine",
 	kind:     "Time Machine settings",
 	description: "Time Machine over the network (Control Panel > File Services > Advanced > Bonjour Time Machine): which " +
 		"protocols announce Time Machine and which shared folders Macs may back up to. DSM announces Time Machine with " +
-		"Bonjour, which must be on (Control Panel > File Services > Advanced). For SMB, the provider refuses to turn it on unless " +
-		"`synology_fileservice_smb` allows SMB3 with opportunistic locking, SMB2 leases and durable handles, as DSM's own page " +
-		"sets them; make this resource depend on that one. `shares` is authoritative: a shared folder it does not list is " +
-		"removed from Time Machine, creating the resource refuses while DSM lists shared folders the configuration does not " +
+		"Bonjour, which must be on (Control Panel > File Services > Advanced). When it turns Time Machine " +
+		"over SMB on, DSM's own page also allows SMB3 and turns opportunistic locking, SMB2 leases and durable handles on; those " +
+		"are settings of `synology_fileservice_smb`, and DSM takes `smb_enabled` without them. `shares` is authoritative: a " +
+		"shared folder it does not list is removed from Time Machine, creating the resource refuses while DSM lists shared folders the configuration does not " +
 		"(import instead), and an apply refuses when DSM's list changed after the plan.",
 	lock:   dsmfileservice.APIServiceDiscovery,
 	budget: readBackBudget,
-	parts:  []part{{group: dsmfileservice.TimeMachine}},
+	parts:  []dsmfileservice.Group{dsmfileservice.TimeMachine},
 	fields: []field{
-		boolField("smb_enabled", 0, "enable_smb_time_machine", "Whether Time Machine is announced over SMB."),
-		boolField("afp_enabled", 0, "enable_afp_time_machine", "Whether Time Machine is announced over AFP."),
+		boolField("smb_enabled", "enable_smb_time_machine", "Whether Time Machine is announced over SMB."),
+		boolField("afp_enabled", "enable_afp_time_machine", "Whether Time Machine is announced over AFP."),
 		{
-			name: "shares", part: 0, authoritative: true,
-			attr:   shareSetAttr("The shared folders Macs may back up to.", true),
-			decode: func(o dsm.Object) attr.Value { return decodeStrings(o, "time_machine_shares") },
+			name: "shares",
+			attr: shareSetAttr("The shared folders Macs may back up to.", true),
+			decode: func(o dsm.Object) (attr.Value, error) {
+				names, err := dsmfileservice.TimeMachineShares(o)
+				if err != nil {
+					return nil, err
+				}
+
+				return setOfStrings(names), nil
+			},
 			encode: func(v attr.Value, _ values) map[string]any {
 				names := stringSet(v)
 				if names == nil {
@@ -63,72 +69,28 @@ var timeMachineSpec = &spec{
 
 				return ""
 			},
+			entries: stringSet,
 		},
 		{
-			name: "disabled_shares", part: 0,
+			name:   "disabled_shares",
 			attr:   shareSetAttr("Shared folders DSM lists as unavailable for Time Machine.", false),
-			decode: func(o dsm.Object) attr.Value { return decodeStrings(o, "time_machine_disable_shares") },
+			decode: lenient(func(o dsm.Object) attr.Value { return decodeStrings(o, "time_machine_disable_shares") }),
 		},
 	},
-	prepare: func(ctx context.Context, c *client.Client, want values, cur reading, creating bool) error {
-		if v, ok := want["shares"]; ok {
-			names := stringSet(v)
-
-			if creating {
-				var extra []string
-
-				for _, s := range stringSet(cur.vals["shares"]) {
-					if !slices.Contains(names, s) {
-						extra = append(extra, s)
-					}
-				}
-
-				if len(extra) > 0 {
-					return problem("DSM already offers Time Machine on %s, which the configuration does not list. A new resource cannot "+
-						"show their removal in its plan; import the resource with the ID time_machine instead, or add them to shares.",
-						strings.Join(extra, ", "))
-				}
-			}
-
-			for _, s := range names {
-				if _, found, err := dsmshare.Find(ctx, c, s); err != nil {
-					return err
-				} else if !found {
-					return problem("DSM has no shared folder named %q.", s)
-				}
-			}
+	prepare: func(ctx context.Context, c *client.Client, want values, cur reading) error {
+		v, ok := want["shares"]
+		if !ok || cur.vals["shares"].Equal(v) {
+			return nil
 		}
 
-		if on, ok := want["smb_enabled"].(types.Bool); ok && on.ValueBool() && !cur.vals["smb_enabled"].Equal(on) {
-			smb, err := dsmfileservice.Get(ctx, c, dsmfileservice.SMB)
-			if err != nil {
-				return err
-			}
+		existing, err := dsmshare.Names(ctx, c)
+		if err != nil {
+			return err
+		}
 
-			var missing []string
-
-			if p := smb.Int("smb_max_protocol"); p == nil || *p < 3 {
-				missing = append(missing, `max_protocol = "smb3"`)
-			}
-
-			for key, name := range map[string]string{
-				"enable_op_lock":         "opportunistic_locking",
-				"enable_smb2_leases":     "smb2_leases",
-				"enable_durable_handles": "durable_handles",
-			} {
-				if b := smb.Bool(key); b == nil || !*b {
-					missing = append(missing, name+" = true")
-				}
-			}
-
-			if b := smb.Bool("enable_samba"); b == nil || !*b {
-				missing = append(missing, "enabled = true")
-			}
-
-			if len(missing) > 0 {
-				slices.Sort(missing)
-
-				return problem("Time Machine over SMB needs these synology_fileservice_smb settings: %s.", strings.Join(missing, ", "))
+		for _, name := range stringSet(v) {
+			if !slices.Contains(existing, name) {
+				return kit.Problemf("DSM has no shared folder named %q.", name)
 			}
 		}
 
@@ -137,4 +99,6 @@ var timeMachineSpec = &spec{
 }
 
 // NewFileServiceTimeMachineResource returns the synology_fileservice_time_machine resource.
-func NewFileServiceTimeMachineResource() resource.Resource { return newSettings(timeMachineSpec)() }
+func NewFileServiceTimeMachineResource() resource.Resource {
+	return &settingsResource{s: timeMachineSpec}
+}

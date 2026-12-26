@@ -29,11 +29,11 @@ resource "synology_fileservice_nfs_advanced" "this" {
 
 - `apply_default_umask` (Boolean) Whether DSM's default UNIX permission mask applies to new files.
 - `custom_ports_enabled` (Boolean) Whether statd and nlockmgr listen on `statd_port` and `nlm_port` instead of dynamic ports.
-- `nfs4_domain` (String) The NFSv4 domain, at most 512 characters; empty for DSM's default. DSM uses it while NFSv4 is on.
-- `nlm_port` (Number) The nlockmgr port, 1 to 65535, not DSM's web ports 5000 and 5001 and not `statd_port`, with `custom_ports_enabled`; 0 while DSM has none.
-- `read_size` (Number) The NFS read packet size for UDP clients, in bytes: 4096, 8192, 16384 or 32768.
-- `statd_port` (Number) The statd port, 1 to 65535 and not DSM's web ports 5000 and 5001, with `custom_ports_enabled`; 0 while DSM has none.
-- `write_size` (Number) The NFS write packet size for UDP clients, in bytes: 4096, 8192, 16384 or 32768.
+- `nfs4_domain` (String) The NFSv4 domain, at most 511 bytes; empty for DSM's default. DSM uses it while NFSv4 is on.
+- `nlm_port` (Number) The nlockmgr port, 1 to 65535 and not `statd_port`, used while `custom_ports_enabled` is on; 0 for none.
+- `read_size` (Number) The NFS read packet size for UDP clients, in bytes. DSM's UI offers 4096, 8192, 16384 and 32768.
+- `statd_port` (Number) The statd port, 1 to 65535, used while `custom_ports_enabled` is on; 0 for none.
+- `write_size` (Number) The NFS write packet size for UDP clients, in bytes. DSM's UI offers 4096, 8192, 16384 and 32768.
 
 ### Read-Only
 

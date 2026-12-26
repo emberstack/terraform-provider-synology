@@ -58,6 +58,36 @@ func (r *terminalResource) Metadata(_ context.Context, req resource.MetadataRequ
 	resp.TypeName = req.ProviderTypeName + "_terminal"
 }
 
+// algorithmList is one kind of SSH algorithm: its attribute, and where the
+// configuration, DSM's settings and a write hold its names.
+type algorithmList struct {
+	attribute  string
+	configured func(terminalModel) types.Set
+	current    func(dsmterminal.Settings) []dsmterminal.Algorithm
+	write      func(*dsmterminal.Write, []string)
+}
+
+var algorithmLists = []algorithmList{
+	{
+		"ssh_ciphers",
+		func(m terminalModel) types.Set { return m.Ciphers },
+		func(s dsmterminal.Settings) []dsmterminal.Algorithm { return s.Ciphers },
+		func(w *dsmterminal.Write, names []string) { w.Ciphers = names },
+	},
+	{
+		"ssh_kex_algorithms",
+		func(m terminalModel) types.Set { return m.KexAlgorithms },
+		func(s dsmterminal.Settings) []dsmterminal.Algorithm { return s.KexAlgorithms },
+		func(w *dsmterminal.Write, names []string) { w.KexAlgorithms = names },
+	},
+	{
+		"ssh_macs",
+		func(m terminalModel) types.Set { return m.MACs },
+		func(s dsmterminal.Settings) []dsmterminal.Algorithm { return s.MACs },
+		func(w *dsmterminal.Write, names []string) { w.MACs = names },
+	},
+}
+
 func algorithms(kind string) schema.SetAttribute {
 	return schema.SetAttribute{
 		Description: "The SSH " + kind + " sshd offers, by name, such as DSM lists them in Control Panel > Terminal & SNMP > " +
@@ -122,15 +152,15 @@ func (r *terminalResource) ValidateConfig(ctx context.Context, req resource.Vali
 		return
 	}
 
-	if !m.SSHPort.IsNull() && !m.SSHPort.IsUnknown() {
+	if kit.Known(m.SSHPort) {
 		if n := m.SSHPort.ValueInt64(); n < 1 || n > 65535 {
 			resp.Diagnostics.AddAttributeError(path.Root("ssh_port"), "Invalid ssh_port", fmt.Sprintf("A port is between 1 and 65535; got %d.", n))
 		}
 	}
 
-	for name, set := range map[string]types.Set{"ssh_ciphers": m.Ciphers, "ssh_kex_algorithms": m.KexAlgorithms, "ssh_macs": m.MACs} {
-		if !set.IsNull() && !set.IsUnknown() && len(set.Elements()) == 0 {
-			resp.Diagnostics.AddAttributeError(path.Root(name), "Empty "+name, "sshd needs at least one algorithm of each kind.")
+	for _, l := range algorithmLists {
+		if set := l.configured(m); kit.Known(set) && len(set.Elements()) == 0 {
+			resp.Diagnostics.AddAttributeError(path.Root(l.attribute), "Empty "+l.attribute, "sshd needs at least one algorithm of each kind.")
 		}
 	}
 }
@@ -148,27 +178,15 @@ func toState(ctx context.Context, s dsmterminal.Settings, diags *diag.Diagnostic
 		SSHEnabled:       types.BoolPointerValue(s.SSHEnabled),
 		SSHPort:          types.Int64PointerValue(s.SSHPort),
 		TelnetEnabled:    types.BoolPointerValue(s.TelnetEnabled),
-		ConsoleForbidden: types.BoolPointerValue(s.ConsoleForbid),
+		ConsoleForbidden: types.BoolPointerValue(s.ConsoleForbidden),
 		Ciphers:          set(dsmterminal.InUse(s.Ciphers)),
 		KexAlgorithms:    set(dsmterminal.InUse(s.KexAlgorithms)),
 		MACs:             set(dsmterminal.InUse(s.MACs)),
 	}
 }
 
-// names returns the configured names of set, sorted, or nil when unset.
-func names(ctx context.Context, set types.Set, diags *diag.Diagnostics) []string {
-	if set.IsNull() || set.IsUnknown() {
-		return nil
-	}
-
-	out := []string{}
-	diags.Append(set.ElementsAs(ctx, &out, false)...)
-	slices.Sort(out)
-
-	return out
-}
-
-// wanted is the configuration in DSM's terms.
+// wanted is the configuration in DSM's terms: nil for a setting it leaves
+// unset, and the lists by attribute.
 type wanted struct {
 	ssh, telnet *bool
 	port        *int64
@@ -176,54 +194,28 @@ type wanted struct {
 }
 
 func want(ctx context.Context, m terminalModel, diags *diag.Diagnostics) wanted {
-	w := wanted{lists: map[string][]string{}}
-
-	if !m.SSHEnabled.IsNull() && !m.SSHEnabled.IsUnknown() {
-		v := m.SSHEnabled.ValueBool()
-		w.ssh = &v
+	w := wanted{
+		ssh: m.SSHEnabled.ValueBoolPointer(), telnet: m.TelnetEnabled.ValueBoolPointer(), port: m.SSHPort.ValueInt64Pointer(),
+		lists: map[string][]string{},
 	}
 
-	if !m.SSHPort.IsNull() && !m.SSHPort.IsUnknown() {
-		v := m.SSHPort.ValueInt64()
-		w.port = &v
-	}
-
-	if !m.TelnetEnabled.IsNull() && !m.TelnetEnabled.IsUnknown() {
-		v := m.TelnetEnabled.ValueBool()
-		w.telnet = &v
-	}
-
-	for key, set := range map[string]types.Set{"ssh_ciphers": m.Ciphers, "ssh_kex_algorithms": m.KexAlgorithms, "ssh_macs": m.MACs} {
-		if n := names(ctx, set, diags); n != nil {
-			w.lists[key] = n
+	for _, l := range algorithmLists {
+		if set := l.configured(m); kit.Known(set) {
+			w.lists[l.attribute] = kit.SetStrings(ctx, set, diags)
 		}
 	}
 
 	return w
 }
 
-func listOf(s dsmterminal.Settings, key string) []dsmterminal.Algorithm {
-	switch key {
-	case "ssh_ciphers":
-		return s.Ciphers
-	case "ssh_kex_algorithms":
-		return s.KexAlgorithms
-	default:
-		return s.MACs
-	}
-}
-
-// same reports whether have shows want; an unset want always does.
-func same[T comparable](want, have *T) bool { return want == nil || (have != nil && *have == *want) }
-
 // shows reports whether s shows every configured setting.
 func (w wanted) shows(s dsmterminal.Settings) bool {
-	if !same(w.ssh, s.SSHEnabled) || !same(w.port, s.SSHPort) || !same(w.telnet, s.TelnetEnabled) {
+	if kit.Differs(w.ssh, s.SSHEnabled) || kit.Differs(w.port, s.SSHPort) || kit.Differs(w.telnet, s.TelnetEnabled) {
 		return false
 	}
 
-	for key, names := range w.lists {
-		if !slices.Equal(dsmterminal.InUse(listOf(s, key)), names) {
+	for _, l := range algorithmLists {
+		if names, ok := w.lists[l.attribute]; ok && !slices.Equal(dsmterminal.InUse(l.current(s)), names) {
 			return false
 		}
 	}
@@ -255,44 +247,35 @@ func (w wanted) diff(cur dsmterminal.Settings) (dsmterminal.Write, bool, error) 
 
 	changed := false
 
-	if !same(w.ssh, cur.SSHEnabled) {
+	if kit.Differs(w.ssh, cur.SSHEnabled) {
 		out.SSHEnabled, changed = w.ssh, true
 	}
 
-	if !same(w.port, cur.SSHPort) {
+	if kit.Differs(w.port, cur.SSHPort) {
 		out.SSHPort, changed = w.port, true
 	}
 
-	if !same(w.telnet, cur.TelnetEnabled) {
+	if kit.Differs(w.telnet, cur.TelnetEnabled) {
 		out.TelnetEnabled, changed = w.telnet, true
 	}
 
-	for _, key := range []string{"ssh_ciphers", "ssh_kex_algorithms", "ssh_macs"} {
-		names, ok := w.lists[key]
+	for _, l := range algorithmLists {
+		names, ok := w.lists[l.attribute]
 		if !ok {
 			continue
 		}
 
-		known := dsmterminal.Names(listOf(cur, key))
+		known := dsmterminal.Names(l.current(cur))
 		for _, n := range names {
 			if !slices.Contains(known, n) {
-				return out, false, kit.Problemf("DSM's sshd does not know %q in %s; it knows %s", n, key, strings.Join(known, ", "))
+				return out, false, kit.Problemf("DSM's sshd does not know %q in %s; it knows %s", n, l.attribute, strings.Join(known, ", "))
 			}
 		}
 
-		if slices.Equal(dsmterminal.InUse(listOf(cur, key)), names) {
-			continue
-		}
+		if !slices.Equal(dsmterminal.InUse(l.current(cur)), names) {
+			l.write(&out, names)
 
-		changed = true
-
-		switch key {
-		case "ssh_ciphers":
-			out.Ciphers = names
-		case "ssh_kex_algorithms":
-			out.KexAlgorithms = names
-		default:
-			out.MACs = names
+			changed = true
 		}
 	}
 
@@ -315,8 +298,7 @@ func (r *terminalResource) apply(ctx context.Context, config terminalModel, stat
 		Write: func(ctx context.Context, cur dsmterminal.Settings) (bool, error) {
 			sets, err := w.write(cur)
 			if err != nil {
-				kit.AddError(diags, "Planning the DSM terminal settings", err)
-				return false, nil
+				return false, err
 			}
 
 			for _, s := range sets {

@@ -21,19 +21,8 @@ import (
 // wait for boot or shutdown, which no test causes: their scripts run only
 // through the action.
 
-// liveConfig is body with a provider block that opts in to script and root
-// tasks; the connection comes from the environment.
-func liveConfig(body string) string {
-	return `
-provider "synology" {
-  allow_script_tasks = true
-  allow_root_tasks   = true
-}
-` + body
-}
-
 func liveScheduled(body string) string {
-	return liveConfig("\nresource \"synology_task_scheduled_script\" \"test\" {\n" + body + "\n}\n")
+	return acctest.LiveConfig("\nresource \"synology_task_scheduled_script\" \"test\" {\n" + body + "\n}\n")
 }
 
 // liveID returns the id of the only scheduled task named name.
@@ -132,6 +121,23 @@ func TestAccTaskScheduledScript(t *testing.T) {
 				ResourceName:    scheduledAddr,
 				ImportState:     true,
 				ImportStateKind: resource.ImportBlockWithResourceIdentity,
+			},
+			{
+				// DSM would make a second task of the name; the provider refuses.
+				Config: liveScheduled(weeklyBody(name, me, "true", "")) +
+					"\nresource \"synology_task_scheduled_script\" \"twin\" {\n" + weeklyBody(name, me, "true", "") + "\n}\n",
+				ExpectError: regexp.MustCompile(`Scheduled task already exists`),
+			},
+			{
+				// Still the only task of the name.
+				Config: liveScheduled(weeklyBody(name, me, "true", "")),
+				Check: func(*terraform.State) error {
+					if got := liveID(t, c, name); got != id {
+						return fmt.Errorf("the task's id is %d, want %d", got, id)
+					}
+
+					return nil
+				},
 			},
 			{
 				Config: liveScheduled(scheduleBody(name, me, `    frequency = "daily"
@@ -288,7 +294,7 @@ func TestAccTaskTriggeredScript(t *testing.T) {
 	me := c.Username()
 
 	config := func(owner, script, more string) string {
-		return liveConfig(`
+		return acctest.LiveConfig(`
 resource "synology_task_triggered_script" "first" {
 ` + triggeredBody(a, me, "bootup", "true", "") + `
 }
@@ -439,7 +445,7 @@ func TestAccTaskRun(t *testing.T) {
 	me := c.Username()
 
 	config := func(script string) string {
-		return liveConfig(`
+		return acctest.LiveConfig(`
 resource "synology_task_scheduled_script" "test" {
 ` + weeklyBody(scheduled, me, script, "") + `
 }
@@ -476,12 +482,12 @@ resource "terraform_data" "trigger" {
 	ran := func(*terraform.State) error {
 		ctx := context.Background()
 
-		runs, err := dsmtask.ScheduledHistory(ctx, c, liveID(t, c, scheduled))
+		runs, err := dsmtask.ScheduledRuns(ctx, c, liveID(t, c, scheduled))
 		if err != nil || len(runs) != 1 || runs[0].Failed() || runs[0].Running() {
 			return fmt.Errorf("scheduled history = %+v, %v", runs, err)
 		}
 
-		results, err := dsmtask.TriggeredResults(ctx, c, triggered)
+		results, err := dsmtask.TriggeredRuns(ctx, c, triggered)
 		if err != nil || len(results) != 1 || results[0].Failed() || results[0].Running() {
 			return fmt.Errorf("triggered results = %+v, %v", results, err)
 		}

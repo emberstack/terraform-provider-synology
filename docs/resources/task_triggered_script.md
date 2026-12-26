@@ -3,18 +3,17 @@
 page_title: "synology_task_triggered_script Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A task that runs a user-defined script when DSM boots or shuts down (Control Panel > Task Scheduler > Create > Triggered Task > User-defined script). Creating and changing it needs allow_script_tasks in the provider configuration, and a task owned by root also allow_root_tasks. DSM keys such tasks by name and keeps no other id, so a task deleted and created again under the same name in DSM is taken for the same task. A task owned by uid 0 runs as root whatever name DSM shows with it. A triggered task that does not run a user-defined script is never imported, changed or deleted; forget one with a removed block (lifecycle { destroy = false }). Destroying deletes the task.
+  A task that runs a user-defined script when DSM boots or shuts down (Control Panel > Task Scheduler > Create > Triggered Task > User-defined script). DSM keys such tasks by name and keeps no other id, so a task deleted and created again under the same name in DSM is taken for the same task. A task DSM holds under uid 0 is shown as owned by root, whatever name DSM keeps with it. A triggered task that does not run a user-defined script is never imported, changed or deleted; forget one with a removed block (lifecycle { destroy = false }). Destroying deletes the task.
 ---
 
 # synology_task_triggered_script (Resource)
 
-A task that runs a user-defined script when DSM boots or shuts down (Control Panel > Task Scheduler > Create > Triggered Task > User-defined script). Creating and changing it needs `allow_script_tasks` in the provider configuration, and a task owned by `root` also `allow_root_tasks`. DSM keys such tasks by name and keeps no other id, so a task deleted and created again under the same name in DSM is taken for the same task. A task owned by uid 0 runs as root whatever name DSM shows with it. A triggered task that does not run a user-defined script is never imported, changed or deleted; forget one with a `removed` block (`lifecycle { destroy = false }`). Destroying deletes the task.
+A task that runs a user-defined script when DSM boots or shuts down (Control Panel > Task Scheduler > Create > Triggered Task > User-defined script). DSM keys such tasks by name and keeps no other id, so a task deleted and created again under the same name in DSM is taken for the same task. A task DSM holds under uid 0 is shown as owned by `root`, whatever name DSM keeps with it. A triggered task that does not run a user-defined script is never imported, changed or deleted; forget one with a `removed` block (`lifecycle { destroy = false }`). Destroying deletes the task.
 
 ## Example Usage
 
 ```terraform
-# Needs allow_script_tasks in the provider block; root-owned tasks also
-# allow_root_tasks.
+# Runs at every boot, as root.
 resource "synology_task_triggered_script" "mount_remote" {
   name   = "mount-remote"
   owner  = "root"
@@ -49,9 +48,9 @@ resource "synology_task_triggered_script" "flush" {
 
 ### Required
 
-- `event` (String) When the script runs: `bootup`, after DSM starts, or `shutdown`, while it stops. Changing it replaces the task, as DSM's UI does not change it either.
-- `name` (String) Task name, which DSM keys triggered tasks by: at most 128 characters, without `[` or `]`. Changing it replaces the task. Creating refuses a name a triggered task already has (import that task instead).
-- `owner` (String) The account the script runs as: a local user name, or `root`, in lower case, which needs `allow_root_tasks` and makes every write confirm the provider's password with DSM again. Changed in place.
+- `event` (String) The event that runs the script. DSM 7.4.1 offers `bootup`, after DSM starts, and `shutdown`, while it stops; it stores any other name unchecked. Changed in place, which DSM's UI does not offer.
+- `name` (String) Task name, which DSM keys triggered tasks by, without `][`, which separates the names in `depends_on_tasks`. Changing it replaces the task. Creating refuses a name a triggered task already has (import that task instead).
+- `owner` (String) The account the script runs as: a local user name, or `root`, in lower case, which makes every write confirm the provider's password with DSM again. Changed in place.
 
 ### Optional
 
@@ -60,8 +59,8 @@ resource "synology_task_triggered_script" "flush" {
 - `depends_on_tasks` (List of String) Names of triggered tasks of the same event that run before this one, in order. When such a task is deleted, DSM drops it from this list.
 - `enabled` (Boolean) Whether the event runs the task. Defaults to `true`.
 - `notification` (Attributes) Mail DSM sends after the task runs, through the mail server set in Control Panel > Notification > Email. Without the block DSM sends none. (see [below for nested schema](#nestedatt--notification))
-- `script` (String) The script DSM runs with its shell, as the task's owner; at most 8192 bytes. Exactly one of `script` and `script_wo` is required. It is kept in state and refreshed from DSM, so an edit made in DSM shows as a diff. DSM cannot store a triggered task's script that contains `%`; run such commands from a script file.
-- `script_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The script, write-only: never stored in state or plans, for a script that embeds a secret. It is sent on create and whenever `script_wo_version` changes, so an edit made in DSM is not detected.
+- `script` (String) The script DSM runs with its shell, as the task's owner. Exactly one of `script` and `script_wo` is required. It is kept in state and refreshed from DSM, so an edit made in DSM shows as a diff. DSM cannot store a triggered task's script that contains `%`; run such commands from a script file.
+- `script_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The script, write-only: the configured value is never stored in state or plans, for a script that embeds a secret. It is sent on create and whenever `script_wo_version` changes, so an edit made in DSM is not detected. Importing a task is the exception: it reads the script DSM holds into `script`, so that script is in the plan of the import, and in state until the next apply. Change a secret the script embeds after importing it.
 - `script_wo_version` (Number) Version of `script_wo`. Change it to send the script again. Required with `script_wo`.
 
 ### Read-Only
@@ -73,7 +72,7 @@ resource "synology_task_triggered_script" "flush" {
 
 Required:
 
-- `emails` (List of String) Addresses to notify; at least one, each without a comma or surrounding spaces.
+- `emails` (List of String) Addresses to notify, each without a comma or surrounding spaces. DSM also stores an empty list.
 
 Optional:
 

@@ -9,9 +9,11 @@ import (
 )
 
 // Universal Search (SYNO.Finder.*) and the Indexing Service
-// (SYNO.Core.MediaIndexing.*). Indexed folders must exist in File Station.
-// Universal Search answers 901 to an add of a folder it indexes and 502 to a
-// delete of one it does not.
+// (SYNO.Core.MediaIndexing.*). Universal Search indexes only folders that
+// exist in File Station; it answers 901 to an add of a folder it indexes and
+// 502 to a delete of one it does not. The Indexing Service stores any list of
+// folders and answers whether each exists. It keeps the schedule's days and
+// hours while its mode is always.
 
 type fakeSearchFolder struct {
 	Path       string `json:"path"`
@@ -215,6 +217,29 @@ func (f *Fake) AddMediaFolder(path, name string, isDefault bool, types ...string
 
 	s := f.search()
 	s.media = append(s.media, map[string]any{"path": path, "name": name, "default": isDefault, "types": t})
+}
+
+// ChangeMediaFolder changes one field of the indexed media folder with path; a
+// nil v leaves the field out of DSM's replies.
+func (f *Fake) ChangeMediaFolder(path, key string, v any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, m := range f.search().media {
+		if m["path"] != path {
+			continue
+		}
+
+		if v == nil {
+			delete(m, key)
+		} else {
+			m[key] = cloneJSON(v)
+		}
+
+		return
+	}
+
+	f.t.Errorf("dsmfake: %s is not an indexed media folder", path)
 }
 
 // MediaFolders returns the paths of the indexed media folders.

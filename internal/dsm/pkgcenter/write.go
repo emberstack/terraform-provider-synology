@@ -3,23 +3,24 @@ package pkgcenter
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 )
 
-// Feasibility checks DSM runs before an operation.
+// The feasibility checks DSM runs before an operation.
 const (
-	CheckInstall   = "install_check"
-	CheckStart     = "start_check"
-	CheckStop      = "stop_check"
-	CheckUninstall = "uninstall_check"
+	FeasibilityInstall   = "install_check"
+	FeasibilityStart     = "start_check"
+	FeasibilityStop      = "stop_check"
+	FeasibilityUninstall = "uninstall_check"
 )
 
-// Feasible asks DSM whether the operation check (CheckInstall, ...) may run
-// on ids. A refusal answers CodeNotFeasible.
+// Feasible asks DSM whether an operation may run on ids; check is
+// FeasibilityInstall or another of these. A refusal answers CodeNotFeasible.
 func Feasible(ctx context.Context, c *client.Client, check string, ids ...string) error {
-	return c.Call(ctx, MethodCheck, client.Params{"type": check, "packages": ids}, nil)
+	return c.Call(ctx, MethodFeasibility, client.Params{"type": check, "packages": ids}, nil)
 }
 
 // InstallError is an install DSM refused inside a successful reply: a
@@ -40,18 +41,18 @@ func (e *InstallError) Error() string {
 // SafeError marks the message as free of secrets.
 func (e *InstallError) SafeError() {}
 
-// Install starts installing the catalogue's package id on volume, the quick
-// way: DSM downloads and installs it by itself. It returns the task id to
-// follow with Status. run starts the package once installed.
-func Install(ctx context.Context, c *client.Client, id, volume string, run bool) (string, error) {
+// Install starts installing e on volume, the quick way: DSM downloads and
+// installs it by itself. It returns the task id to follow with Status. run
+// starts the package once installed.
+func Install(ctx context.Context, c *client.Client, e CatalogEntry, volume string, run bool) (string, error) {
 	var data dsm.Object
 
 	err := c.Call(ctx, MethodInstall, client.Params{
-		"name":              id,
+		"name":              e.ID,
 		"blqinst":           true,
 		"volume_path":       volume,
-		"is_syno":           true,
-		"beta":              false,
+		"is_syno":           e.FromSynology(),
+		"beta":              e.Beta,
 		"installrunpackage": run,
 	}, &data)
 	if err != nil {
@@ -64,7 +65,7 @@ func Install(ctx context.Context, c *client.Client, id, volume string, run bool)
 			code = int(*n)
 		}
 
-		return "", &InstallError{Package: id, Code: code}
+		return "", &InstallError{Package: e.ID, Code: code}
 	}
 
 	task := data.String("taskid")
@@ -75,25 +76,31 @@ func Install(ctx context.Context, c *client.Client, id, volume string, run bool)
 	return *task, nil
 }
 
-// Start starts the installed package p.
-func Start(ctx context.Context, c *client.Client, p Package) error {
-	apps := p.Apps()
-	if apps == nil {
-		apps = []string{}
+// untilDeadline is m allowed to take as long as ctx has left, when that is
+// longer than m's own timeout: DSM answers a start, stop or uninstall only when
+// it is done, and the caller decides how long that may take.
+func untilDeadline(ctx context.Context, m client.Method) client.Method {
+	if deadline, ok := ctx.Deadline(); ok {
+		m.Timeout = max(m.Timeout, time.Until(deadline))
 	}
 
-	return c.Call(ctx, MethodStart, client.Params{"id": p.ID, "dsm_apps": apps}, nil)
+	return m
+}
+
+// Start starts the installed package p.
+func Start(ctx context.Context, c *client.Client, p Package) error {
+	return c.Call(ctx, untilDeadline(ctx, MethodStart), client.Params{"id": p.ID, "dsm_apps": p.Apps()}, nil)
 }
 
 // Stop stops the installed package p.
 func Stop(ctx context.Context, c *client.Client, p Package) error {
-	return c.Call(ctx, MethodStop, client.Params{"id": p.ID}, nil)
+	return c.Call(ctx, untilDeadline(ctx, MethodStop), client.Params{"id": p.ID}, nil)
 }
 
 // Uninstall uninstalls the installed package p, as Package Center does for a
 // package without an uninstall wizard.
 func Uninstall(ctx context.Context, c *client.Client, p Package) error {
-	return c.Call(ctx, MethodUninstall, client.Params{"id": p.ID, "dsm_apps": p.DSMApps}, nil)
+	return c.Call(ctx, untilDeadline(ctx, MethodUninstall), client.Params{"id": p.ID, "dsm_apps": p.DSMApps}, nil)
 }
 
 // SettingsChange is a write of Package Center's settings. A nil
@@ -104,15 +111,17 @@ type SettingsChange struct {
 }
 
 // autoUpdateKeys are the keys Package Center's Auto-update tab sends for a
-// policy: enable_autoupdate, autoupdateall, autoupdateimportant.
+// policy: enable_autoupdate, autoupdateall, autoupdateimportant. Custom's are
+// the ones DSM reports it with; what else that write does was not recorded.
 var autoUpdateKeys = map[AutoUpdate][3]bool{
 	AutoUpdateOff:       {false, false, false},
 	AutoUpdateImportant: {true, false, true},
 	AutoUpdateAll:       {true, true, false},
+	AutoUpdateCustom:    {true, false, false},
 }
 
 // SetSettings sends the settings ch carries, and nothing else: never the
-// update channel, the email notifications or per-package policies.
+// update channel, the email notifications or per-package update choices.
 func SetSettings(ctx context.Context, c *client.Client, ch SettingsChange) error {
 	params := client.Params{}
 
@@ -123,7 +132,9 @@ func SetSettings(ctx context.Context, c *client.Client, ch SettingsChange) error
 	if ch.AutoUpdate != "" {
 		keys, ok := autoUpdateKeys[ch.AutoUpdate]
 		if !ok {
-			return fmt.Errorf("pkgcenter: the automatic-update policy %q cannot be written", ch.AutoUpdate)
+			return &client.RequestError{
+				API: MethodSetSettings.API, Method: MethodSetSettings.Name, What: fmt.Sprintf("unknown automatic-update policy %q", ch.AutoUpdate),
+			}
 		}
 
 		params["enable_autoupdate"], params["autoupdateall"], params["autoupdateimportant"] = keys[0], keys[1], keys[2]

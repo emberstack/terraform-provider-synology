@@ -23,37 +23,31 @@ const (
 // against: a package id cannot carry the write prefix.
 const AllowClass = "package"
 
-// Codes DSM answers on the Package Center APIs.
+// Codes DSM answers on the Package Center APIs. Unless a comment says a code
+// was seen, what it means is Package Center's UI text for it (see codes), and
+// no recording shows which call answers it.
 const (
-	// CodeSystem answers a call DSM failed for a reason of its own, such as
-	// Setting.Volume get while no default volume is set.
+	// CodeSystem was seen answering Setting.Volume get while no default
+	// volume is set.
 	CodeSystem = 4501
-	// CodeNoVolume answers an install while DSM has no volume Package Center
-	// can use. DSM 7.4.1 also answers it to every attempt to set a default
-	// volume on a Virtual DSM whose only volume packages are installed on.
-	CodeNoVolume = 4502
-	// CodeTimeout answers an operation DSM gave up waiting for.
-	CodeTimeout = 4507
-	// CodeBusy answers an operation while Package Center runs another.
-	CodeBusy = 4530
-	// CodeInstalled answers an install of a package that is installed.
+	// CodeNoVolume says DSM has no volume ready for packages. DSM 7.4.1 was
+	// seen answering it to every attempt to set a default volume on a Virtual
+	// DSM whose only volume packages are installed on.
+	CodeNoVolume  = 4502
+	CodeTimeout   = 4507
+	CodeBusy      = 4530
 	CodeInstalled = 4544
-	// CodeNotInstalled answers get, and the operations, for a package that
-	// is not installed.
+	// CodeNotInstalled was seen answering get for a package that is not
+	// installed. An uninstall of one succeeds instead.
 	CodeNotInstalled = 4545
-	// CodeDependents answers an operation that other packages depend on.
-	CodeDependents = 4552
+	CodeDependents   = 4552
 	// CodeNotFeasible answers feasibility_check when DSM refuses the
 	// operation (a hard check) or asks the user to confirm it (a soft one).
-	CodeNotFeasible = 4556
-	// CodeUninstallFailed answers an uninstall DSM could not finish.
-	CodeUninstallFailed = 4560
-	// CodeStartFailed and CodeStopFailed answer a start or stop the
-	// package's own script failed.
-	CodeStartFailed = 4580
-	CodeStopFailed  = 4581
-	// CodeDependenciesStopped answers a start of a package whose
-	// dependencies are not running.
+	// No recording tells the two apart.
+	CodeNotFeasible         = 4556
+	CodeUninstallFailed     = 4560
+	CodeStartFailed         = 4580
+	CodeStopFailed          = 4581
 	CodeDependenciesStopped = 4584
 )
 
@@ -116,43 +110,38 @@ func allowed(param string) []client.Check {
 	return []client.Check{{Param: param, Is: client.IsAllowed, Class: AllowClass}}
 }
 
-// Long operations answer only when DSM is done, or after a long while.
+// Long operations answer only when DSM is done, or after a long while. A start,
+// stop or uninstall may take longer still when its caller allows it
+// (untilDeadline).
 const (
-	installTimeout = 10 * time.Minute
-	actionTimeout  = 15 * time.Minute
-	queueTimeout   = 5 * time.Minute
+	installTimeout  = 10 * time.Minute
+	actionTimeout   = 15 * time.Minute
+	queueTimeout    = 5 * time.Minute
+	settingsTimeout = 5 * time.Minute
 )
 
 // The methods. Every call is a POST with JSON parameters.
-//
-// Package list v2 answers every installed package with the additional fields
-// asked for, and a total. Server list v2 answers Synology's catalogue
-// ({packages, beta_packages, categories, banners}), which DSM fetches from
-// Synology. Installation get_queue answers the packages an install brings,
-// dependencies first; check v2 answers whether Package Center is busy and the
-// volumes it can install on. install with blqinst answers a task id, and
-// DSM then downloads and installs the package by itself; status answers
-// {finished} for a task, also an unknown one. Package get_queue answers the
-// steps an operation on installed packages takes, which may touch other
-// packages. feasibility_check answers success or CodeNotFeasible; it is
-// treated as a write (guarded, never re-sent) because it was never seen to
-// be harmless. Control start and stop and Uninstallation uninstall answer
-// when DSM is done. Eula check answers {has_eula, content, content_hash}.
-// Setting get answers Package Center's settings; set stores the keys it is
-// sent, keeps the others, and answers enable_dsm, enable_email and
-// update_channel back ("stable" even while get reports update_channel true).
-// Package Center sends an automatic-update policy's three keys together; with
-// enable_autoupdate false, DSM keeps autoupdateimportant as it was.
 var (
+	// MethodList v2 answers every installed package with the additional
+	// fields asked for, and a total.
 	MethodList = client.Method{
 		API: apiPackage, Name: "list", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes,
 		KeyedShapes: []string{"packages.additional.dependent_packages"},
 	}
-	MethodSteps = client.Method{API: apiPackage, Name: "get_queue", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes, Timeout: queueTimeout}
-	MethodCheck = client.Method{
+	// MethodOperationQueue answers the steps an operation on installed
+	// packages takes, which may touch other packages.
+	MethodOperationQueue = client.Method{
+		API: apiPackage, Name: "get_queue", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes, Timeout: queueTimeout,
+	}
+	// MethodFeasibility answers success or CodeNotFeasible. It is treated as a
+	// write (guarded, never sent again) because it was never seen to be
+	// harmless.
+	MethodFeasibility = client.Method{
 		API: apiPackage, Name: "feasibility_check", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
 		Checks: []client.Check{{Param: "packages", At: "[]", Is: client.IsAllowed, Class: AllowClass}},
 	}
+	// MethodCatalog v2 answers Synology's catalogue ({packages,
+	// beta_packages, categories, banners}), which DSM fetches from Synology.
 	MethodCatalog = client.Method{
 		API: apiServer, Name: "list", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes,
 		KeyedShapes: []string{
@@ -160,24 +149,53 @@ var (
 			"beta_packages.deppkgs", "beta_packages.conflictpkgs", "beta_packages.breakpkgs", "beta_packages.replacepkgs", "beta_packages.replaceforcepkgs",
 		},
 	}
-	MethodInstallQueue = client.Method{API: apiInstallation, Name: "get_queue", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes, Timeout: queueTimeout}
-	MethodInstallCheck = client.Method{API: apiInstallation, Name: "check", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
-	MethodInstall      = client.Method{
+	// MethodInstallQueue answers the packages an install brings, dependencies
+	// first.
+	MethodInstallQueue = client.Method{
+		API: apiInstallation, Name: "get_queue", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes, Timeout: queueTimeout,
+	}
+	// MethodInstallEnvironment v2 answers whether Package Center is busy and
+	// the volumes it can install on.
+	MethodInstallEnvironment = client.Method{API: apiInstallation, Name: "check", Versions: []int{2}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
+	// MethodInstall with blqinst answers a task id; DSM then downloads and
+	// installs the package by itself.
+	MethodInstall = client.Method{
 		API: apiInstallation, Name: "install", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
 		Checks: allowed("name"), Timeout: installTimeout,
 	}
-	MethodStatus    = client.Method{API: apiInstallation, Name: "status", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
-	MethodStart     = client.Method{API: apiControl, Name: "start", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes, Checks: allowed("id"), Timeout: actionTimeout}
-	MethodStop      = client.Method{API: apiControl, Name: "stop", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes, Checks: allowed("id"), Timeout: actionTimeout}
-	MethodUninstall = client.Method{API: apiUninstall, Name: "uninstall", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes, Checks: allowed("id"), Timeout: actionTimeout}
-	MethodEula      = client.Method{API: apiEula, Name: "check", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
+	// MethodStatus answers {finished} for a task, also an unknown one.
+	MethodStatus = client.Method{API: apiInstallation, Name: "status", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
+	// MethodStart, MethodStop and MethodUninstall answer when DSM is done.
+	MethodStart = client.Method{
+		API: apiControl, Name: "start", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
+		Checks: allowed("id"), Timeout: actionTimeout,
+	}
+	MethodStop = client.Method{
+		API: apiControl, Name: "stop", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
+		Checks: allowed("id"), Timeout: actionTimeout,
+	}
+	MethodUninstall = client.Method{
+		API: apiUninstall, Name: "uninstall", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
+		Checks: allowed("id"), Timeout: actionTimeout,
+	}
+	// MethodEula answers {has_eula, content, content_hash}.
+	MethodEula = client.Method{API: apiEula, Name: "check", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
 
-	MethodSettings    = client.Method{API: apiSetting, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
-	MethodSetSettings = client.Method{API: apiSetting, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes, Settings: true, Timeout: queueTimeout}
+	// MethodSettings answers Package Center's settings.
+	MethodSettings = client.Method{API: apiSetting, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: codes}
+	// MethodSetSettings stores the keys it is sent, keeps the others, and
+	// answers enable_dsm, enable_email and update_channel back ("stable" even
+	// while get reports update_channel true). Package Center sends an
+	// automatic-update policy's three keys together; with enable_autoupdate
+	// false, DSM keeps autoupdateimportant as it was.
+	MethodSetSettings = client.Method{
+		API: apiSetting, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: codes,
+		Settings: true, Timeout: settingsTimeout,
+	}
 )
 
 // Methods lists every method the family calls.
 var Methods = []client.Method{
-	MethodList, MethodSteps, MethodCheck, MethodCatalog, MethodInstallQueue, MethodInstallCheck, MethodInstall, MethodStatus,
+	MethodList, MethodOperationQueue, MethodFeasibility, MethodCatalog, MethodInstallQueue, MethodInstallEnvironment, MethodInstall, MethodStatus,
 	MethodStart, MethodStop, MethodUninstall, MethodEula, MethodSettings, MethodSetSettings,
 }

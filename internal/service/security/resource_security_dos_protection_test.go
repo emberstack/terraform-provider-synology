@@ -24,7 +24,7 @@ func dosOn(f *dsmfake.Fake, adapter string, want bool) resource.TestCheckFunc {
 	}
 }
 
-func TestDoSProtectionLifecycle(t *testing.T) {
+func TestSecurityDoSProtectionLifecycle(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -76,7 +76,7 @@ func TestDoSProtectionLifecycle(t *testing.T) {
 }
 
 // The write carries every interface, as the Control Panel's does.
-func TestDoSProtectionWritesEveryInterface(t *testing.T) {
+func TestSecurityDoSProtectionWritesEveryInterface(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -90,27 +90,33 @@ func TestDoSProtectionWritesEveryInterface(t *testing.T) {
 	})
 }
 
-func TestDoSProtectionUnknownInterface(t *testing.T) {
+func TestSecurityDoSProtectionRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{{
-			Config:      config(f, "synology_security_dos_protection", "  adapters = { wlan9 = true }\n"),
-			ExpectError: regexp.MustCompile(`DSM\s+has\s+no\s+network\s+interface\s+"wlan9";\s+it\s+has\s+"eth0",\s+"pppoe"`),
-		}},
+		Steps: []resource.TestStep{
+			{
+				Config:      config(f, "synology_security_dos_protection", "  adapters = { wlan9 = true }\n"),
+				ExpectError: regexp.MustCompile(`DSM\s+has\s+no\s+network\s+interface\s+"wlan9";\s+it\s+has\s+"eth0",\s+"pppoe"`),
+			},
+			{
+				Config:      config(f, "synology_security_dos_protection", "  adapters = { eth0 = null }\n"),
+				ExpectError: regexp.MustCompile(`"eth0"\s+is\s+null`),
+			},
+		},
 	})
 
 	if n := f.Calls(dosAPI + ".set"); n != 0 {
-		t.Errorf("%d set calls; an unknown interface writes nothing", n)
+		t.Errorf("%d set calls; refusals write nothing", n)
 	}
 }
 
 // An empty map manages no interface: state shows none, also after a refresh,
 // and nothing is written.
-func TestDoSProtectionEmptyMap(t *testing.T) {
+func TestSecurityDoSProtectionEmptyMap(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)

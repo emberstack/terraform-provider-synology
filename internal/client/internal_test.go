@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
@@ -93,9 +96,9 @@ func TestReservedParamsRejected(t *testing.T) {
 
 func TestResolveFailsClosed(t *testing.T) {
 	f := dsmfake.New(t)
-	f.APIs["SYNO.Test.Traversal"] = dsmfake.API{Path: "../escape.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"}
-	f.APIs["SYNO.Test.Old"] = dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 2, RequestFormat: "JSON"}
-	f.APIs["SYNO.Test.Raw"] = dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1}
+	f.SetAPI("SYNO.Test.Traversal", dsmfake.API{Path: "../escape.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"})
+	f.SetAPI("SYNO.Test.Old", dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 2, RequestFormat: "JSON"})
+	f.SetAPI("SYNO.Test.Raw", dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1})
 
 	c, err := New(Config{Endpoint: f.URL(), InsecureSkipVerify: true})
 	if err != nil {
@@ -163,6 +166,36 @@ func TestShapeOfMergesArrayElements(t *testing.T) {
 	}
 }
 
+// An object that is null in another item, or in another recording, keeps its
+// keys and is marked nullable, in either order.
+func TestMergeShapesNullableObject(t *testing.T) {
+	const want = `[{"a":{"?":"null","ip":"string","n":"number"}}]`
+
+	for _, in := range []string{
+		`[{"a":null},{"a":{"ip":"x"}},{"a":{"n":1}}]`,
+		`[{"a":{"ip":"x"}},{"a":null},{"a":{"n":1}}]`,
+		`[{"a":{"ip":"x"}},{"a":{"n":1}},{"a":null},{"a":null}]`,
+	} {
+		var v any
+		if err := json.Unmarshal([]byte(in), &v); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, _ := json.Marshal(shapeOf(v)); string(got) != want {
+			t.Errorf("shapeOf(%s) = %s, want %s", in, got, want)
+		}
+	}
+
+	keyed := collapseKeys(map[string]any{NullableKey: "null", "net-1": map[string]any{"ip": "string"}}, "")
+	if got, _ := json.Marshal(keyed); string(got) != `{"*":{"ip":"string"},"?":"null"}` {
+		t.Errorf("collapseKeys of a nullable object = %s", got)
+	}
+
+	if got := mergeShapes(map[string]any{"a": "string"}, "string"); got != "mixed" {
+		t.Errorf("an object merged with a string = %v, want mixed", got)
+	}
+}
+
 // Objects keyed by ids record as one "*" key holding the merge of their
 // values, also below arrays; other paths and empty objects stay as they are.
 func TestCollapseKeys(t *testing.T) {
@@ -191,8 +224,8 @@ func TestOutcomeUnknown(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"sent transport failure", &TransportError{Cause: "reset", Sent: true}, true},
-		{"unsent transport failure", &TransportError{Cause: "connect"}, false},
+		{"sent transport failure", &TransportError{Cause: CauseReset, Sent: true}, true},
+		{"unsent transport failure", &TransportError{Cause: CauseConnect}, false},
 		{"crash page", &CrashError{StatusCode: 500}, true},
 		{"unexpected reply", &UnexpectedReplyError{What: "x"}, true},
 		{"server error", &HTTPError{StatusCode: 502}, true},
@@ -204,13 +237,98 @@ func TestOutcomeUnknown(t *testing.T) {
 		{"family code", &APIError{Code: 3206}, false},
 		{"write guard", &RequestError{What: "write guard"}, false},
 		{"sign-in", &AuthError{Code: 400}, false},
-		{"sign-in before a write", &NotSentError{Err: &TransportError{Cause: "reset", Sent: true}}, false},
+		{"sign-in before a write", &NotSentError{Err: &TransportError{Cause: CauseReset, Sent: true}}, false},
 		{"nil", nil, false},
 	}
 
 	for _, tc := range cases {
 		if got := OutcomeUnknown(tc.err); got != tc.want {
 			t.Errorf("%s: OutcomeUnknown = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTransient(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"timeout", &TransportError{Cause: CauseTimeout}, true},
+		{"connection reset", &TransportError{Cause: CauseReset, Sent: true}, true},
+		{"cannot connect", &TransportError{Cause: CauseConnect}, true},
+		{"unknown authority", &TransportError{Cause: CauseUnknownAuthority}, false},
+		{"pin mismatch", &TransportError{Cause: CausePinMismatch}, false},
+		{"not TLS", &TransportError{Cause: CauseNotTLS}, false},
+		{"canceled", &TransportError{Cause: CauseCanceled}, false},
+		{"crash page", &CrashError{StatusCode: 502}, true},
+		{"server error", &HTTPError{StatusCode: 503}, true},
+		{"client error", &HTTPError{StatusCode: 400}, false},
+		{"redirect", &HTTPError{StatusCode: 307, Redirect: true}, false},
+		{"busy", &APIError{Code: 117}, true},
+		{"session lost", &APIError{Code: 119}, true},
+		{"permission denied", &APIError{Code: 105}, false},
+		{"unexpected reply", &UnexpectedReplyError{}, false},
+		{"unsupported API", &NotSentError{Err: &UnsupportedAPIError{}}, false},
+		{"other request format", &NotSentError{Err: &FormatMismatchError{}}, false},
+		{"rejected sign-in", &NotSentError{Err: &AuthError{Code: 400}}, false},
+		{"session dropped too often", &NotSentError{Err: &SessionLostError{}}, false},
+		{"no credentials", &NotSentError{Err: &ConfigError{}}, false},
+		{"sign-in timed out", &NotSentError{Err: &TransportError{Cause: CauseTimeout}}, true},
+		{"API list or sign-in busy", &NotSentError{Err: &APIError{Code: 117}}, true},
+		// A write whose password confirmation was busy: transient, although
+		// the write was never sent. Callers ask Transient about reads only.
+		{"wrapped busy confirmation", &NotSentError{Err: fmt.Errorf("confirming the password: %w", &APIError{Code: 117})}, true},
+		{"nil", nil, false},
+	}
+
+	for _, tc := range cases {
+		if got := Transient(tc.err); got != tc.want {
+			t.Errorf("%s: Transient = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An error that wraps a safe one may add text of its own, so it is not safe.
+func TestIsSafe(t *testing.T) {
+	safe := &APIError{Code: 105}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"client error", safe, true},
+		{"not sent", &NotSentError{Err: safe}, true},
+		{"foreign error", errors.New("https://user:pw@nas.example.com"), false},
+		{"foreign error not sent", &NotSentError{Err: errors.New("x")}, false},
+		{"wrapped client error", fmt.Errorf("reading: %w", safe), false},
+		{"joined client error", errors.Join(safe), false},
+		{"nil", nil, false},
+	} {
+		if got := IsSafe(tc.err); got != tc.want {
+			t.Errorf("%s: IsSafe = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Text DSM put in its API list stays out of the errors about it.
+func TestAPIListTextStaysOutOfErrors(t *testing.T) {
+	const canary = "canary-7d1e"
+
+	f := dsmfake.New(t)
+	f.SetAPI("SYNO.Test.Path", dsmfake.API{Path: canary, MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"})
+	f.SetAPI("SYNO.Test.Format", dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: canary})
+
+	c, err := New(Config{Endpoint: f.URL(), InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, api := range []string{"SYNO.Test.Path", "SYNO.Test.Format"} {
+		_, _, err := c.resolve(context.Background(), Method{API: api, Name: "get", Versions: []int{1}, Format: FormatJSON})
+		if err == nil || strings.Contains(err.Error(), canary) {
+			t.Errorf("%s: error = %v, want one without DSM's text", api, err)
 		}
 	}
 }
@@ -230,5 +348,53 @@ func TestNestedSecretIsRefused(t *testing.T) {
 
 	if got, err := encodeValue(FormatJSON, NewSecret("real")); err != nil || got != `"real"` {
 		t.Errorf("a top-level Secret encoded as %s, %v", got, err)
+	}
+}
+
+// Close takes the client off the registry in the same step as it forgets the
+// session: were there a gap, a sign-in in it would register the client and then
+// lose that registration, and CloseAll would leave its session open.
+func TestCloseForgetsTheClientWithItsSession(t *testing.T) {
+	f := dsmfake.New(t)
+
+	c, err := New(Config{Endpoint: f.URL(), Username: f.Username, Password: NewSecret(f.Password), InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.ensureSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Holds Close up where it takes the client off the registry.
+	registry.mu.Lock()
+
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close(context.Background()) }()
+
+	gap := false
+
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline) && !gap; time.Sleep(time.Millisecond) {
+		if c.sess.mu.TryLock() {
+			gap = c.sess.current.sid.IsZero()
+			c.sess.mu.Unlock()
+		}
+	}
+
+	registry.mu.Unlock()
+
+	if err := <-closed; err != nil {
+		t.Errorf("Close: %v", err)
+	}
+
+	if gap {
+		t.Error("the session was gone while the client was still registered, and a sign-in could start")
+	}
+
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+
+	if _, ok := registry.clients[c]; ok {
+		t.Error("a closed client is still registered")
 	}
 }

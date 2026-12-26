@@ -11,15 +11,15 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*interfacesDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*ddnsInterfacesDataSource)(nil)
 
 // NewDDNSInterfacesDataSource returns the synology_ddns_interfaces data
 // source.
 func NewDDNSInterfacesDataSource() datasource.DataSource {
-	return &interfacesDataSource{}
+	return &ddnsInterfacesDataSource{}
 }
 
-type interfacesDataSource struct {
+type ddnsInterfacesDataSource struct {
 	data *kit.ProviderData
 }
 
@@ -33,11 +33,11 @@ type interfaceModel struct {
 	IPv6 []types.String `tfsdk:"ipv6"`
 }
 
-func (d *interfacesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *ddnsInterfacesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_ddns_interfaces"
 }
 
-func (d *interfacesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *ddnsInterfacesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "DSM's network interfaces and their addresses, as the DDNS settings offer them.",
 		Attributes: map[string]schema.Attribute{
@@ -56,13 +56,13 @@ func (d *interfacesDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 	}
 }
 
-func (d *interfacesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *ddnsInterfacesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *interfacesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *ddnsInterfacesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	interfaces, err := dsmddns.Interfaces(ctx, d.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM's network interfaces", err)

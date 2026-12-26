@@ -8,6 +8,8 @@
     "auth_type",
     "iqn",
     "method",
+    "mutual_password",
+    "mutual_user",
     "name",
     "password",
     "user",

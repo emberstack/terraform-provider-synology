@@ -27,7 +27,7 @@ func contract(t *testing.T, c *client.Client, token string) {
 		t.Errorf("roles = %v, %v; want %v", roles, err, delegation.KnownRoles)
 	}
 
-	if err := user.Create(ctx, c, u, client.NewSecret("Tf#9Aa"+token+token), "", ""); err != nil {
+	if err := user.Create(ctx, c, u, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

@@ -23,19 +23,19 @@ import (
 )
 
 var (
-	_ resource.ResourceWithConfigure      = (*alertResource)(nil)
-	_ resource.ResourceWithIdentity       = (*alertResource)(nil)
-	_ resource.ResourceWithImportState    = (*alertResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*alertResource)(nil)
+	_ resource.ResourceWithConfigure      = (*securityAdvisorAlertResource)(nil)
+	_ resource.ResourceWithIdentity       = (*securityAdvisorAlertResource)(nil)
+	_ resource.ResourceWithImportState    = (*securityAdvisorAlertResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*securityAdvisorAlertResource)(nil)
 )
 
 // NewSecurityAdvisorAlertResource returns the
 // synology_security_advisor_alert resource.
 func NewSecurityAdvisorAlertResource() resource.Resource {
-	return &alertResource{}
+	return &securityAdvisorAlertResource{}
 }
 
-type alertResource struct {
+type securityAdvisorAlertResource struct {
 	data *kit.ProviderData
 }
 
@@ -46,11 +46,11 @@ type alertModel struct {
 	Thresholds types.Map    `tfsdk:"thresholds"`
 }
 
-func (r *alertResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *securityAdvisorAlertResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_security_advisor_alert"
 }
 
-func (r *alertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *securityAdvisorAlertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The thresholds of one of Security Advisor's real-time checks, such as the brute-force check " +
 			"(`brute_force_attack`, `BruteForceAttack`), which alerts after `thresh_fails` failed sign-ins within " +
@@ -73,7 +73,7 @@ func (r *alertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"thresholds": schema.MapAttribute{
-				Description: "The check's thresholds by DSM's name, such as `thresh_fails` and `thresh_minutes`, each at least 1. " +
+				Description: "The check's thresholds by DSM's name, such as `thresh_fails` and `thresh_minutes`; none may be negative. " +
 					"Every name must be one the check has. Left unset, it shows every threshold; empty, it manages none.",
 				ElementType:   types.Int64Type,
 				Optional:      true,
@@ -84,7 +84,7 @@ func (r *alertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	}
 }
 
-func (r *alertResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *securityAdvisorAlertResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"analyzer": identityschema.StringAttribute{Description: "The check's analyzer.", RequiredForImport: true},
@@ -93,24 +93,13 @@ func (r *alertResource) IdentitySchema(_ context.Context, _ resource.IdentitySch
 	}
 }
 
-func (r *alertResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *securityAdvisorAlertResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func int64Map(ctx context.Context, m types.Map, diags *diag.Diagnostics) (map[string]int64, bool) {
-	if !known(m) {
-		return nil, false
-	}
-
-	out := map[string]int64{}
-	diags.Append(m.ElementsAs(ctx, &out, false)...)
-
-	return out, true
-}
-
-func (r *alertResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *securityAdvisorAlertResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var m alertModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -121,16 +110,18 @@ func (r *alertResource) ValidateConfig(ctx context.Context, req resource.Validat
 		name string
 		v    types.String
 	}{{"analyzer", m.Analyzer}, {"label", m.Label}} {
-		if known(a.v) && (a.v.ValueString() == "" || strings.Contains(a.v.ValueString(), "/")) {
+		if kit.Known(a.v) && (a.v.ValueString() == "" || strings.Contains(a.v.ValueString(), "/")) {
 			resp.Diagnostics.AddAttributeError(path.Root(a.name), "Invalid "+a.name, a.name+" must be DSM's name for the check, without a slash.")
 		}
 	}
 
-	if values, ok := int64Map(ctx, m.Thresholds, &resp.Diagnostics); ok {
-		for _, k := range slices.Sorted(maps.Keys(values)) {
-			if values[k] < 1 {
-				resp.Diagnostics.AddAttributeError(path.Root("thresholds").AtMapKey(k), "Invalid threshold", "Each threshold must be at least 1.")
-			}
+	checkMapValues(&resp.Diagnostics, "thresholds", m.Thresholds, "a number")
+
+	values := m.Thresholds.Elements()
+
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if n, ok := values[k].(types.Int64); ok && kit.Known(n) && n.ValueInt64() < 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("thresholds").AtMapKey(k), "Invalid threshold", "A threshold must not be negative.")
 		}
 	}
 }
@@ -138,17 +129,7 @@ func (r *alertResource) ValidateConfig(ctx context.Context, req resource.Validat
 // findCheck reads the check list of the baseline in force and returns the
 // check analyzer/label with its thresholds.
 func findCheck(ctx context.Context, c *client.Client, analyzer, label string) (dsmsecurity.CheckItem, error) {
-	a, err := dsmsecurity.GetAdvisor(ctx, c)
-	if err != nil {
-		return dsmsecurity.CheckItem{}, err
-	}
-
-	baseline := "custom"
-	if a.Baseline != nil && *a.Baseline != "" {
-		baseline = *a.Baseline
-	}
-
-	items, err := dsmsecurity.Checklist(ctx, c, baseline)
+	items, err := dsmsecurity.CurrentChecklist(ctx, c)
 	if err != nil {
 		return dsmsecurity.CheckItem{}, err
 	}
@@ -169,23 +150,15 @@ func findCheck(ctx context.Context, c *client.Client, analyzer, label string) (d
 		analyzer, label, strings.Join(quoteAll(withThresholds), ", "))
 }
 
-// toState shows the thresholds in keys, or every threshold without filter, as
-// after an import.
-func (r *alertResource) toState(ctx context.Context, analyzer, label string, item dsmsecurity.CheckItem, filter bool, keys []string,
-	diags *diag.Diagnostics,
-) alertModel {
-	shown := map[string]int64{}
-
-	for k, v := range item.Config {
-		if !filter || slices.Contains(keys, k) {
-			shown[k] = v
-		}
+// alertState is item as state, with the thresholds in managed, or every one
+// when managed is nil.
+func alertState(ctx context.Context, item dsmsecurity.CheckItem, managed map[string]int64, diags *diag.Diagnostics) alertModel {
+	return alertModel{
+		ID:         types.StringValue(item.Analyzer + "/" + item.Label),
+		Analyzer:   types.StringValue(item.Analyzer),
+		Label:      types.StringValue(item.Label),
+		Thresholds: managedMap(ctx, types.Int64Type, item.Config, managed, diags),
 	}
-
-	m, d := types.MapValueFrom(ctx, types.Int64Type, shown)
-	diags.Append(d...)
-
-	return alertModel{ID: types.StringValue(analyzer + "/" + label), Analyzer: types.StringValue(analyzer), Label: types.StringValue(label), Thresholds: m}
 }
 
 func setAlertIdentity(ctx context.Context, identity *tfsdk.ResourceIdentity, analyzer, label string, diags *diag.Diagnostics) {
@@ -197,8 +170,8 @@ func setAlertIdentity(ctx context.Context, identity *tfsdk.ResourceIdentity, ana
 	diags.Append(identity.SetAttribute(ctx, path.Root("label"), types.StringValue(label))...)
 }
 
-func (r *alertResource) apply(ctx context.Context, config alertModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
-	want, configured := int64Map(ctx, config.Thresholds, diags)
+func (r *securityAdvisorAlertResource) apply(ctx context.Context, config alertModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+	want := mapValues[int64](ctx, config.Thresholds, diags)
 	if diags.HasError() {
 		return
 	}
@@ -211,51 +184,39 @@ func (r *alertResource) apply(ctx context.Context, config alertModel, state *tfs
 		Budget: r.data.Budget(readBackBudget),
 		Lock:   func() func() { return dsm.Serialize(c, advisorGroup) },
 		Read:   func(ctx context.Context) (dsmsecurity.CheckItem, error) { return findCheck(ctx, c, analyzer, label) },
-		Write: func(ctx context.Context, cur dsmsecurity.CheckItem) (bool, error) {
-			changed := false
+		Check: func(_ context.Context, current dsmsecurity.CheckItem, diags *diag.Diagnostics) {
+			has := slices.Sorted(maps.Keys(current.Config))
 
 			for _, k := range slices.Sorted(maps.Keys(want)) {
-				have, ok := cur.Config[k]
-				if !ok {
+				if _, ok := current.Config[k]; !ok {
 					diags.AddAttributeError(path.Root("thresholds").AtMapKey(k), "No such threshold",
-						"The check "+analyzer+"/"+label+" has the thresholds "+strings.Join(quoteAll(slices.Sorted(maps.Keys(cur.Config))), ", ")+".")
-
-					return false, nil
+						"The check "+analyzer+"/"+label+" has the thresholds "+strings.Join(quoteAll(has), ", ")+".")
 				}
-
-				changed = changed || have != want[k]
 			}
-
-			if !changed {
+		},
+		Write: func(ctx context.Context, current dsmsecurity.CheckItem) (bool, error) {
+			if mapShows(current.Config, want) {
 				return false, nil
 			}
 
 			// The Control Panel sends every threshold of the check.
-			all := maps.Clone(cur.Config)
+			all := maps.Clone(current.Config)
 			maps.Copy(all, want)
 
 			return true, dsmsecurity.SetAlert(ctx, c, analyzer, label, all)
 		},
-		Shows: func(item dsmsecurity.CheckItem) bool {
-			for k, v := range want {
-				if have, ok := item.Config[k]; !ok || have != v {
-					return false
-				}
-			}
-
-			return true
-		},
+		Shows: func(item dsmsecurity.CheckItem) bool { return mapShows(item.Config, want) },
 	})
 	if !ok {
 		return
 	}
 
-	m := r.toState(ctx, analyzer, label, item, configured, slices.Sorted(maps.Keys(want)), diags)
+	m := alertState(ctx, item, want, diags)
 	diags.Append(state.Set(ctx, &m)...)
 	setAlertIdentity(ctx, identity, analyzer, label, diags)
 }
 
-func (r *alertResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *securityAdvisorAlertResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var config alertModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -266,7 +227,7 @@ func (r *alertResource) Create(ctx context.Context, req resource.CreateRequest, 
 	r.apply(ctx, config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
-func (r *alertResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *securityAdvisorAlertResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var prior alertModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
@@ -283,14 +244,12 @@ func (r *alertResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 
 	// After an import every threshold shows; afterwards the ones in state.
-	have, ok := int64Map(ctx, prior.Thresholds, &resp.Diagnostics)
-
-	m := r.toState(ctx, analyzer, label, item, ok, slices.Sorted(maps.Keys(have)), &resp.Diagnostics)
+	m := alertState(ctx, item, mapValues[int64](ctx, prior.Thresholds, &resp.Diagnostics), &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	setAlertIdentity(ctx, resp.Identity, analyzer, label, &resp.Diagnostics)
 }
 
-func (r *alertResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *securityAdvisorAlertResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var config alertModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -302,11 +261,12 @@ func (r *alertResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	r.apply(ctx, config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
-func (r *alertResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
+func (r *securityAdvisorAlertResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
+}
 
 // ImportState takes `<analyzer>/<label>`, or the identity. Read fills in the
 // thresholds; nothing is written.
-func (r *alertResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *securityAdvisorAlertResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	analyzer, label, ok := strings.Cut(req.ID, "/")
 
 	if req.ID == "" && req.Identity != nil {

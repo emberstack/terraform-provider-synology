@@ -15,9 +15,12 @@ const (
 	OwnerGroup = "local_group"
 )
 
+// ProtocolFileStation is File Station's name in Protocols.
+const ProtocolFileStation = "FileStation"
+
 // The services DSM 7.4.1 limits: File Station, FTP (FTP, FTPS and SFTP) and
 // rsync (Network Backup).
-var Protocols = []string{"FileStation", "FTP", "NetworkBackup"}
+var Protocols = []string{ProtocolFileStation, "FTP", "NetworkBackup"}
 
 // The policies. PolicyNone is what DSM reports for a principal whose limit
 // was never set; once set, a limit can be disabled but never returns to it.
@@ -178,6 +181,12 @@ func Set(ctx context.Context, c *client.Client, l Limit) error {
 type Service struct {
 	Policy   string
 	Schedule string
+}
+
+// LockProtocol serialises changes to a service's switch, from the read that
+// decides them to the read-back, until the returned function is called.
+func LockProtocol(c *client.Client, protocol string) (unlock func()) {
+	return dsm.Serialize(c, protocolAPI+":"+protocol)
 }
 
 // ProtocolGet reads a service's switch.

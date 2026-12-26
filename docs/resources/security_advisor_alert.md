@@ -34,7 +34,7 @@ resource "synology_security_advisor_alert" "brute_force" {
 
 ### Optional
 
-- `thresholds` (Map of Number) The check's thresholds by DSM's name, such as `thresh_fails` and `thresh_minutes`, each at least 1. Every name must be one the check has. Left unset, it shows every threshold; empty, it manages none.
+- `thresholds` (Map of Number) The check's thresholds by DSM's name, such as `thresh_fails` and `thresh_minutes`; none may be negative. Every name must be one the check has. Left unset, it shows every threshold; empty, it manages none.
 
 ### Read-Only
 

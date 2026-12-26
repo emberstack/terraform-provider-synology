@@ -44,7 +44,7 @@ func (d *apiInfoDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 		Description: "Lists the Web APIs DSM exposes, with their CGI path and supported versions. Needs no credentials, so it also checks the endpoint and TLS settings.",
 		Attributes: map[string]schema.Attribute{
 			"names": schema.ListAttribute{
-				Description: "API names to look up, such as `SYNO.API.Auth`. Omit to list every API.",
+				Description: "API names to look up, such as `SYNO.API.Auth`. Omit to list every API; an empty list returns none.",
 				ElementType: types.StringType,
 				Optional:    true,
 			},
@@ -102,6 +102,11 @@ func (d *apiInfoDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM API info", err)
 		return
+	}
+
+	// The client lists every API for no names; an empty list asks for none.
+	if !state.Names.IsNull() && len(names) == 0 {
+		clear(infos)
 	}
 
 	elems := make(map[string]attr.Value, len(infos))

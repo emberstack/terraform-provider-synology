@@ -3,12 +3,12 @@
 page_title: "synology_iscsi_target Resource - Synology DSM"
 subcategory: ""
 description: |-
-  An iSCSI target (SAN Manager > iSCSI), with its CHAP authentication and the LUNs it presents. Creating refuses a target name that exists (import it instead); renaming is refused. CHAP passwords are write-only: they are sent on create and whenever their version changes, and never stored. A target an initiator is connected to is not deleted. DSM reuses a deleted target's id for the next one, so a target replaced outside Terraform under the same name may go unnoticed.
+  An iSCSI target (SAN Manager > iSCSI), with its CHAP authentication and the LUNs it presents. Creating refuses a target name that exists (import it instead); renaming is refused. CHAP passwords are write-only and never stored: one is sent on create, when its user is turned on, and whenever its version changes. DSM reuses a deleted target's id for the next one, so a target replaced outside Terraform under the same name may go unnoticed.
 ---
 
 # synology_iscsi_target (Resource)
 
-An iSCSI target (SAN Manager > iSCSI), with its CHAP authentication and the LUNs it presents. Creating refuses a target name that exists (import it instead); renaming is refused. CHAP passwords are write-only: they are sent on create and whenever their version changes, and never stored. A target an initiator is connected to is not deleted. DSM reuses a deleted target's id for the next one, so a target replaced outside Terraform under the same name may go unnoticed.
+An iSCSI target (SAN Manager > iSCSI), with its CHAP authentication and the LUNs it presents. Creating refuses a target name that exists (import it instead); renaming is refused. CHAP passwords are write-only and never stored: one is sent on create, when its user is turned on, and whenever its version changes. DSM reuses a deleted target's id for the next one, so a target replaced outside Terraform under the same name may go unnoticed.
 
 ## Example Usage
 
@@ -38,20 +38,20 @@ resource "synology_iscsi_target" "hypervisors" {
 
 ### Required
 
-- `iqn` (String) The target's iSCSI Qualified Name, unique on DSM, up to 128 characters, such as `iqn.2000-01.com.example:storage.lun1`. Required: DSM's own default embeds the host name.
+- `iqn` (String) The target's iSCSI Qualified Name, such as `iqn.2000-01.com.example:storage.lun1`. DSM refuses one another target has when it creates a target, but not when it changes one: keep it unique. Required: DSM's own default embeds the host name.
 - `name` (String) Target name, unique on DSM. Changing it is refused; rename it in SAN Manager and import it.
 
 ### Optional
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `chap_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) CHAP password, write-only, 12 to 16 characters. Sent on create and when `chap_password_wo_version` changes.
+- `chap_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) CHAP password, write-only. SAN Manager and many initiators want 12 to 16 characters. DSM accepts a shorter or longer one, but the provider never reads it back, so it cannot confirm that DSM stored it whole. Sent on create, when CHAP is turned on (also after it was turned off in DSM) and when `chap_password_wo_version` changes.
 - `chap_password_wo_version` (Number) Version of `chap_password_wo`. Change it to send the password again.
-- `chap_user` (String) CHAP user name, up to 64 characters; initiators must authenticate with it. Unset, the target takes no authentication. Turning CHAP on needs `chap_password_wo` with a new `chap_password_wo_version`.
+- `chap_user` (String) CHAP user name, up to 63 bytes; initiators must authenticate with it. Unset, the target takes no authentication. Turning CHAP on needs `chap_password_wo`.
 - `lun_uuids` (Set of String) UUIDs of the LUNs the target presents, such as `synology_iscsi_lun.data.uuid`. Unset, the mapping is not managed: it shows what DSM has, and a plan that updates the target shows it as unknown and the apply never writes it. An empty set presents none. Set, it is authoritative: an apply that finds the mapping changed in DSM since the plan stops.
-- `mutual_chap_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Mutual CHAP password, write-only, 12 to 16 characters, different from `chap_password_wo`. Sent on create and when `mutual_chap_password_wo_version` changes.
+- `mutual_chap_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Mutual CHAP password, write-only; many initiators want it to differ from `chap_password_wo`. As with that password, the provider cannot confirm that DSM stored it whole. Sent on create, when mutual CHAP is turned on (also after it was turned off in DSM) and when `mutual_chap_password_wo_version` changes.
 - `mutual_chap_password_wo_version` (Number) Version of `mutual_chap_password_wo`. Change it to send the password again.
-- `mutual_chap_user` (String) Mutual CHAP user name, up to 64 characters: the target authenticates to initiators with it. Needs `chap_user`.
+- `mutual_chap_user` (String) Mutual CHAP user name, up to 63 bytes: the target authenticates to initiators with it. Needs `chap_user`, and turning it on needs `mutual_chap_password_wo`.
 
 ### Read-Only
 

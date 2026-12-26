@@ -33,7 +33,7 @@ func NewFileStationCloudInitResource() resource.Resource {
 }
 
 type fileStationCloudInitResource struct {
-	data *kit.ProviderData
+	imageResource
 }
 
 type fileStationCloudInitResourceModel struct {
@@ -102,19 +102,10 @@ func (r *fileStationCloudInitResource) Schema(_ context.Context, _ resource.Sche
 			"provider builds the image itself, deterministically: the same input always gives the same bytes, so `md5` is known at " +
 			"plan time and a change outside Terraform shows as a diff. Creating refuses a file that already exists (import it " +
 			"instead); changing `path` renames or moves the file in place. Importing reads the image's digest only, so the next " +
-			"plan updates it in place, and uploads nothing when DSM's image already matches. Images up to 16 MiB.",
+			"plan updates it in place, and uploads nothing when DSM's image already matches. Images up to 16 MiB. " +
+			moveLimits("image", "with its configured content"),
 		Attributes: attrs,
 	}
-}
-
-func (r *fileStationCloudInitResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
-	imageIdentitySchema(resp)
-}
-
-func (r *fileStationCloudInitResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	data, diags := kit.ProviderDataFrom(req.ProviderData)
-	resp.Diagnostics.Append(diags...)
-	r.data = data
 }
 
 func (r *fileStationCloudInitResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -126,33 +117,36 @@ func (r *fileStationCloudInitResource) ValidateConfig(ctx context.Context, req r
 
 	checkPath(config.Path, &resp.Diagnostics)
 
-	hasPlain, hasWO := !config.UserData.IsNull(), !config.UserDataWO.IsNull()
-
+	// A value that is not known yet can still turn out null: it conflicts with
+	// nothing, and may be the one that is set.
 	switch {
-	case hasPlain && hasWO:
+	case kit.Known(config.UserData) && kit.Known(config.UserDataWO):
 		resp.Diagnostics.AddAttributeError(path.Root("user_data"), "Conflicting user data", "Set user_data or user_data_wo, not both.")
-	case !hasPlain && !hasWO:
+	case config.UserData.IsNull() && config.UserDataWO.IsNull():
 		resp.Diagnostics.AddAttributeError(path.Root("user_data"), "Missing user data", "Set user_data, or user_data_wo with user_data_wo_version.")
-	case hasWO && config.UserDataWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("user_data_wo_version"), "Missing user_data_wo_version",
-			"user_data_wo is never stored, so the provider sends it only when user_data_wo_version changes. Set it, for example to 1.")
-	case !hasWO && !config.UserDataWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("user_data_wo_version"), "user_data_wo_version without user_data_wo",
-			"user_data_wo_version only applies to user_data_wo.")
 	}
+
+	kit.CheckSecretVersion("user_data_wo", config.UserDataWO, config.UserDataWOVersion, &resp.Diagnostics)
 }
 
-// build returns the seed image for m, with write-only user data read from
-// config, and whether every input is known.
-func (r *fileStationCloudInitResource) build(ctx context.Context, config tfsdk.Config, m fileStationCloudInitResourceModel, diags *diag.Diagnostics) ([]byte, bool) {
+// build returns the seed image for m, once every input is known, with
+// write-only user data read from config.
+func (r *fileStationCloudInitResource) build(ctx context.Context, config tfsdk.Config, m fileStationCloudInitResourceModel, diags *diag.Diagnostics) imageContent {
+	// Whether the user data is write-only is not known yet.
+	if m.UserDataWOVersion.IsUnknown() {
+		return imageContent{}
+	}
+
+	content := imageContent{writeOnly: m.writeOnly()}
+
 	userData := m.UserData
-	if m.writeOnly() {
+	if content.writeOnly {
 		userData = writeOnlyValue(ctx, config, "user_data_wo", diags)
 	}
 
 	for _, v := range []types.String{userData, m.MetaData, m.NetworkConfig, m.VendorData} {
 		if v.IsUnknown() {
-			return nil, false
+			return content
 		}
 	}
 
@@ -171,11 +165,13 @@ func (r *fileStationCloudInitResource) build(ctx context.Context, config tfsdk.C
 
 	img, err := iso.Build(cloudInitLabel, files)
 	if err != nil {
-		diags.AddError("Cannot build the image", err.Error())
-		return nil, false
+		kit.AddError(diags, "Cannot build the image", err)
+		return content
 	}
 
-	return img, true
+	content.bytes, content.known = img, true
+
+	return content
 }
 
 func (r *fileStationCloudInitResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -196,29 +192,28 @@ func (r *fileStationCloudInitResource) ModifyPlan(ctx context.Context, req resou
 		return
 	}
 
-	img, known := r.build(ctx, req.Config, plan, &resp.Diagnostics)
+	content := r.build(ctx, req.Config, plan, &resp.Diagnostics)
 
 	var prior *imageModel
-	resend := true
 
 	if state != nil {
 		prior = &state.imageModel
-		resend = plan.resends(*state)
+		content.resend = plan.resends(*state)
 	}
 
-	planImage(&plan.imageModel, prior, img, known, plan.writeOnly(), resend, &resp.Diagnostics)
+	planImage(&plan.imageModel, prior, content, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 }
 
 func (r *fileStationCloudInitResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan fileStationCloudInitResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	img, _ := r.build(ctx, req.Config, plan, &resp.Diagnostics)
+	content := r.build(ctx, req.Config, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if createImage(ctx, r.data.Client, &plan.imageModel, img, plan.writeOnly(), &resp.Diagnostics) {
+	if createImage(ctx, r.data.Client, &plan.imageModel, content, &resp.Diagnostics) {
 		plan.UserDataWO = types.StringNull()
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		setImageIdentity(ctx, resp.Identity, plan.Path, &resp.Diagnostics)
@@ -234,7 +229,7 @@ func (r *fileStationCloudInitResource) Read(ctx context.Context, req resource.Re
 
 	setImageIdentity(ctx, resp.Identity, state.Path, &resp.Diagnostics)
 
-	if readImage(ctx, r.data.Client, &state.imageModel, state.writeOnly(), func() { resp.State.RemoveResource(ctx) }, &resp.Diagnostics) {
+	if readImage(ctx, r.data.Client, &state.imageModel, imageContent{writeOnly: state.writeOnly()}, func() { resp.State.RemoveResource(ctx) }, &resp.Diagnostics) {
 		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 	}
 }
@@ -243,7 +238,7 @@ func (r *fileStationCloudInitResource) Update(ctx context.Context, req resource.
 	var plan, state fileStationCloudInitResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	img, _ := r.build(ctx, req.Config, plan, &resp.Diagnostics)
+	content := r.build(ctx, req.Config, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -257,24 +252,10 @@ func (r *fileStationCloudInitResource) Update(ctx context.Context, req resource.
 		setImageIdentity(ctx, resp.Identity, m.Path, &resp.Diagnostics)
 	}
 
-	resend := plan.resends(state)
-	if updateImage(ctx, r.data, &plan.imageModel, &state.imageModel, img, plan.writeOnly(), resend, saved, &resp.Diagnostics) {
+	content.resend = plan.resends(state)
+	if updateImage(ctx, r.data, &plan.imageModel, &state.imageModel, content, saved, &resp.Diagnostics) {
 		plan.UserDataWO = types.StringNull()
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		setImageIdentity(ctx, resp.Identity, plan.Path, &resp.Diagnostics)
 	}
-}
-
-func (r *fileStationCloudInitResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state fileStationCloudInitResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteFile(ctx, r.data, state.Path.ValueString(), state.CreatedTime, &resp.Diagnostics)
-}
-
-func (r *fileStationCloudInitResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	importPath(ctx, req, resp)
 }

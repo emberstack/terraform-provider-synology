@@ -4,9 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -20,19 +17,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmiscsi "github.com/emberstack/terraform-provider-synology/internal/dsm/iscsi"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
 const targetKind = "iSCSI target"
 
-// Limits DSM's iSCSI Manager puts on a target's fields.
-const (
-	maxIQN      = 128
-	maxCHAPUser = 64
-	minSecret   = 12
-	maxSecret   = 16
-)
+// maxCHAPUser is the longest CHAP user name DSM keeps, in bytes: it cuts a
+// longer one.
+const maxCHAPUser = 63
 
 var (
 	_ resource.ResourceWithConfigure      = (*iscsiTargetResource)(nil)
@@ -72,10 +66,9 @@ func (r *iscsiTargetResource) Metadata(_ context.Context, req resource.MetadataR
 func (r *iscsiTargetResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An iSCSI target (SAN Manager > iSCSI), with its CHAP authentication and the LUNs it presents. Creating refuses " +
-			"a target name that exists (import it instead); renaming is refused. CHAP passwords are write-only: they are sent on " +
-			"create and whenever their version changes, and never stored. A target an initiator is connected to is not deleted. " +
-			"DSM reuses a deleted target's id for the next one, so a target replaced outside Terraform under the same name may go " +
-			"unnoticed.",
+			"a target name that exists (import it instead); renaming is refused. CHAP passwords are write-only and never stored: " +
+			"one is sent on create, when its user is turned on, and whenever its version changes. DSM reuses a deleted target's " +
+			"id for the next one, so a target replaced outside Terraform under the same name may go unnoticed.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The target name.",
@@ -87,32 +80,37 @@ func (r *iscsiTargetResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Required:    true,
 			},
 			"iqn": schema.StringAttribute{
-				Description: "The target's iSCSI Qualified Name, unique on DSM, up to 128 characters, such as " +
-					"`iqn.2000-01.com.example:storage.lun1`. Required: DSM's own default embeds the host name.",
+				Description: "The target's iSCSI Qualified Name, such as `iqn.2000-01.com.example:storage.lun1`. " +
+					"DSM refuses one another target has when it creates a target, but not when it changes one: keep it unique. " +
+					"Required: DSM's own default embeds the host name.",
 				Required: true,
 			},
 			"chap_user": schema.StringAttribute{
-				Description: "CHAP user name, up to 64 characters; initiators must authenticate with it. Unset, the target takes no " +
-					"authentication. Turning CHAP on needs `chap_password_wo` with a new `chap_password_wo_version`.",
+				Description: "CHAP user name, up to 63 bytes; initiators must authenticate with it. Unset, the target takes no " +
+					"authentication. Turning CHAP on needs `chap_password_wo`.",
 				Optional: true,
 			},
 			"chap_password_wo": schema.StringAttribute{
-				Description: "CHAP password, write-only, 12 to 16 characters. Sent on create and when `chap_password_wo_version` changes.",
-				Optional:    true,
-				WriteOnly:   true,
-				Sensitive:   true,
+				Description: "CHAP password, write-only. SAN Manager and many initiators want 12 to 16 characters. DSM accepts a shorter or " +
+					"longer one, but the provider never reads it back, so it cannot confirm that DSM stored it whole. Sent on create, when " +
+					"CHAP is turned on (also after it was turned off in DSM) and when `chap_password_wo_version` changes.",
+				Optional:  true,
+				WriteOnly: true,
+				Sensitive: true,
 			},
 			"chap_password_wo_version": schema.Int64Attribute{
 				Description: "Version of `chap_password_wo`. Change it to send the password again.",
 				Optional:    true,
 			},
 			"mutual_chap_user": schema.StringAttribute{
-				Description: "Mutual CHAP user name, up to 64 characters: the target authenticates to initiators with it. Needs `chap_user`.",
-				Optional:    true,
+				Description: "Mutual CHAP user name, up to 63 bytes: the target authenticates to initiators with it. Needs `chap_user`, " +
+					"and turning it on needs `mutual_chap_password_wo`.",
+				Optional: true,
 			},
 			"mutual_chap_password_wo": schema.StringAttribute{
-				Description: "Mutual CHAP password, write-only, 12 to 16 characters, different from `chap_password_wo`. Sent on " +
-					"create and when `mutual_chap_password_wo_version` changes.",
+				Description: "Mutual CHAP password, write-only; many initiators want it to differ from `chap_password_wo`. As with that " +
+					"password, the provider cannot confirm that DSM stored it whole. Sent on create, when mutual CHAP is turned on (also " +
+					"after it was turned off in DSM) and when `mutual_chap_password_wo_version` changes.",
 				Optional:  true,
 				WriteOnly: true,
 				Sensitive: true,
@@ -154,8 +152,6 @@ func (r *iscsiTargetResource) Configure(_ context.Context, req resource.Configur
 	r.data = data
 }
 
-func known(v types.String) bool { return !v.IsNull() && !v.IsUnknown() }
-
 func (r *iscsiTargetResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config iscsiTargetResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -163,21 +159,18 @@ func (r *iscsiTargetResource) ValidateConfig(ctx context.Context, req resource.V
 		return
 	}
 
-	if v := config.IQN; known(v) {
-		s := v.ValueString()
-		if s == "" || utf8.RuneCountInString(s) > maxIQN || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
-			resp.Diagnostics.AddAttributeError(path.Root("iqn"), "Invalid IQN",
-				fmt.Sprintf("Set iqn to an iSCSI name of at most %d characters without spaces, such as iqn.2000-01.com.example:storage.", maxIQN))
-		}
+	if v := config.IQN; kit.Known(v) && v.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("iqn"), "Invalid IQN",
+			"Set iqn to an iSCSI name, such as iqn.2000-01.com.example:storage.")
 	}
 
 	for _, u := range []struct {
 		at string
 		v  types.String
 	}{{"chap_user", config.CHAPUser}, {"mutual_chap_user", config.MutualCHAPUser}} {
-		if known(u.v) && (u.v.ValueString() == "" || utf8.RuneCountInString(u.v.ValueString()) > maxCHAPUser) {
+		if kit.Known(u.v) && (u.v.ValueString() == "" || len(u.v.ValueString()) > maxCHAPUser) {
 			resp.Diagnostics.AddAttributeError(path.Root(u.at), "Invalid CHAP user name",
-				fmt.Sprintf("A CHAP user name has 1 to %d characters.", maxCHAPUser))
+				fmt.Sprintf("A CHAP user name has 1 to %d bytes.", maxCHAPUser))
 		}
 	}
 
@@ -187,47 +180,57 @@ func (r *iscsiTargetResource) ValidateConfig(ctx context.Context, req resource.V
 	}
 
 	for _, s := range []struct {
-		user, password, version string
-		u, p                    types.String
-		v                       types.Int64
+		user, password string
+		u, p           types.String
+		v              types.Int64
 	}{
-		{"chap_user", "chap_password_wo", "chap_password_wo_version", config.CHAPUser, config.CHAPPasswordWO, config.CHAPPasswordWOVersion},
-		{"mutual_chap_user", "mutual_chap_password_wo", "mutual_chap_password_wo_version", config.MutualCHAPUser, config.MutualCHAPPasswordWO, config.MutualCHAPPasswordWOVersion},
+		{"chap_user", "chap_password_wo", config.CHAPUser, config.CHAPPasswordWO, config.CHAPPasswordWOVersion},
+		{"mutual_chap_user", "mutual_chap_password_wo", config.MutualCHAPUser, config.MutualCHAPPasswordWO, config.MutualCHAPPasswordWOVersion},
 	} {
-		switch {
-		case !s.p.IsNull() && s.v.IsNull():
-			resp.Diagnostics.AddAttributeError(path.Root(s.version), "Missing "+s.version,
-				"Set "+s.version+" together with "+s.password+", and change it whenever the password should be sent again.")
-		case s.p.IsNull() && !s.v.IsNull() && !s.v.IsUnknown():
-			resp.Diagnostics.AddAttributeError(path.Root(s.version), s.version+" without "+s.password,
-				s.version+" only means something together with "+s.password+".")
-		case !s.p.IsNull() && s.u.IsNull():
+		kit.CheckSecretVersion(s.password, s.p, s.v, &resp.Diagnostics)
+
+		if kit.Known(s.p) && s.u.IsNull() {
 			resp.Diagnostics.AddAttributeError(path.Root(s.password), s.password+" without "+s.user,
 				"A CHAP password belongs to a CHAP user name: set "+s.user+" too.")
 		}
 
-		if known(s.p) {
-			if n := utf8.RuneCountInString(s.p.ValueString()); n < minSecret || n > maxSecret {
-				resp.Diagnostics.AddAttributeError(path.Root(s.password), "Invalid CHAP password",
-					fmt.Sprintf("A CHAP password has %d to %d characters, as initiators require.", minSecret, maxSecret))
-			}
+		// DSM refuses to create a target with a CHAP user and no password
+		// (18990708).
+		if kit.Known(s.p) && s.p.ValueString() == "" {
+			resp.Diagnostics.AddAttributeError(path.Root(s.password), "Invalid CHAP password", s.password+" must not be empty.")
 		}
-	}
-
-	if known(config.CHAPPasswordWO) && known(config.MutualCHAPPasswordWO) && config.CHAPPasswordWO.ValueString() == config.MutualCHAPPasswordWO.ValueString() {
-		resp.Diagnostics.AddAttributeError(path.Root("mutual_chap_password_wo"), "Mutual CHAP password repeats the CHAP password",
-			"The mutual CHAP password must differ from the CHAP password.")
 	}
 }
 
-// versionChanged reports a known, non-null version that differs from the one
-// in state, or any version on create.
-func versionChanged(plan, state types.Int64, creating bool) bool {
-	if plan.IsNull() || plan.IsUnknown() {
-		return false
+// turnedOn reports a CHAP user the plan has and the state has not.
+func turnedOn(plan, state types.String) bool {
+	return !plan.IsNull() && state.IsNull()
+}
+
+// requirePasswords refuses to turn on a CHAP user whose password the
+// configuration does not set: DSM may hold none. state is the zero model
+// before a create. ModifyPlan runs it with every value known, also at apply;
+// Create and Update repeat it so that no write relies on that.
+func requirePasswords(plan, config, state iscsiTargetResourceModel, diags *diag.Diagnostics) bool {
+	complete := true
+
+	for _, u := range []struct {
+		password    string
+		plan, state types.String
+		secret      types.String
+	}{
+		{"chap_password_wo", plan.CHAPUser, state.CHAPUser, config.CHAPPasswordWO},
+		{"mutual_chap_password_wo", plan.MutualCHAPUser, state.MutualCHAPUser, config.MutualCHAPPasswordWO},
+	} {
+		if turnedOn(u.plan, u.state) && !u.secret.IsUnknown() && u.secret.ValueString() == "" {
+			diags.AddAttributeError(path.Root(u.password), "A CHAP password is needed",
+				fmt.Sprintf("Turning this CHAP user on needs %s with its %s_version, so DSM gets a password with it.", u.password, u.password))
+
+			complete = false
+		}
 	}
 
-	return creating || state.IsNull() || state.ValueInt64() != plan.ValueInt64()
+	return complete
 }
 
 func (r *iscsiTargetResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -262,49 +265,45 @@ func (r *iscsiTargetResource) ModifyPlan(ctx context.Context, req resource.Modif
 				"Rename it in SAN Manager and import it under the new name, or declare a new resource.", state.Name.ValueString(), plan.Name.ValueString()))
 	}
 
-	// A user turned on needs a password sent with it: DSM may hold none.
-	for _, s := range []struct {
-		password, version   string
-		planUser, stateUser types.String
-		p                   types.String
-		planV, stateV       types.Int64
-	}{
-		{"chap_password_wo", "chap_password_wo_version", plan.CHAPUser, state.CHAPUser, config.CHAPPasswordWO, plan.CHAPPasswordWOVersion, state.CHAPPasswordWOVersion},
-		{"mutual_chap_password_wo", "mutual_chap_password_wo_version", plan.MutualCHAPUser, state.MutualCHAPUser, config.MutualCHAPPasswordWO, plan.MutualCHAPPasswordWOVersion, state.MutualCHAPPasswordWOVersion},
-	} {
-		turnedOn := !s.planUser.IsNull() && (creating || s.stateUser.IsNull())
-		sends := versionChanged(s.planV, s.stateV, creating)
+	requirePasswords(plan, config, state, &resp.Diagnostics)
 
-		switch {
-		case s.planV.IsUnknown():
-			// Known at apply; ValidateConfig pairs it with the password.
-		case turnedOn && !sends:
-			resp.Diagnostics.AddAttributeError(path.Root(s.password), "A CHAP password is needed",
-				fmt.Sprintf("Turning this CHAP user on needs %s with a new %s, so DSM gets a password with it.", s.password, s.version))
-		case sends && s.p.IsNull():
+	for _, s := range []struct {
+		password, version string
+		secret            types.String
+		plan, state       types.Int64
+	}{
+		{"chap_password_wo", "chap_password_wo_version", config.CHAPPasswordWO, plan.CHAPPasswordWOVersion, state.CHAPPasswordWOVersion},
+		{"mutual_chap_password_wo", "mutual_chap_password_wo_version", config.MutualCHAPPasswordWO, plan.MutualCHAPPasswordWOVersion, state.MutualCHAPPasswordWOVersion},
+	} {
+		if s.secret.IsNull() && kit.SecretRotates(s.plan, s.state) {
 			resp.Diagnostics.AddAttributeError(path.Root(s.password), s.version+" changed, but "+s.password+" is not set",
 				"Set "+s.password+" to the new password, or restore "+s.version+".")
 		}
 	}
 }
 
-// chapFrom builds the authentication a write sends: the configured users,
-// and the passwords whose version changes.
-func chapFrom(plan, config, state iscsiTargetResourceModel, creating bool) dsmiscsi.CHAP {
-	var auth dsmiscsi.CHAP
+// chapFrom builds the authentication a write sends: the configured users, and
+// the password of each one that is turned on or whose version changes. state
+// is the zero model before a create.
+func chapFrom(plan, config, state iscsiTargetResourceModel) dsmiscsi.CHAP {
+	auth := dsmiscsi.CHAP{AuthType: dsmiscsi.AuthNone}
 
-	if !plan.CHAPUser.IsNull() {
-		auth.AuthType, auth.User = 1, plan.CHAPUser.ValueString()
-		if versionChanged(plan.CHAPPasswordWOVersion, state.CHAPPasswordWOVersion, creating) {
-			auth.Password = client.NewSecret(config.CHAPPasswordWO.ValueString())
-		}
+	if plan.CHAPUser.IsNull() {
+		return auth
 	}
 
-	if !plan.CHAPUser.IsNull() && !plan.MutualCHAPUser.IsNull() {
-		auth.AuthType, auth.MutualUser = 2, plan.MutualCHAPUser.ValueString()
-		if versionChanged(plan.MutualCHAPPasswordWOVersion, state.MutualCHAPPasswordWOVersion, creating) {
-			auth.MutualPassword = client.NewSecret(config.MutualCHAPPasswordWO.ValueString())
-		}
+	auth.AuthType, auth.User = dsmiscsi.AuthCHAP, plan.CHAPUser.ValueString()
+	if turnedOn(plan.CHAPUser, state.CHAPUser) || kit.SecretRotates(plan.CHAPPasswordWOVersion, state.CHAPPasswordWOVersion) {
+		auth.Password = client.NewSecret(config.CHAPPasswordWO.ValueString())
+	}
+
+	if plan.MutualCHAPUser.IsNull() {
+		return auth
+	}
+
+	auth.AuthType, auth.MutualUser = dsmiscsi.AuthMutualCHAP, plan.MutualCHAPUser.ValueString()
+	if turnedOn(plan.MutualCHAPUser, state.MutualCHAPUser) || kit.SecretRotates(plan.MutualCHAPPasswordWOVersion, state.MutualCHAPPasswordWOVersion) {
+		auth.MutualPassword = client.NewSecret(config.MutualCHAPPasswordWO.ValueString())
 	}
 
 	return auth
@@ -313,42 +312,53 @@ func chapFrom(plan, config, state iscsiTargetResourceModel, creating bool) dsmis
 // targetMatches reports whether DSM's target has the configured IQN and
 // users.
 func targetMatches(t dsmiscsi.Target, iqn string, auth dsmiscsi.CHAP) bool {
-	if deref(t.IQN) != iqn || t.AuthType == nil || *t.AuthType != auth.AuthType {
+	if dsm.Deref(t.IQN) != iqn || t.AuthType == nil || *t.AuthType != auth.AuthType {
 		return false
 	}
 
-	return (auth.AuthType < 1 || deref(t.User) == auth.User) && (auth.AuthType < 2 || deref(t.MutualUser) == auth.MutualUser)
+	return (auth.AuthType == dsmiscsi.AuthNone || dsm.Deref(t.CHAPUser()) == auth.User) &&
+		(auth.AuthType != dsmiscsi.AuthMutualCHAP || dsm.Deref(t.MutualCHAPUser()) == auth.MutualUser)
 }
 
-// wantedLUNs returns the configured LUN set, or nil when it is not managed.
-func wantedLUNs(ctx context.Context, plan iscsiTargetResourceModel, diags *diag.Diagnostics) []string {
-	if plan.LUNUUIDs.IsNull() || plan.LUNUUIDs.IsUnknown() {
-		return nil
+// managedLUNs returns the LUNs lun_uuids holds, sorted, and whether it manages
+// the mapping: unset or unknown, it does not.
+func managedLUNs(ctx context.Context, lunUUIDs types.Set, diags *diag.Diagnostics) (luns []string, managed bool) {
+	if !kit.Known(lunUUIDs) {
+		return nil, false
 	}
 
-	luns := []string{}
-	diags.Append(plan.LUNUUIDs.ElementsAs(ctx, &luns, false)...)
+	diags.Append(lunUUIDs.ElementsAs(ctx, &luns, false)...)
 	slices.Sort(luns)
 
-	return luns
+	return luns, true
 }
 
-// checkLUNs refuses LUN uuids DSM does not list. Listing also registers every
-// LUN with the write guard, the ones an unmap removes included, so it runs
-// whenever the mapping is managed, also for an empty set.
-func (r *iscsiTargetResource) checkLUNs(ctx context.Context, luns []string, diags *diag.Diagnostics) bool {
-	if luns == nil {
-		return true
-	}
-
+// listedLUNs returns the uuids of the LUNs DSM lists and is not deleting.
+// Listing also registers every LUN with the write guard, the ones an unmap
+// removes included, so it runs whenever the mapping is managed, also for an
+// empty set.
+func (r *iscsiTargetResource) listedLUNs(ctx context.Context, diags *diag.Diagnostics) ([]string, bool) {
 	all, err := dsmiscsi.ListLUNs(ctx, r.data.Client)
 	if err != nil {
 		kit.AddError(diags, "Reading DSM iSCSI LUNs", err)
-		return false
+		return nil, false
 	}
 
+	listed := make([]string, 0, len(all))
+
+	for _, l := range all {
+		if !l.Deleting() {
+			listed = append(listed, l.UUID)
+		}
+	}
+
+	return listed, true
+}
+
+// checkLUNs refuses LUN uuids that are not among the listed ones.
+func checkLUNs(luns, listed []string, diags *diag.Diagnostics) bool {
 	for _, uuid := range luns {
-		if !slices.ContainsFunc(all, func(l dsmiscsi.LUN) bool { return l.UUID == uuid && !l.Deleting() }) {
+		if !slices.Contains(listed, uuid) {
 			diags.AddAttributeError(path.Root("lun_uuids"), "No such iSCSI LUN",
 				fmt.Sprintf("DSM lists no iSCSI LUN with UUID %q.", uuid))
 		}
@@ -357,9 +367,21 @@ func (r *iscsiTargetResource) checkLUNs(ctx context.Context, luns []string, diag
 	return !diags.HasError()
 }
 
-// mapLUNs maps and unmaps so the target presents want. It reports the first
-// write error.
-func mapLUNs(ctx context.Context, c *client.Client, t dsmiscsi.Target, want []string) error {
+// sameLUNs reports whether two sorted mappings agree on the listed LUNs. A LUN
+// deleted since one of them was read does not count: when one apply removes or
+// replaces a LUN and updates its target, Terraform deletes the LUN first, and
+// the mapping goes with it.
+func sameLUNs(a, b, listed []string) bool {
+	present := func(luns []string) []string {
+		return slices.DeleteFunc(slices.Clone(luns), func(uuid string) bool { return !slices.Contains(listed, uuid) })
+	}
+
+	return slices.Equal(present(a), present(b))
+}
+
+// reconcileMapping unmaps and maps LUNs until the target presents exactly
+// want. It returns the first write error.
+func reconcileMapping(ctx context.Context, c *client.Client, t dsmiscsi.Target, want []string) error {
 	var add, remove []string
 
 	for _, uuid := range want {
@@ -375,13 +397,13 @@ func mapLUNs(ctx context.Context, c *client.Client, t dsmiscsi.Target, want []st
 	}
 
 	if len(remove) > 0 {
-		if err := dsmiscsi.UnmapLUNs(ctx, c, t, remove); err != nil {
+		if err := dsmiscsi.UnmapLUNs(ctx, c, t.ID, remove); err != nil {
 			return err
 		}
 	}
 
 	if len(add) > 0 {
-		return dsmiscsi.MapLUNs(ctx, c, t, add)
+		return dsmiscsi.MapLUNs(ctx, c, t.ID, add)
 	}
 
 	return nil
@@ -395,13 +417,16 @@ func (r *iscsiTargetResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	if !requirePasswords(plan, config, iscsiTargetResourceModel{}, &resp.Diagnostics) {
+		return
+	}
+
 	c := r.data.Client
 	name, iqn := plan.Name.ValueString(), plan.IQN.ValueString()
-	auth := chapFrom(plan, config, iscsiTargetResourceModel{}, true)
-	luns := wantedLUNs(ctx, plan, &resp.Diagnostics)
+	auth := chapFrom(plan, config, iscsiTargetResourceModel{})
 
-	if (auth.AuthType >= 1 && auth.Password.IsZero()) || (auth.AuthType == 2 && auth.MutualPassword.IsZero()) {
-		resp.Diagnostics.AddError("A CHAP password is needed", "Set the CHAP passwords of every CHAP user the target has.")
+	luns, managed := managedLUNs(ctx, plan.LUNUUIDs, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -418,8 +443,11 @@ func (r *iscsiTargetResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	if !r.checkLUNs(ctx, luns, &resp.Diagnostics) {
-		return
+	if managed {
+		listed, ok := r.listedLUNs(ctx, &resp.Diagnostics)
+		if !ok || !checkLUNs(luns, listed, &resp.Diagnostics) {
+			return
+		}
 	}
 
 	id, err := dsmiscsi.CreateTarget(ctx, c, name, iqn, auth)
@@ -432,7 +460,7 @@ func (r *iscsiTargetResource) Create(ctx context.Context, req resource.CreateReq
 			kit.AddError(&resp.Diagnostics, "Creating DSM iSCSI target", err)
 		default:
 			if t, found, readErr := dsmiscsi.FindTarget(ctx, c, name); readErr == nil && found {
-				r.setState(ctx, &resp.State, resp.Identity, t, plan, &resp.Diagnostics)
+				setTargetState(ctx, &resp.State, resp.Identity, t, plan.passwordVersions(), &resp.Diagnostics)
 				kit.LostReply(&resp.Diagnostics, targetKind, name, false)
 			}
 
@@ -462,37 +490,31 @@ func (r *iscsiTargetResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	// Passwords were sent with the create: their versions go to state.
-	r.setState(ctx, &resp.State, resp.Identity, created, plan, &resp.Diagnostics)
-
-	if !targetMatches(created, iqn, auth) {
+	switch {
+	case !targetMatches(created, iqn, auth):
 		kit.NotStored(&resp.Diagnostics, targetKind, "IQN or CHAP users", false)
-		return
+	case managed && !slices.Equal(created.LUNs, luns):
+		created = r.writeMapping(ctx, created, luns, &resp.Diagnostics)
 	}
 
-	if luns == nil || slices.Equal(created.LUNs, luns) {
-		return
-	}
-
-	r.settleLUNs(ctx, created, luns, plan, &resp.State, resp.Identity, &resp.Diagnostics)
+	// The passwords went out with the create, so state takes their versions.
+	setTargetState(ctx, &resp.State, resp.Identity, created, plan.passwordVersions(), &resp.Diagnostics)
 }
 
-// settleLUNs maps the target's LUNs and reads it back into state.
-func (r *iscsiTargetResource) settleLUNs(ctx context.Context, t dsmiscsi.Target, luns []string, versions iscsiTargetResourceModel,
-	state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics,
-) {
+// writeMapping makes the target t present exactly luns, reports the outcome in
+// diags, and returns the target as DSM last showed it.
+func (r *iscsiTargetResource) writeMapping(ctx context.Context, t dsmiscsi.Target, luns []string, diags *diag.Diagnostics) dsmiscsi.Target {
 	c := r.data.Client
-	name := t.Name
+	latest := t
 
-	var mapped dsmiscsi.Target
 	kit.Settle(ctx, diags, kit.Write{
 		Summary: "Mapping LUNs to the DSM iSCSI target",
-		Err:     mapLUNs(ctx, c, t, luns),
+		Err:     reconcileMapping(ctx, c, t, luns),
 		Budget:  r.data.Budget(readBackBudget),
 		Done: func(ctx context.Context) (bool, error) {
-			got, found, err := dsmiscsi.FindTarget(ctx, c, name)
+			got, found, err := dsmiscsi.FindTarget(ctx, c, t.Name)
 			if found {
-				mapped = got
+				latest = got
 			}
 
 			return found && got.ID == t.ID && slices.Equal(got.LUNs, luns), err
@@ -500,9 +522,54 @@ func (r *iscsiTargetResource) settleLUNs(ctx context.Context, t dsmiscsi.Target,
 		NotStored: "The target's LUNs read back differently from lun_uuids.",
 	})
 
-	if mapped.Name != "" {
-		r.setState(ctx, state, identity, mapped, versions, diags)
+	return latest
+}
+
+// writeSettings writes the IQN and authentication of the target t and reports
+// the outcome in diags. It returns the target as DSM last showed it, whether
+// DSM took the write, and with it the passwords, and whether it shows it.
+func (r *iscsiTargetResource) writeSettings(ctx context.Context, t dsmiscsi.Target, iqn string, auth dsmiscsi.CHAP,
+	diags *diag.Diagnostics,
+) (latest dsmiscsi.Target, taken, shown bool) {
+	const summary = "Updating DSM iSCSI target"
+
+	c := r.data.Client
+	latest = t
+	writeErr := dsmiscsi.SetTarget(ctx, c, t.ID, iqn, auth)
+
+	// No read shows a password, so none can prove that a failed write that
+	// carried one took effect: DSM is read once, for state only.
+	if writeErr != nil && auth.HasPassword() {
+		kit.AddError(diags, summary, writeErr)
+		diags.AddError("The CHAP password may not have changed",
+			"DSM did not acknowledge the write that carried the new password. The prior version is kept, so the next apply sends it again.")
+
+		got, found, err := dsmiscsi.FindTarget(ctx, c, t.Name)
+		if err != nil {
+			kit.AddError(diags, "Reading DSM after the change", err)
+		} else if found {
+			latest = got
+		}
+
+		return latest, false, false
 	}
+
+	shown = kit.Settle(ctx, diags, kit.Write{
+		Summary: summary,
+		Err:     writeErr,
+		Budget:  r.data.Budget(readBackBudget),
+		Done: func(ctx context.Context) (bool, error) {
+			got, found, err := dsmiscsi.FindTarget(ctx, c, t.Name)
+			if found {
+				latest = got
+			}
+
+			return found && targetMatches(got, iqn, auth), err
+		},
+		NotStored: "The target's IQN or CHAP users read back differently from the configuration.",
+	})
+
+	return latest, writeErr == nil || shown, shown
 }
 
 func (r *iscsiTargetResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -533,7 +600,7 @@ func (r *iscsiTargetResource) Read(ctx context.Context, req resource.ReadRequest
 		return
 	}
 
-	r.setState(ctx, &resp.State, resp.Identity, t, state, &resp.Diagnostics)
+	setTargetState(ctx, &resp.State, resp.Identity, t, state.passwordVersions(), &resp.Diagnostics)
 }
 
 func (r *iscsiTargetResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -547,17 +614,16 @@ func (r *iscsiTargetResource) Update(ctx context.Context, req resource.UpdateReq
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 
+	if !requirePasswords(plan, config, state, &resp.Diagnostics) {
+		return
+	}
+
 	c := r.data.Client
 	name, iqn := state.Name.ValueString(), plan.IQN.ValueString()
-	auth := chapFrom(plan, config, state, false)
-	luns := wantedLUNs(ctx, plan, &resp.Diagnostics)
+	auth := chapFrom(plan, config, state)
 
-	// ModifyPlan refuses this when Terraform plans again at apply with every
-	// version known; the check is repeated so that no write ever turns a
-	// CHAP user on without a password.
-	if (auth.AuthType >= 1 && state.CHAPUser.IsNull() && auth.Password.IsZero()) ||
-		(auth.AuthType == 2 && state.MutualCHAPUser.IsNull() && auth.MutualPassword.IsZero()) {
-		resp.Diagnostics.AddError("A CHAP password is needed", "Turning a CHAP user on needs its password, with a new version, so DSM gets a password with it.")
+	luns, managed := managedLUNs(ctx, plan.LUNUUIDs, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -577,71 +643,45 @@ func (r *iscsiTargetResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	// A managed mapping is authoritative: a change made in DSM after the
-	// plan would be undone unseen, so the apply stops instead.
-	if before := wantedLUNs(ctx, state, &resp.Diagnostics); luns != nil && before != nil && !slices.Equal(current.LUNs, before) {
-		resp.Diagnostics.AddError("iSCSI target mapping changed after the plan",
-			fmt.Sprintf("The LUNs target %q presents in DSM differ from the ones the plan was made against, so the apply stops instead of "+
-				"undoing changes nobody reviewed. Run terraform plan again.", name))
-
-		return
-	}
-
-	if !r.checkLUNs(ctx, luns, &resp.Diagnostics) {
-		return
-	}
-
-	rotates := !auth.Password.IsZero() || !auth.MutualPassword.IsZero()
-
-	// Password versions reach state only once DSM acknowledged them.
-	versions := state
-
-	if rotates || !targetMatches(current, iqn, auth) {
-		writeErr := dsmiscsi.SetTarget(ctx, c, current, iqn, auth)
-
-		var updated dsmiscsi.Target
-		settled := kit.Settle(ctx, &resp.Diagnostics, kit.Write{
-			Summary: "Updating DSM iSCSI target",
-			Err:     writeErr,
-			Budget:  r.data.Budget(readBackBudget),
-			Done: func(ctx context.Context) (bool, error) {
-				t, found, err := dsmiscsi.FindTarget(ctx, c, name)
-				if found {
-					updated = t
-				}
-
-				// A password cannot be read back: a failed write that
-				// carried one never counts as done.
-				return found && targetMatches(t, iqn, auth) && (!rotates || writeErr == nil), err
-			},
-			NotStored: "The target's IQN or CHAP users read back differently from the configuration.",
-		})
-
-		if writeErr == nil {
-			versions = plan
-		} else if rotates {
-			resp.Diagnostics.AddError("The CHAP password may not have changed",
-				"DSM did not acknowledge the write that carried the new password. The prior version is kept, so the next apply sends it again.")
-		}
-
-		if updated.Name != "" {
-			r.setState(ctx, &resp.State, resp.Identity, updated, versions, &resp.Diagnostics)
-			current = updated
-		}
-
-		if !settled {
+	if managed {
+		listed, ok := r.listedLUNs(ctx, &resp.Diagnostics)
+		if !ok {
 			return
 		}
-	} else {
-		versions = plan
+
+		// A managed mapping is authoritative: a change made in DSM after the
+		// plan would be undone unseen, so the apply stops instead.
+		before, tracked := managedLUNs(ctx, state.LUNUUIDs, &resp.Diagnostics)
+		if tracked && !sameLUNs(current.LUNs, before, listed) {
+			resp.Diagnostics.AddError("iSCSI target mapping changed after the plan",
+				fmt.Sprintf("The LUNs target %q presents in DSM differ from the ones the plan was made against, so the apply stops instead of "+
+					"undoing changes nobody reviewed. Run terraform plan again.", name))
+
+			return
+		}
+
+		if !checkLUNs(luns, listed, &resp.Diagnostics) {
+			return
+		}
 	}
 
-	if luns == nil || slices.Equal(current.LUNs, luns) {
-		r.setState(ctx, &resp.State, resp.Identity, current, versions, &resp.Diagnostics)
-		return
+	// taken is whether the password versions go to state: only once DSM took
+	// the write that carried the passwords, or when there was nothing to send.
+	taken, shown := true, true
+	if auth.HasPassword() || !targetMatches(current, iqn, auth) {
+		current, taken, shown = r.writeSettings(ctx, current, iqn, auth, &resp.Diagnostics)
 	}
 
-	r.settleLUNs(ctx, current, luns, versions, &resp.State, resp.Identity, &resp.Diagnostics)
+	if shown && managed && !slices.Equal(current.LUNs, luns) {
+		current = r.writeMapping(ctx, current, luns, &resp.Diagnostics)
+	}
+
+	versions := state.passwordVersions()
+	if taken {
+		versions = plan.passwordVersions()
+	}
+
+	setTargetState(ctx, &resp.State, resp.Identity, current, versions, &resp.Diagnostics)
 }
 
 func (r *iscsiTargetResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -669,17 +709,9 @@ func (r *iscsiTargetResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	if current.Sessions > 0 {
-		resp.Diagnostics.AddError("An initiator is connected to the iSCSI target",
-			fmt.Sprintf("Target %q has %d connected session(s); deleting it would cut the initiators off their disks. Disconnect them "+
-				"first, then apply again.", name, current.Sessions))
-
-		return
-	}
-
 	kit.Settle(ctx, &resp.Diagnostics, kit.Write{
 		Summary: "Deleting DSM iSCSI target",
-		Err:     dsmiscsi.DeleteTarget(ctx, c, current),
+		Err:     dsmiscsi.DeleteTarget(ctx, c, current.ID),
 		Budget:  r.data.Budget(readBackBudget),
 		Done: func(ctx context.Context) (bool, error) {
 			_, found, err := dsmiscsi.FindTarget(ctx, c, name)
@@ -695,29 +727,28 @@ func (r *iscsiTargetResource) ImportState(ctx context.Context, req resource.Impo
 }
 
 func targetReplaced(state iscsiTargetResourceModel, t dsmiscsi.Target) bool {
-	return !state.TargetID.IsNull() && !state.TargetID.IsUnknown() && t.ID != state.TargetID.ValueInt64()
+	return kit.Known(state.TargetID) && t.ID != state.TargetID.ValueInt64()
 }
 
 func targetReplacedDetail(state iscsiTargetResourceModel, t dsmiscsi.Target) string {
 	return kit.ReplacedDetail(targetKind, state.Name.ValueString(), "id", fmt.Sprint(t.ID), fmt.Sprint(state.TargetID.ValueInt64()))
 }
 
-// setState writes the observed target to state and identity. The password
-// versions come from versions: the plan once DSM acknowledged the passwords,
-// the prior state otherwise.
-func (r *iscsiTargetResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, t dsmiscsi.Target,
-	versions iscsiTargetResourceModel, diags *diag.Diagnostics,
+// passwordVersions are the versions of the passwords DSM holds, which only
+// Terraform knows.
+type passwordVersions struct {
+	CHAP, Mutual types.Int64
+}
+
+func (m iscsiTargetResourceModel) passwordVersions() passwordVersions {
+	return passwordVersions{CHAP: m.CHAPPasswordWOVersion, Mutual: m.MutualCHAPPasswordWOVersion}
+}
+
+// setTargetState writes the observed target to state and identity, with the
+// versions of the passwords DSM took.
+func setTargetState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, t dsmiscsi.Target,
+	versions passwordVersions, diags *diag.Diagnostics,
 ) {
-	user, mutual := types.StringNull(), types.StringNull()
-
-	if t.AuthType != nil && *t.AuthType >= 1 {
-		user = types.StringPointerValue(t.User)
-	}
-
-	if t.AuthType != nil && *t.AuthType == 2 {
-		mutual = types.StringPointerValue(t.MutualUser)
-	}
-
 	luns, ds := types.SetValueFrom(ctx, types.StringType, t.LUNs)
 	diags.Append(ds...)
 
@@ -725,12 +756,12 @@ func (r *iscsiTargetResource) setState(ctx context.Context, state *tfsdk.State, 
 		ID:                          types.StringValue(t.Name),
 		Name:                        types.StringValue(t.Name),
 		IQN:                         types.StringPointerValue(t.IQN),
-		CHAPUser:                    user,
+		CHAPUser:                    types.StringPointerValue(t.CHAPUser()),
 		CHAPPasswordWO:              types.StringNull(),
-		CHAPPasswordWOVersion:       versions.CHAPPasswordWOVersion,
-		MutualCHAPUser:              mutual,
+		CHAPPasswordWOVersion:       versions.CHAP,
+		MutualCHAPUser:              types.StringPointerValue(t.MutualCHAPUser()),
 		MutualCHAPPasswordWO:        types.StringNull(),
-		MutualCHAPPasswordWOVersion: versions.MutualCHAPPasswordWOVersion,
+		MutualCHAPPasswordWOVersion: versions.Mutual,
 		LUNUUIDs:                    luns,
 		TargetID:                    types.Int64Value(t.ID),
 	}

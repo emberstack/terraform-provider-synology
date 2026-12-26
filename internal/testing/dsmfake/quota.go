@@ -41,10 +41,12 @@ type quotaState struct {
 	// limits holds quotas in MB: "user" or "group", then principal, then
 	// shared folder.
 	limits map[string]map[string]map[string]int64
+	// unlisted holds the shared folders get leaves out.
+	unlisted map[string]bool
 }
 
 func newQuotaState() *quotaState {
-	return &quotaState{limits: map[string]map[string]map[string]int64{"user": {}, "group": {}}}
+	return &quotaState{limits: map[string]map[string]map[string]int64{"user": {}, "group": {}}, unlisted: map[string]bool{}}
 }
 
 func (f *Fake) quota(w http.ResponseWriter, method string, form url.Values) {
@@ -107,6 +109,10 @@ func (f *Fake) quota(w http.ResponseWriter, method string, form url.Values) {
 			shareName, _ := sh["name"].(string)
 			desc, _ := sh["desc"].(string)
 
+			if s.unlisted[shareName] {
+				continue
+			}
+
 			row := map[string]any{"name": shareName, "description": desc, "quota": s.limits[kind][name][shareName]}
 			if kind == "user" {
 				row["group_limit"] = 0
@@ -162,9 +168,9 @@ func (f *Fake) quota(w http.ResponseWriter, method string, form url.Values) {
 	}
 }
 
-// quotaFlight tracks the quota sets in flight per principal, outside f.mu, so
-// a test sees two sets for one principal overlap. It lives beside the fake,
-// keyed by it, because the fake's own state is guarded by f.mu.
+// quotaFlight tracks the quota sets in flight per principal, under a lock of
+// its own: a set waits outside f.mu, so a test sees two sets for one principal
+// overlap.
 type quotaFlight struct {
 	mu    sync.Mutex
 	delay time.Duration
@@ -172,11 +178,14 @@ type quotaFlight struct {
 	most  map[string]int
 }
 
-var quotaFlights sync.Map // *Fake -> *quotaFlight
+// quotaFlightOf returns f's quotaFlight. The caller does not hold f.mu.
+func (f *Fake) quotaFlightOf() *quotaFlight {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 
-func flightOf(f *Fake) *quotaFlight {
-	v, _ := quotaFlights.LoadOrStore(f, &quotaFlight{now: map[string]int{}, most: map[string]int{}})
-	return v.(*quotaFlight)
+	return familyState(f, "quota.flight", func() *quotaFlight {
+		return &quotaFlight{now: map[string]int{}, most: map[string]int{}}
+	})
 }
 
 // quotaSetStarted records a set for its principal, waits the delay
@@ -185,7 +194,7 @@ func quotaSetStarted(f *Fake, form url.Values) func() {
 	var name string
 	_ = json.Unmarshal([]byte(form.Get("name")), &name)
 
-	q := flightOf(f)
+	q := f.quotaFlightOf()
 
 	q.mu.Lock()
 	q.now[name]++
@@ -205,7 +214,7 @@ func quotaSetStarted(f *Fake, form url.Values) func() {
 // SlowQuotaSets makes every quota set take at least d, so sets sent at once
 // overlap unless the provider serialises them.
 func (f *Fake) SlowQuotaSets(d time.Duration) {
-	q := flightOf(f)
+	q := f.quotaFlightOf()
 
 	q.mu.Lock()
 	q.delay = d
@@ -215,12 +224,21 @@ func (f *Fake) SlowQuotaSets(d time.Duration) {
 // QuotaSetOverlap returns the most quota sets for one principal that were in
 // flight at once.
 func (f *Fake) QuotaSetOverlap(name string) int {
-	q := flightOf(f)
+	q := f.quotaFlightOf()
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	return q.most[name]
+}
+
+// UnlistQuotas leaves a shared folder out of the quotas DSM lists, as one on a
+// volume without shared-folder quotas is.
+func (f *Fake) UnlistQuotas(share string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	familyState(f, "quota", newQuotaState).unlisted[share] = true
 }
 
 // SetQuota sets a quota in MB, as a change made in DSM. kind is "user" or

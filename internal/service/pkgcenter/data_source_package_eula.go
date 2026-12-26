@@ -11,32 +11,32 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*packageEulaDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*packageEULADataSource)(nil)
 
-// NewPackageEulaDataSource returns the synology_package_eula data source.
-func NewPackageEulaDataSource() datasource.DataSource {
-	return &packageEulaDataSource{}
+// NewPackageEULADataSource returns the synology_package_eula data source.
+func NewPackageEULADataSource() datasource.DataSource {
+	return &packageEULADataSource{}
 }
 
-type packageEulaDataSource struct {
+type packageEULADataSource struct {
 	data *kit.ProviderData
 }
 
-type packageEulaModel struct {
+type packageEULAModel struct {
 	Name        types.String `tfsdk:"name"`
 	HasEula     types.Bool   `tfsdk:"has_eula"`
 	Content     types.String `tfsdk:"content"`
 	ContentHash types.String `tfsdk:"content_hash"`
 }
 
-func (d *packageEulaDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *packageEULADataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_package_eula"
 }
 
-func (d *packageEulaDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *packageEULADataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Reads the licence agreement Package Center shows before it installs a catalogue package. `synology_package` does " +
-			"not install a package that has one: install it in Package Center, which records the acceptance, then import it.",
+		Description: "Reads the licence agreement Package Center shows before it installs a catalogue package. `synology_package` neither " +
+			"shows the agreement nor tells DSM it was accepted: read it here before you install the package.",
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
 				Description: "The package's id in Package Center, such as `PDFViewer`.",
@@ -55,14 +55,14 @@ func (d *packageEulaDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 	}
 }
 
-func (d *packageEulaDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *packageEULADataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *packageEulaDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
-	var config packageEulaModel
+func (d *packageEULADataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var config packageEULAModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -74,7 +74,7 @@ func (d *packageEulaDataSource) Read(ctx context.Context, req datasource.ReadReq
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, packageEulaModel{
+	resp.Diagnostics.Append(resp.State.Set(ctx, packageEULAModel{
 		Name:        config.Name,
 		HasEula:     types.BoolValue(e.Has),
 		Content:     types.StringValue(e.Content),

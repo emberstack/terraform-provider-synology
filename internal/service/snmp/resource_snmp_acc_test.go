@@ -1,6 +1,7 @@
 package snmp_test
 
 import (
+	"crypto/rand"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -24,7 +25,7 @@ func TestAccSNMP(t *testing.T) {
   v3_enabled                  = true
   v3_username                 = "` + acctest.Prefix + token + `"
   v3_auth_protocol            = "SHA"
-  v3_auth_password_wo         = "` + acctest.Prefix + token + `-pw"
+  v3_auth_password_wo         = "` + rand.Text() + `"
   v3_auth_password_wo_version = 1
   location                    = "tfacc-lab"
 `

@@ -9,17 +9,13 @@ import (
 	"strings"
 )
 
-// Identity: SYNO.Core.User get, SYNO.Core.User.PasswordExpiry get and group
-// membership (SYNO.Core.Group.Member). Membership is kept apart from the user
-// and group maps; "users" holds every user. Deleting a user or group drops
-// what DSM drops with it (dropPrincipal), so one created again under the
-// same name starts with nothing.
+// Identity: SYNO.Core.User.PasswordExpiry get and group membership
+// (SYNO.Core.Group.Member). Membership is kept apart from the user and group
+// maps; "users" holds every user. Deleting a user or group drops what DSM
+// drops with it (dropPrincipal), so one created again under the same name
+// starts with nothing.
 
 type identityState struct {
-	// hooks change DSM's state right before a read answers, as someone
-	// working in DSM between Terraform's plan and its apply.
-	hooks []*readHook
-
 	expiryEnabled bool
 	// members holds explicit membership: group, then user names.
 	members map[string]map[string]bool
@@ -27,15 +23,10 @@ type identityState struct {
 
 func init() {
 	register(map[string]API{
-		"SYNO.Core.User":                {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 		"SYNO.Core.User.PasswordExpiry": {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 		"SYNO.Core.Group.Member":        {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 	}, func(f *Fake, w http.ResponseWriter, key, method string, form url.Values) bool {
 		switch {
-		case key == "SYNO.Core.User.get":
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.userGet(w, form)
 		case key == "SYNO.Core.User.PasswordExpiry.get":
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -53,32 +44,6 @@ func init() {
 
 		return true
 	})
-}
-
-type readHook struct {
-	key  string
-	left int
-	run  func()
-}
-
-// onRead runs change, holding f.mu, right before the nth read of key from now
-// answers. Callers hold f.mu.
-func (f *Fake) onRead(key string, nth int, change func()) {
-	f.identity().hooks = append(f.identity().hooks, &readHook{key: key, left: nth, run: change})
-}
-
-// readHooks runs the hooks due at this read of key. Callers hold f.mu.
-func (f *Fake) readHooks(key string) {
-	for _, h := range f.identity().hooks {
-		if h.key != key || h.left <= 0 {
-			continue
-		}
-
-		h.left--
-		if h.left == 0 {
-			h.run()
-		}
-	}
 }
 
 // dropPrincipal forgets what DSM drops when it deletes a user (typ "user")
@@ -173,72 +138,6 @@ func (f *Fake) memberOf(user string) []string {
 	}
 
 	return groups
-}
-
-// userGet serves SYNO.Core.User get: one user by name, matched
-// case-insensitively, with the additional keys asked for; 3106 for a name
-// DSM does not have and for the keys get does not offer. Callers hold f.mu.
-func (f *Fake) userGet(w http.ResponseWriter, form url.Values) {
-	var names []string
-
-	raw := form.Get("name")
-	if err := json.Unmarshal([]byte(raw), &names); err != nil {
-		var one string
-		if err := json.Unmarshal([]byte(raw), &one); err != nil {
-			f.t.Errorf("dsmfake: SYNO.Core.User.get name is neither a JSON string nor an array")
-			replyFail(w, 101)
-			return
-		}
-
-		names = []string{one}
-	}
-
-	var additional []string
-	if a := form.Get("additional"); a != "" && json.Unmarshal([]byte(a), &additional) != nil {
-		f.t.Errorf("dsmfake: SYNO.Core.User.get additional is not a JSON array of names")
-	}
-
-	if slices.Contains(additional, "uid") || slices.Contains(additional, "2fa_status") {
-		replyFail(w, codeUserNotFound)
-		return
-	}
-
-	users := []map[string]any{}
-
-	for _, name := range names {
-		var found map[string]any
-
-		for _, u := range f.Users {
-			if n, _ := u["name"].(string); strings.EqualFold(n, name) {
-				found = u
-			}
-		}
-
-		if found == nil {
-			replyFail(w, codeUserNotFound)
-			return
-		}
-
-		view := userView(found)
-		out := map[string]any{"name": view["name"], "uid": view["uid"]}
-
-		for _, key := range additional {
-			switch key {
-			case "description", "email", "expired", "cannot_chg_passwd", "passwd_never_expire":
-				out[key] = view[key]
-			case "password_last_change":
-				out[key] = 20000
-			case "is_password_pending":
-				out[key] = false
-			case "member_of":
-				out[key] = f.memberOf(view["name"].(string))
-			}
-		}
-
-		users = append(users, out)
-	}
-
-	replyOK(w, map[string]any{"users": users})
 }
 
 // groupMember serves SYNO.Core.Group.Member list and change. Callers hold

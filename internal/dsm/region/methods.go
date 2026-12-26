@@ -25,7 +25,11 @@ const Lock = apiNTP
 // one without the date and time formats.
 const CodeBadParameter = 5701
 
+// CodeNoSuchZone answers an NTP set with a time zone DSM does not have.
+const CodeNoSuchZone = 5705
+
 var ntpCodes = map[int]string{
+	CodeNoSuchZone:   "DSM has no such time zone",
 	CodeBadParameter: "DSM wants the whole form, such as both the date and the time format",
 }
 

@@ -1,6 +1,7 @@
 package container_test
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -144,6 +145,17 @@ func TestContainerRegistryLifecycle(t *testing.T) {
 `),
 				Check: registryHas(f, "https://registry2.example.com", "tfacc-user", true, "secret-two"),
 			},
+			{
+				// A new user name alone keeps the stored password.
+				Config: registryConfig(f, `
+  url                 = "https://registry2.example.com"
+  username            = "tfacc-other"
+  password_wo         = "secret-three"
+  password_wo_version = 2
+  trust_self_signed   = true
+`),
+				Check: registryHas(f, "https://registry2.example.com", "tfacc-other", true, "secret-two"),
+			},
 		},
 	})
 }
@@ -156,6 +168,7 @@ func TestContainerRegistryRefusals(t *testing.T) {
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             registryGone(f),
 		Steps: []resource.TestStep{
 			{
 				Config:      registryConfig(f, `  url = "https://registry.example.com"`),
@@ -165,6 +178,17 @@ func TestContainerRegistryRefusals(t *testing.T) {
 				// Created by someone else between the read and the create.
 				PreConfig: func() {
 					f.RemoveDockerRegistry(regName)
+					f.BeforeDockerCall("SYNO.Docker.Registry.create", func() {
+						f.AddDockerRegistry(regName, "https://registry.example.com", "")
+					})
+				},
+				Config:      registryConfig(f, `  url = "https://registry.example.com"`),
+				ExpectError: regexp.MustCompile(`appeared\s+in\s+DSM\s+while\s+this\s+one\s+was\s+being\s+created`),
+			},
+			{
+				// Refused for another reason.
+				PreConfig: func() {
+					f.RemoveDockerRegistry(regName)
 					f.FailOnce("SYNO.Docker.Registry.create", 1051)
 				},
 				Config:      registryConfig(f, `  url = "https://registry.example.com"`),
@@ -172,29 +196,125 @@ func TestContainerRegistryRefusals(t *testing.T) {
 			},
 			{Config: registryConfig(f, `  url = "https://registry.example.com"`)},
 			{
-				// The active registry is never deleted.
-				PreConfig:   func() { f.UseDockerRegistry(regName) },
-				Config:      acctest.FakeConfig(f, ""),
-				ExpectError: regexp.MustCompile(`The registry entry is active`),
-			},
-			{
-				PreConfig: func() { f.UseDockerRegistry("Docker Hub") },
-				Config:    acctest.FakeConfig(f, ""),
-				Check:     registryGone(f),
-			},
-			{
 				// Deleted outside Terraform: created again.
-				Config: registryConfig(f, `  url = "https://registry.example.com"`),
-			},
-			{
 				PreConfig: func() { f.RemoveDockerRegistry(regName) },
 				Config:    registryConfig(f, `  url = "https://registry.example.com"`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(regAddr, plancheck.ResourceActionCreate),
 				}},
 			},
+			{
+				// Deleted between the plan and the apply.
+				Config: registryConfig(f, `  url = "https://registry2.example.com"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					acctest.BetweenPlanAndApply(func() { f.RemoveDockerRegistry(regName) }),
+				}},
+				ExpectError: regexp.MustCompile(`Container registry is missing on DSM`),
+			},
 		},
 	})
+}
+
+// registryVersionNull checks that the prior state holds the entry without a
+// password version.
+type registryVersionNull struct{}
+
+func (registryVersionNull) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	if req.Plan.PriorState == nil || req.Plan.PriorState.Values == nil || req.Plan.PriorState.Values.RootModule == nil {
+		resp.Error = fmt.Errorf("the plan has no prior state")
+		return
+	}
+
+	for _, r := range req.Plan.PriorState.Values.RootModule.Resources {
+		if r.Address == regAddr {
+			if v := r.AttributeValues["password_wo_version"]; v != nil {
+				resp.Error = fmt.Errorf("password_wo_version is %v in state, want null", v)
+			}
+
+			return
+		}
+	}
+
+	resp.Error = fmt.Errorf("%s is not in state", regAddr)
+}
+
+// A create whose reply was lost saves the entry as tainted and without a
+// password version: once untainted, it gets its password again.
+func TestContainerRegistryLostCreate(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	config := registryConfig(f, `
+  url                 = "https://registry.example.com"
+  username            = "tfacc-user"
+  password_wo         = "secret-one"
+  password_wo_version = 1
+`)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             registryGone(f),
+		Steps: []resource.TestStep{
+			{
+				PreConfig:   func() { f.FailAfterOnce("SYNO.Docker.Registry.create", 117) },
+				Config:      config,
+				ExpectError: regexp.MustCompile(`created, but the reply was lost`),
+			},
+			{
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(regAddr, plancheck.ResourceActionDestroyBeforeCreate),
+					registryVersionNull{},
+				}},
+			},
+		},
+	})
+}
+
+// The provider writes every entry with mirrors off, which would change an
+// entry DSM ships, so it refuses to update one.
+func TestContainerRegistryKeepsBuiltinEntry(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{
+				Config: acctest.FakeConfig(f, `
+import {
+  to = synology_container_registry.test
+  id = "Docker Hub"
+}
+
+resource "synology_container_registry" "test" {
+  name = "Docker Hub"
+  url  = "https://registry.example.com"
+}
+`),
+				ExpectError: regexp.MustCompile(`Built-in registry entry`),
+			},
+			{
+				// Forget it, so the test's destroy leaves it.
+				Config: acctest.FakeConfig(f, `
+removed {
+  from = synology_container_registry.test
+  lifecycle {
+    destroy = false
+  }
+}
+`),
+			},
+		},
+	})
+
+	if n := f.Calls("SYNO.Docker.Registry.set"); n != 0 {
+		t.Fatalf("set sent %d times", n)
+	}
 }
 
 func TestContainerRegistryLostPassword(t *testing.T) {
@@ -238,10 +358,7 @@ func TestContainerRegistryValidation(t *testing.T) {
 	f := dsmfake.New(t)
 
 	for _, tc := range []struct{ body, want string }{
-		{`  url = "https://registry.example.com/"`, `must not end with a slash`},
 		{`  url = "ftp://registry.example.com"`, `must start with https:// or http://`},
-		{`  url = "https://user:pass@registry.example.com"`, `must not carry credentials`},
-		{`  url = "https://registry.example.com?x=1"`, `query or fragment`},
 		{"  url = \"https://registry.example.com\"\n  password_wo = \"x\"", `Missing password_wo_version`},
 		{"  url = \"https://registry.example.com\"\n  password_wo_version = 1", `password_wo_version without password_wo`},
 	} {
@@ -251,15 +368,51 @@ func TestContainerRegistryValidation(t *testing.T) {
 		})
 	}
 
-	// The built-in Docker Hub entry is never imported.
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
-			Config:        registryConfig(f, `  url = "https://registry.example.com"`),
-			ResourceName:  regAddr,
-			ImportState:   true,
-			ImportStateId: "Docker Hub",
-			ExpectError:   regexp.MustCompile(`Built-in registry entry`),
+			Config: acctest.FakeConfig(f,
+				"resource \"synology_container_registry\" \"test\" {\n  name = \"\"\n  url  = \"https://registry.example.com\"\n}\n"),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`Invalid registry name`),
+		}},
+	})
+}
+
+// DSM keeps a space at the end of an entry's name.
+func TestContainerRegistryNameTrailingSpace(t *testing.T) {
+	t.Parallel()
+
+	const name = regName + " "
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy: func(*terraform.State) error {
+			if _, ok := f.DockerRegistry(name); ok {
+				return fmt.Errorf("registry %q still exists", name)
+			}
+
+			return nil
+		},
+		Steps: []resource.TestStep{{
+			Config: acctest.FakeConfig(f, fmt.Sprintf(`
+resource "synology_container_registry" "test" {
+  name = %q
+  url  = "https://registry.example.com"
+}
+`, name)),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(regAddr, "name", name),
+				func(*terraform.State) error {
+					if _, ok := f.DockerRegistry(name); !ok {
+						return fmt.Errorf("no registry %q", name)
+					}
+
+					return nil
+				},
+			),
 		}},
 	})
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 
+	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
@@ -25,7 +26,7 @@ func TestTaskTriggeredScriptWriteOnlyNotShown(t *testing.T) {
 	writeOnly := triggeredScriptBody(f, "tfacc-two", "  script_wo = \"echo SECRET-TOKEN-43\"\n  script_wo_version = 1")
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             triggeredGone(f, "tfacc-two"),
 		Steps: []resource.TestStep{
 			{Config: triggeredScriptBody(f, "tfacc-two", `  script = "true"`)},
@@ -54,7 +55,7 @@ func TestTaskTriggeredScriptWriteOnlyLostReply(t *testing.T) {
 	writeOnly := triggeredScriptBody(f, "tfacc-two", "  script_wo = \"echo SECRET-TOKEN-43\"\n  script_wo_version = 1")
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: triggeredScriptBody(f, "tfacc-two", `  script = "true"`)},
 			{
@@ -80,42 +81,6 @@ func TestTaskTriggeredScriptWriteOnlyLostReply(t *testing.T) {
 	})
 }
 
-// DSM runs a task owned by uid 0 as root, whatever name goes with it, so
-// changing or running it needs allow_root_tasks.
-func TestTaskTriggeredScriptUID0IsRoot(t *testing.T) {
-	t.Parallel()
-
-	f := taskFake(t)
-	f.AddTriggeredTask("tfacc-uid0", "admin", "0", "true")
-
-	imported := triggeredConfig(f, `  name    = "tfacc-uid0"
-  owner   = "admin"
-  event   = "bootup"
-  enabled = false
-  script  = "echo changed"
-`) + `
-import {
-  to = synology_task_triggered_script.test
-  id = "tfacc-uid0"
-}
-`
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
-		Steps: []resource.TestStep{
-			// Refused at plan time already.
-			{Config: imported, PlanOnly: true, ExpectError: regexp.MustCompile(`Root tasks are not allowed`)},
-			{Config: imported, ExpectError: regexp.MustCompile(`Root tasks are not allowed`)},
-		},
-	})
-
-	for _, m := range []string{"SYNO.Core.EventScheduler.set", "SYNO.Core.EventScheduler.Root.set"} {
-		if n := f.Calls(m); n != 0 {
-			t.Errorf("%s sent %d times without allow_root_tasks", m, n)
-		}
-	}
-}
-
 // A triggered task of another operation type is never imported, changed or
 // deleted.
 func TestTaskTriggeredScriptRefusesOtherOperations(t *testing.T) {
@@ -126,7 +91,7 @@ func TestTaskTriggeredScriptRefusesOtherOperations(t *testing.T) {
 	f.SetTriggeredOperation("tfacc-svc", "service", "{}")
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config: triggeredConfig(f, triggeredBody("tfacc-svc", f.Username, "bootup", "true", "")) + `
 import {
@@ -142,7 +107,7 @@ import {
 	config := triggeredConfig(f2, triggeredBody("tfacc-op", f2.Username, "bootup", "true", ""))
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f2, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f2),
 		Steps: []resource.TestStep{
 			{Config: config},
 			{
@@ -198,7 +163,7 @@ func TestTaskTriggeredScriptRefusesOtherOperationsWithoutRefresh(t *testing.T) {
 	}
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		// Plans never refresh, so nothing reads the task before Update or
 		// Delete do.
 		AdditionalCLIOptions: &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
@@ -242,7 +207,7 @@ func TestTaskTriggeredScriptOwnerSpelling(t *testing.T) {
 			t.Parallel()
 
 			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: factories(f, "scripts", "root"),
+				ProtoV6ProviderFactories: acctest.FakeFactories(f),
 				Steps: []resource.TestStep{{
 					Config:      triggeredConfig(f, triggeredBody("tfacc-o", tc.owner, "bootup", "true", "")),
 					PlanOnly:    true,
@@ -261,7 +226,7 @@ func TestTaskTriggeredScriptWriteOnlyAppliedLate(t *testing.T) {
 	f := taskFake(t)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
 			{Config: triggeredScriptBody(f, "tfacc-two", `  script = "true"`)},
 			{
@@ -279,48 +244,32 @@ func TestTaskTriggeredScriptWriteOnlyAppliedLate(t *testing.T) {
 	})
 }
 
-// Update checks DSM's uid for the task again before writing: when the plan's
-// read of it failed, only the apply sees that DSM runs the task as root.
-func TestTaskTriggeredScriptUID0IsRootAtApply(t *testing.T) {
+// An update planned without a refresh sees only the owner in state. When DSM
+// has given the task to root since, the write gives it back to the configured
+// owner, uid included, through the plain API, without a confirmation.
+func TestTaskTriggeredScriptTakesOwnerBackFromRoot(t *testing.T) {
 	t.Parallel()
 
 	f := taskFake(t)
-	lists := 0
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
-		// Plans never refresh, so the only reads before Update are the
-		// plan's and the apply's ModifyPlan.
-		AdditionalCLIOptions: &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
-		CheckDestroy:         triggeredGone(f, "tfacc-uid0"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		CheckDestroy:             triggeredGone(f, "tfacc-root"),
 		Steps: []resource.TestStep{
-			{Config: triggeredScriptBody(f, "tfacc-uid0", `  script = "true"`)},
+			{Config: triggeredScriptBody(f, "tfacc-root", `  script = "true"`)},
 			{
-				PreConfig: func() {
-					f.SetTriggeredOwner("tfacc-uid0", "0", f.Username)
-					f.FailOnce("SYNO.Core.EventScheduler.list", 117)
-					f.FailOnce("SYNO.Core.EventScheduler.list", 117)
-					lists = f.Calls("SYNO.Core.EventScheduler.list")
-				},
-				Config:      triggeredScriptBody(f, "tfacc-uid0", `  script = "echo changed"`),
-				ExpectError: regexp.MustCompile(`Root tasks are not allowed`),
-			},
-			{
-				// Both ModifyPlan reads failed and Update's answered.
-				PreConfig: func() {
-					if n := f.Calls("SYNO.Core.EventScheduler.list") - lists; n != 3 {
-						t.Errorf("the change read the triggered tasks %d times, want 3", n)
-					}
-				},
-				Config: triggeredScriptBody(f, "tfacc-uid0", `  script = "true"`),
+				PreConfig: func() { f.SetTriggeredOwner("tfacc-root", "0", "root") },
+				Config:    triggeredScriptBody(f, "tfacc-root", `  script = "echo changed"`),
+				Check: triggeredIs(f, "tfacc-root", map[string]any{
+					"owner": map[string]string{"1026": f.Username}, "operation": "echo changed",
+				}),
 			},
 		},
 	})
 
-	for _, m := range []string{"SYNO.Core.EventScheduler.set", "SYNO.Core.EventScheduler.Root.set"} {
-		if n := f.Calls(m); n != 0 {
-			t.Errorf("%s sent %d times without allow_root_tasks", m, n)
-		}
+	if set, confirm := f.Calls("SYNO.Core.EventScheduler.set"), f.Calls("SYNO.Core.User.PasswordConfirm.auth"); set != 1 || confirm != 0 {
+		t.Errorf("plain set sent %d times with %d confirmations, want 1 and 0", set, confirm)
 	}
 }
 
@@ -337,7 +286,7 @@ func TestTaskTriggeredScriptOwnerUIDMustShow(t *testing.T) {
 	}
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories(f, "scripts"),
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		CheckDestroy:             triggeredGone(f, "tfacc-own"),
 		Steps: []resource.TestStep{
 			{Config: body(f.Username)},

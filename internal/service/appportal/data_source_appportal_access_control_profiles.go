@@ -13,15 +13,15 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
-var _ datasource.DataSourceWithConfigure = (*profilesDataSource)(nil)
+var _ datasource.DataSourceWithConfigure = (*appPortalAccessControlProfilesDataSource)(nil)
 
 // NewAppPortalAccessControlProfilesDataSource returns the
 // synology_appportal_access_control_profiles data source.
 func NewAppPortalAccessControlProfilesDataSource() datasource.DataSource {
-	return &profilesDataSource{}
+	return &appPortalAccessControlProfilesDataSource{}
 }
 
-type profilesDataSource struct {
+type appPortalAccessControlProfilesDataSource struct {
 	data *kit.ProviderData
 }
 
@@ -31,13 +31,11 @@ var profileItemTypes = map[string]attr.Type{
 	"rules": types.ListType{ElemType: types.ObjectType{AttrTypes: accessTypes}},
 }
 
-func rootPath(name string) path.Path { return path.Root(name) }
-
-func (d *profilesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *appPortalAccessControlProfilesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_appportal_access_control_profiles"
 }
 
-func (d *profilesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *appPortalAccessControlProfilesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Lists every access control profile of DSM's Login Portal.",
 		Attributes: map[string]schema.Attribute{
@@ -65,13 +63,13 @@ func (d *profilesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 	}
 }
 
-func (d *profilesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (d *appPortalAccessControlProfilesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	d.data = data
 }
 
-func (d *profilesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *appPortalAccessControlProfilesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	profiles, err := dsmappportal.Profiles(ctx, d.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM access control profiles", err)
@@ -94,6 +92,6 @@ func (d *profilesDataSource) Read(ctx context.Context, _ datasource.ReadRequest,
 	resp.Diagnostics.Append(diags...)
 
 	if !resp.Diagnostics.HasError() {
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, rootPath("profiles"), list)...)
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("profiles"), list)...)
 	}
 }

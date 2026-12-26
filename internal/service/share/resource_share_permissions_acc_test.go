@@ -29,7 +29,7 @@ func accSharePermissionsFixture(t *testing.T, c *client.Client, token, volume st
 		t.Fatalf("create %s: %v", share, err)
 	}
 
-	if err := dsmuser.Create(ctx, c, user, client.NewSecret("Tf#"+acctest.Token(t)+acctest.Token(t)), "", ""); err != nil {
+	if err := dsmuser.Create(ctx, c, user, dsmuser.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create %s: %v", user, err)
 	}
 
@@ -40,11 +40,11 @@ func accSharePermissionsFixture(t *testing.T, c *client.Client, token, volume st
 	return share, user, group
 }
 
-// hclMap renders a policy as an HCL map body.
-func hclMap(p dsmshare.Grants) string {
-	parts := make([]string, 0, len(p))
-	for _, n := range p.Names() {
-		parts = append(parts, fmt.Sprintf("%q = %q", n, p[n]))
+// hclMap renders grants as an HCL map body.
+func hclMap(g dsmshare.Grants) string {
+	parts := make([]string, 0, len(g))
+	for _, n := range g.Names() {
+		parts = append(parts, fmt.Sprintf("%q = %q", n, g[n]))
 	}
 
 	return strings.Join(parts, ", ")
@@ -67,9 +67,6 @@ func TestAccSharePermissions(t *testing.T) {
 	}
 
 	baseUsers, baseGroups := start.Explicit(dsmshare.LocalUser), start.Explicit(dsmshare.LocalGroup)
-	if _, ok := baseGroups["administrators"]; !ok {
-		baseGroups["administrators"] = dsmshare.AccessReadWrite
-	}
 
 	config := func(userAccess, groupAccess string) string {
 		users, groups := maps.Clone(baseUsers), maps.Clone(baseGroups)
@@ -87,16 +84,16 @@ func TestAccSharePermissions(t *testing.T) {
 
 	onDSM := func(wantUser, wantGroup string) resource.TestCheckFunc {
 		return func(*terraform.State) error {
-			snap, err := dsmshare.ReadPermissions(ctx, c, share)
+			perms, err := dsmshare.ReadPermissions(ctx, c, share)
 			if err != nil {
 				return err
 			}
 
-			if got := snap.Explicit(dsmshare.LocalUser)[user]; got != wantUser {
+			if got := perms.Explicit(dsmshare.LocalUser)[user]; got != wantUser {
 				return fmt.Errorf("DSM has %s = %q, want %q", user, got, wantUser)
 			}
 
-			if got := snap.Explicit(dsmshare.LocalGroup)[group]; got != wantGroup {
+			if got := perms.Explicit(dsmshare.LocalGroup)[group]; got != wantGroup {
 				return fmt.Errorf("DSM has %s = %q, want %q", group, got, wantGroup)
 			}
 

@@ -126,7 +126,7 @@ func (d *userDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	if days := detail.PasswordLastChange; days != nil {
 		state.PasswordChangeRequired = types.BoolValue(*days == 0)
 		if *days > 0 {
-			state.PasswordLastChanged = types.StringValue(time.Unix(*days*86400, 0).UTC().Format(dsmuser.ExpiryDateLayout))
+			state.PasswordLastChanged = types.StringValue(time.Unix(*days*86400, 0).UTC().Format(dsmuser.DateLayout))
 		}
 	}
 

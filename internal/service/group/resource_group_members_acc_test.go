@@ -2,34 +2,18 @@ package group_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	dsmgroup "github.com/emberstack/terraform-provider-synology/internal/dsm/group"
-	"github.com/emberstack/terraform-provider-synology/internal/provider"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
 )
-
-func accPassword(t *testing.T) string {
-	t.Helper()
-
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-
-	return "Tf#9" + hex.EncodeToString(b)
-}
 
 // accMembersConfig declares a tfacc- group, two tfacc- users and the group's
 // members.
@@ -39,9 +23,7 @@ func accMembersConfig(prefix, password string, members ...string) string {
 		refs[i] = "synology_user." + m + ".name"
 	}
 
-	return fmt.Sprintf(`
-provider "synology" {}
-
+	return acctest.LiveConfig(fmt.Sprintf(`
 resource "synology_group" "g" {
   name                = "%[1]s-g"
   deletion_protection = false
@@ -65,7 +47,7 @@ resource "synology_group_members" "test" {
   group   = synology_group.g.name
   members = [%[3]s]
 }
-`, prefix, password, strings.Join(refs, ", "))
+`, prefix, password, strings.Join(refs, ", ")))
 }
 
 func dsmMembersLive(c *client.Client, group string, want ...string) resource.TestCheckFunc {
@@ -89,7 +71,7 @@ func dsmMembersLive(c *client.Client, group string, want ...string) resource.Tes
 func TestAccGroupMembers(t *testing.T) {
 	c, token := acctest.Setup(t, acctest.Groups, acctest.Users)
 	prefix := acctest.Prefix + token
-	password := accPassword(t)
+	password := acctest.Password(t)
 	group, u1, u2 := prefix+"-g", prefix+"-u1", prefix+"-u2"
 
 	resource.Test(t, resource.TestCase{
@@ -128,34 +110,5 @@ func TestAccGroupMembers(t *testing.T) {
 				Check:  dsmMembersLive(c, group, u2),
 			},
 		},
-	})
-}
-
-// TestAccGroupDataSource reads administrators and users, changing nothing.
-func TestAccGroupDataSource(t *testing.T) {
-	acctest.PreCheck(t)
-	t.Cleanup(func() { client.CloseAll(5 * time.Second) })
-
-	self := os.Getenv(provider.EnvUsername)
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.LiveFactories(),
-		Steps: []resource.TestStep{{
-			Config: acctest.LiveConfig(`
-data "synology_group" "administrators" {
-  name = "administrators"
-}
-
-data "synology_group" "users" {
-  name = "users"
-}
-`),
-			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckResourceAttr("data.synology_group.administrators", "gid", "101"),
-				resource.TestCheckTypeSetElemAttr("data.synology_group.administrators", "members.*", self),
-				resource.TestCheckTypeSetElemAttr("data.synology_group.administrators", "members.*", "admin"),
-				resource.TestCheckTypeSetElemAttr("data.synology_group.users", "members.*", "guest"),
-			),
-		}},
 	})
 }

@@ -34,7 +34,7 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 	ctx := context.Background()
 	name := dsmtest.Prefix + token
 	usr := name + "-u"
-	nas, real := "/"+name+"/acl", volume+"/"+name+"/acl"
+	nas, realPath := "/"+name+"/acl", volume+"/"+name+"/acl"
 
 	if err := share.Create(ctx, c, name, share.Settings{Volume: volume, RecycleBin: true}); err != nil {
 		t.Fatalf("create shared folder: %v", err)
@@ -44,7 +44,7 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		t.Fatalf("create folder: %v", err)
 	}
 
-	if err := user.Create(ctx, c, usr, client.NewSecret("Tf#"+name+name), "", ""); err != nil {
+	if err := user.Create(ctx, c, usr, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
@@ -55,21 +55,17 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		t.Errorf("shared folder root ACL: %+v, %v", root, err)
 	}
 
-	got, err := acl.Get(ctx, c, real)
+	got, err := acl.Get(ctx, c, realPath)
 	if err != nil || len(got.Explicit()) != 0 || !got.Inherited || !got.IsACL || !got.Editable || len(got.Entries) == 0 {
 		t.Errorf("new folder ACL: %+v, %v", got, err)
 	}
 
 	read := entry(acl.OwnerUser, usr, false, "read_data", "exe_file", "read_attr", "read_ext_attr", "read_perm")
-	change := acl.Change{RealPath: real, NASPath: nas, Entries: []acl.Entry{read}, Inherit: true}
-
-	if denied, err := acl.SelfDenied(ctx, c, change); err != nil || denied {
-		t.Errorf("check_self_denied for a user entry: %v, %v", denied, err)
-	}
+	change := acl.Change{RealPath: realPath, NASPath: nas, Entries: []acl.Entry{read}, Inherit: true}
 
 	set(t, c, change)
 
-	if got, err := acl.Get(ctx, c, real); err != nil || !acl.SameEntries(got.Explicit(), change.Entries) || !got.Inherited {
+	if got, err := acl.Get(ctx, c, realPath); err != nil || !acl.SameSet(got.Explicit(), change.Entries) || !got.Inherited {
 		t.Errorf("after set, ACL = %+v, %v", got, err)
 	}
 
@@ -78,21 +74,18 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 	deny := entry(acl.OwnerEveryone, acl.EveryoneName, true, "write_data")
 	deny.ChildFolders, deny.AllDescendants = false, false
 	admins := entry(acl.OwnerGroup, "administrators", false, acl.Permissions...)
-	change = acl.Change{RealPath: real, NASPath: nas, Entries: []acl.Entry{deny, admins}, Inherit: false}
+	change = acl.Change{RealPath: realPath, NASPath: nas, Entries: []acl.Entry{deny, admins}, Inherit: false}
 
 	set(t, c, change)
 
-	if got, err := acl.Get(ctx, c, real); err != nil || len(got.Explicit()) != 2 || got.Inherited {
-		t.Errorf("after set without inheritance, ACL = %+v, %v", got, err)
+	before, err := acl.Get(ctx, c, realPath)
+	if err != nil || len(before.Explicit()) != 2 || before.Inherited {
+		t.Errorf("after set without inheritance, ACL = %+v, %v", before, err)
 	}
 
-	// check_self_denied refuses a principal DSM does not have; set starts a
-	// task for it, whose status answers the same code.
-	unknown := acl.Change{RealPath: real, NASPath: nas, Entries: []acl.Entry{entry(acl.OwnerUser, name+"-nobody", false, "read_data")}, Inherit: true}
-	if _, err := acl.SelfDenied(ctx, c, unknown); client.ErrorCode(err) != acl.CodeBadPrincipal {
-		t.Errorf("check_self_denied naming a missing user answered %v, want code %d", err, acl.CodeBadPrincipal)
-	}
-
+	// A set naming a principal DSM does not have starts a task, whose status
+	// answers the code; the ACL stays as it was.
+	unknown := acl.Change{RealPath: realPath, NASPath: nas, Entries: []acl.Entry{entry(acl.OwnerUser, name+"-nobody", false, "read_data")}, Inherit: true}
 	if id, err := acl.Set(ctx, c, unknown); err != nil || id == "" {
 		t.Errorf("a set naming a missing user: task %q, %v", id, err)
 	} else {
@@ -105,10 +98,8 @@ func contract(t *testing.T, c *client.Client, token, volume string) {
 		}
 	}
 
-	// An everyone deny of everything would lock the signed-in account out.
-	lockout := acl.Change{RealPath: real, NASPath: nas, Entries: []acl.Entry{entry(acl.OwnerEveryone, acl.EveryoneName, true, acl.Permissions...)}}
-	if denied, err := acl.SelfDenied(ctx, c, lockout); err != nil || !denied {
-		t.Errorf("check_self_denied for an everyone deny: %v, %v", denied, err)
+	if got, err := acl.Get(ctx, c, realPath); err != nil || !acl.SameSet(got.Explicit(), before.Explicit()) || got.Inherited != before.Inherited {
+		t.Errorf("after a set naming a missing user, ACL = %+v, %v; want %+v", got, err, before)
 	}
 
 	for p, code := range map[string]int{

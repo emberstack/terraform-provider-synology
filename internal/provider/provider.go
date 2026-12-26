@@ -1,21 +1,25 @@
 // Package provider is the Terraform provider: its schema, its configuration
-// from the provider block and the environment, and the list of resources and
-// data sources each service package contributes.
+// from the provider block and the environment, and the list of resources, data
+// sources and actions each service package contributes.
 package provider
 
 import (
 	"context"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
@@ -85,8 +89,6 @@ type synologyProviderModel struct {
 	InsecureSkipVerify types.Bool   `tfsdk:"insecure_skip_verify"`
 	Timeout            types.String `tfsdk:"timeout"`
 	TLSSPKISHA256      types.Set    `tfsdk:"tls_spki_sha256"`
-	AllowScriptTasks   types.Bool   `tfsdk:"allow_script_tasks"`
-	AllowRootTasks     types.Bool   `tfsdk:"allow_root_tasks"`
 	AllowNASRebind     types.Bool   `tfsdk:"allow_nas_rebind"`
 }
 
@@ -128,8 +130,9 @@ func (p *synologyProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 			"Its password is read from `" + EnvPassword + "` or from the file named in `" + EnvPasswordFile + "`, never from configuration.",
 		Attributes: map[string]schema.Attribute{
 			"endpoint": schema.StringAttribute{
-				Description: "DSM HTTPS origin, such as `https://nas.example.com:5001`. Falls back to `" + EnvEndpoint + "`.",
-				Optional:    true,
+				Description: "DSM origin, such as `https://nas.example.com:5001`. An `http://` origin works too, but nothing encrypts the connection: " +
+					"the password travels in clear text, and `ca_file`, `insecure_skip_verify` and `tls_spki_sha256` are not used for the connection to DSM. Falls back to `" + EnvEndpoint + "`.",
+				Optional: true,
 			},
 			"username": schema.StringAttribute{
 				Description: "DSM account, without 2-factor authentication. Falls back to `" + EnvUsername + "`.",
@@ -140,7 +143,7 @@ func (p *synologyProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 				Optional:    true,
 			},
 			"insecure_skip_verify": schema.BoolAttribute{
-				Description: "Skip TLS certificate and hostname verification. Defaults to `false`. Falls back to `" + EnvInsecureSkipVerify + "`.",
+				Description: "Skip TLS certificate and hostname verification, so any server can pass for DSM. Defaults to `false`. Falls back to `" + EnvInsecureSkipVerify + "`.",
 				Optional:    true,
 			},
 			"timeout": schema.StringAttribute{
@@ -153,18 +156,6 @@ func (p *synologyProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 					"Conflicts with `insecure_skip_verify`. Falls back to `" + EnvTLSSPKISHA256 + "`, a comma-separated list.",
 				ElementType: types.StringType,
 				Optional:    true,
-			},
-			"allow_script_tasks": schema.BoolAttribute{
-				Description: "Allow creating and changing Task Scheduler tasks that run scripts on DSM (`synology_task_scheduled_script`, " +
-					"`synology_task_triggered_script`) and running tasks with `synology_task_run`. A script runs with every right of its " +
-					"owner. Destroying such a task and reading tasks need no opt-in. Defaults to `false`. Falls back to `" + EnvAllowScriptTasks + "`.",
-				Optional: true,
-			},
-			"allow_root_tasks": schema.BoolAttribute{
-				Description: "Also allow such tasks owned by `root`, which run with full control of DSM: creating one, changing a task's owner " +
-					"to or from `root`, changing a root-owned task, and running one. Each write of a root-owned task confirms the provider's " +
-					"password with DSM again. Needs `allow_script_tasks` too. Defaults to `false`. Falls back to `" + EnvAllowRootTasks + "`.",
-				Optional: true,
 			},
 			"allow_nas_rebind": schema.BoolAttribute{
 				Description: "Every resource is bound to the NAS it was created on or imported from, by DSM's model and serial number, " +
@@ -189,18 +180,18 @@ func (p *synologyProvider) ValidateConfig(ctx context.Context, req provider.Vali
 		return
 	}
 
-	if known(config.Endpoint) {
+	if hasValue(config.Endpoint) {
 		if err := client.CheckEndpoint(config.Endpoint.ValueString()); err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("endpoint"), "Invalid endpoint", err.Error())
 		}
 	}
 
-	if set(config.CAFile) && !config.InsecureSkipVerify.IsNull() && !config.InsecureSkipVerify.IsUnknown() && config.InsecureSkipVerify.ValueBool() {
+	if hasValue(config.CAFile) && isTrue(config.InsecureSkipVerify) {
 		resp.Diagnostics.AddAttributeError(path.Root("insecure_skip_verify"), "Conflicting TLS settings",
 			"ca_file and insecure_skip_verify are mutually exclusive: ca_file verifies DSM against a CA, insecure_skip_verify skips verification.")
 	}
 
-	if set(config.Timeout) {
+	if hasValue(config.Timeout) {
 		if _, err := parseTimeout(config.Timeout.ValueString()); err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("timeout"), "Invalid timeout", err.Error())
 		}
@@ -217,28 +208,7 @@ func (p *synologyProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 
-	attributes := []struct {
-		name    string
-		unknown bool
-	}{
-		{"endpoint", config.Endpoint.IsUnknown()},
-		{"username", config.Username.IsUnknown()},
-		{"ca_file", config.CAFile.IsUnknown()},
-		{"insecure_skip_verify", config.InsecureSkipVerify.IsUnknown()},
-		{"timeout", config.Timeout.IsUnknown()},
-		{"tls_spki_sha256", !fullyKnown(config.TLSSPKISHA256)},
-		{"allow_script_tasks", config.AllowScriptTasks.IsUnknown()},
-		{"allow_root_tasks", config.AllowRootTasks.IsUnknown()},
-		{"allow_nas_rebind", config.AllowNASRebind.IsUnknown()},
-	}
-
-	for _, a := range attributes {
-		if a.unknown {
-			resp.Diagnostics.AddAttributeError(path.Root(a.name), "Unknown provider configuration",
-				a.name+" must be known when the provider is configured.")
-		}
-	}
-
+	refuseUnknown(req.Config.Raw, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -255,32 +225,36 @@ func (p *synologyProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 
-	scripts, root, err := optIns(config, p.env)
-	if err != nil {
-		kit.AddError(&resp.Diagnostics, "Invalid DSM provider configuration", err)
-		return
-	}
-
 	rebind, err := boolOrEnv(config.AllowNASRebind, p.env, EnvAllowNASRebind)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Invalid DSM provider configuration", err)
 		return
 	}
 
-	if cfg.InsecureSkipVerify {
-		resp.Diagnostics.AddWarning("TLS verification is off: the password is sent to an unauthenticated peer",
-			"insecure_skip_verify is set, so DSM's certificate and hostname are not checked. "+
-				"Anyone on the network path can impersonate DSM and capture the password. "+
-				"Set ca_file to verify DSM instead.")
-	}
-
 	data := &kit.ProviderData{
-		Client: c, ReadBackBudget: p.readBackBudget, AllowScriptTasks: scripts, AllowRootTasks: root,
+		Client: c, ReadBackBudget: p.readBackBudget,
 		Identify: p.identify(c), AllowNASRebind: rebind,
 	}
 	resp.DataSourceData = data
 	resp.ResourceData = data
 	resp.ActionData = data
+}
+
+// refuseUnknown reports every attribute of the provider block that is not known
+// yet, wholly or in part: an unknown value would read as an empty one, and
+// override the attribute's variable with it.
+func refuseUnknown(config tftypes.Value, diags *diag.Diagnostics) {
+	var attributes map[string]tftypes.Value
+	if err := config.As(&attributes); err != nil {
+		diags.AddError("Unreadable provider configuration", "The provider block is not an object; this is a provider bug.")
+		return
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(attributes)) {
+		if !attributes[name].IsFullyKnown() {
+			diags.AddAttributeError(path.Root(name), "Unknown provider configuration", name+" must be known when the provider is configured.")
+		}
+	}
 }
 
 // families lists every API family's resources and data sources, one line per
@@ -353,13 +327,13 @@ func (p *synologyProvider) Actions(_ context.Context) []func() action.Action {
 	return out
 }
 
-func known(v types.String) bool {
-	return !v.IsNull() && !v.IsUnknown()
+// hasValue reports a known string that is not empty: an empty one is unset.
+func hasValue(v types.String) bool {
+	return kit.Known(v) && v.ValueString() != ""
 }
 
-// set reports a known, non-empty value: an empty string configures nothing.
-func set(v types.String) bool {
-	return known(v) && v.ValueString() != ""
+func isTrue(v types.Bool) bool {
+	return !v.IsUnknown() && v.ValueBool()
 }
 
 func parseTimeout(raw string) (time.Duration, error) {

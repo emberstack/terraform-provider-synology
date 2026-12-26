@@ -20,9 +20,9 @@ func contract(t *testing.T, c *client.Client, token string) {
 
 	ctx := context.Background()
 	name, missing := dsmtest.Prefix+token+"-u", dsmtest.Prefix+token+"-missing"
-	password := client.NewSecret(`Tf#"\` + token + token)
+	password := client.NewSecret(`"\` + acctest.Password(t))
 
-	if err := user.Create(ctx, c, name, password, "contract", "contract@example.com"); err != nil {
+	if err := user.Create(ctx, c, name, user.Account{Password: password, Description: "contract", Email: "contract@example.com"}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -31,11 +31,11 @@ func contract(t *testing.T, c *client.Client, token string) {
 		t.Fatalf("after create, find = %+v, %v, %v", u, found, err)
 	}
 
-	if err := user.Create(ctx, c, name, password, "", ""); client.ErrorCode(err) != user.CodeExists {
+	if err := user.Create(ctx, c, name, user.Account{Password: password}); client.ErrorCode(err) != user.CodeExists {
 		t.Errorf("a duplicate create answered %v, want code %d", err, user.CodeExists)
 	}
 
-	if err := user.Set(ctx, c, name, client.Secret{}, "changed", "contract@example.com"); err != nil {
+	if err := user.Set(ctx, c, name, user.Account{Description: "changed", Email: "contract@example.com"}); err != nil {
 		t.Errorf("set: %v", err)
 	}
 
@@ -49,15 +49,16 @@ func contract(t *testing.T, c *client.Client, token string) {
 	}
 
 	// A new password travels as a JSON string too.
-	if err := user.Set(ctx, c, name, client.NewSecret(`Tf#\"new`+token), "no email key", "contract@example.com"); err != nil {
+	rotated := user.Account{Password: client.NewSecret(`\"` + acctest.Password(t)), Description: "no email key", Email: "contract@example.com"}
+	if err := user.Set(ctx, c, name, rotated); err != nil {
 		t.Errorf("set with a new password: %v", err)
 	}
 
-	if err := user.Set(ctx, c, missing, client.Secret{}, "", ""); client.ErrorCode(err) != user.CodeNotFound {
+	if err := user.Set(ctx, c, missing, user.Account{}); client.ErrorCode(err) != user.CodeNotFound {
 		t.Errorf("a set of a missing user answered %v, want code %d", err, user.CodeNotFound)
 	}
 
-	flags(t, c, name, missing)
+	accountSettings(t, c, name, missing)
 
 	if err := user.Delete(ctx, c, missing); client.ErrorCode(err) != user.CodeDeleteNotFound {
 		t.Errorf("a delete of a missing user answered %v, want code %d", err, user.CodeDeleteNotFound)
@@ -102,14 +103,20 @@ func TestAccUserContract(t *testing.T) {
 	contract(t, c, token)
 }
 
-// flags is how DSM stores and reports the account settings: expired,
+// accountSettings is how DSM stores and reports the account settings: expired,
 // cannot_chg_passwd and passwd_never_expire.
-func flags(t *testing.T, c *client.Client, name, missing string) {
+func accountSettings(t *testing.T, c *client.Client, name, missing string) {
 	t.Helper()
 
 	ctx := context.Background()
 	str := func(s string) *string { return &s }
 	yes, no := true, false
+
+	// set changes only the account settings; description and email stay as the
+	// caller left them.
+	set := func(s user.AccountSettings) error {
+		return user.Set(ctx, c, name, user.Account{Description: "no email key", Email: "contract@example.com", Settings: s})
+	}
 
 	detail := func() user.Detail {
 		t.Helper()
@@ -127,7 +134,7 @@ func flags(t *testing.T, c *client.Client, name, missing string) {
 		t.Errorf("get after create = %+v", d)
 	}
 
-	if err := user.SetWith(ctx, c, name, client.Secret{}, "no email key", "contract@example.com", user.Flags{Expired: str(user.ExpiredDisabled), CannotChangePassword: &yes}); err != nil {
+	if err := set(user.AccountSettings{Expired: str(user.ExpiredDisabled), CannotChangePassword: &yes}); err != nil {
 		t.Errorf("set disabled: %v", err)
 	}
 
@@ -141,7 +148,7 @@ func flags(t *testing.T, c *client.Client, name, missing string) {
 		t.Fatalf("ExpiredValue = %q, %v", date, err)
 	}
 
-	if err := user.SetWith(ctx, c, name, client.Secret{}, "no email key", "contract@example.com", user.Flags{Expired: &date, CannotChangePassword: &no}); err != nil {
+	if err := set(user.AccountSettings{Expired: &date, CannotChangePassword: &no}); err != nil {
 		t.Errorf("set an expiry date: %v", err)
 	}
 
@@ -150,7 +157,7 @@ func flags(t *testing.T, c *client.Client, name, missing string) {
 	}
 
 	// DSM answers success to a date it cannot read and keeps the old value.
-	if err := user.SetWith(ctx, c, name, client.Secret{}, "no email key", "contract@example.com", user.Flags{Expired: str("2032-01-05")}); err != nil {
+	if err := set(user.AccountSettings{Expired: str("2032-01-05")}); err != nil {
 		t.Errorf("set an unreadable date: %v", err)
 	}
 
@@ -164,7 +171,7 @@ func flags(t *testing.T, c *client.Client, name, missing string) {
 		t.Fatalf("password expiry: %v", err)
 	}
 
-	if err := user.SetWith(ctx, c, name, client.Secret{}, "no email key", "contract@example.com", user.Flags{Expired: str(user.ExpiredNormal), PasswordNeverExpires: &no}); err != nil {
+	if err := set(user.AccountSettings{Expired: str(user.ExpiredNormal), PasswordNeverExpires: &no}); err != nil {
 		t.Errorf("set passwd_never_expire false: %v", err)
 	}
 
@@ -195,7 +202,12 @@ func flags(t *testing.T, c *client.Client, name, missing string) {
 
 	// create takes the account settings too.
 	other := name + "-flags"
-	if err := user.CreateWith(ctx, c, other, client.NewSecret("Tf#9Aa"+name[len(name)-8:]+"x"), "", "", user.Flags{Expired: str(user.ExpiredDisabled), CannotChangePassword: &yes}); err != nil {
+	disabled := user.Account{
+		Password: client.NewSecret(acctest.Password(t)),
+		Settings: user.AccountSettings{Expired: str(user.ExpiredDisabled), CannotChangePassword: &yes},
+	}
+
+	if err := user.Create(ctx, c, other, disabled); err != nil {
 		t.Fatalf("create with settings: %v", err)
 	}
 

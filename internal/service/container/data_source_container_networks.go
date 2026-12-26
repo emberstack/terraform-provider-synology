@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmcontainer "github.com/emberstack/terraform-provider-synology/internal/dsm/container"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
@@ -95,7 +96,7 @@ func (d *containerNetworksDataSource) Read(ctx context.Context, _ datasource.Rea
 		state.Networks = append(state.Networks, containerNetworksItemModel{
 			ID: types.StringValue(n.ID), Name: types.StringValue(n.Name), Driver: orNull(n.Driver),
 			Subnet: orNull(n.Subnet), Gateway: orNull(n.Gateway), IPRange: orNull(n.IPRange), EnableIPv6: types.BoolValue(n.IPv6),
-			IPv6Subnet: orNull(str(n.IPv6Subnet)), IPv6Gateway: orNull(str(n.IPv6Gateway)), IPv6IPRange: orNull(str(n.IPv6IPRange)),
+			IPv6Subnet: orNull(dsm.Deref(n.IPv6Subnet)), IPv6Gateway: orNull(dsm.Deref(n.IPv6Gateway)), IPv6IPRange: orNull(dsm.Deref(n.IPv6IPRange)),
 			Containers: stringList(n.Containers),
 		})
 	}

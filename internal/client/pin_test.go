@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
-	"github.com/emberstack/terraform-provider-synology/internal/dsm/share"
 	"github.com/emberstack/terraform-provider-synology/internal/testing/dsmfake"
 )
 
@@ -81,7 +80,7 @@ func localhostURL(f *dsmfake.Fake) string {
 	return strings.Replace(f.URL(), "127.0.0.1", "localhost", 1)
 }
 
-func transportCause(err error) string {
+func transportCause(err error) client.TransportCause {
 	var transportErr *client.TransportError
 	if errors.As(err, &transportErr) {
 		return transportErr.Cause
@@ -93,7 +92,7 @@ func transportCause(err error) string {
 func TestSPKIPin(t *testing.T) {
 	t.Parallel()
 
-	f := dsmfake.New(t)
+	f := thingFake(t)
 	pin := client.SPKIPin(f.Server.Certificate())
 
 	sum := sha256.Sum256(f.Server.Certificate().RawSubjectPublicKeyInfo)
@@ -111,7 +110,7 @@ func TestSPKIPin(t *testing.T) {
 			TLSSPKISHA256: []string{randomPin(t), pin},
 		})
 
-		if _, err := share.List(context.Background(), c); err != nil {
+		if _, err := listThings(context.Background(), c); err != nil {
 			t.Errorf("%s with a matching pin: %v", endpoint, err)
 		}
 	}
@@ -124,7 +123,7 @@ func TestSPKIPinMismatch(t *testing.T) {
 	c := newClient(t, client.Config{Endpoint: f.URL(), TLSSPKISHA256: []string{randomPin(t)}})
 
 	_, err := c.APIInfo(context.Background(), nil)
-	if transportCause(err) != "tls-pin" {
+	if transportCause(err) != client.CausePinMismatch {
 		t.Fatalf("error = %v, want a tls-pin TransportError", err)
 	}
 
@@ -152,12 +151,12 @@ func TestSPKIPinWithCAFile(t *testing.T) {
 
 	cases := map[string]struct {
 		endpoint, caFile, pin string
-		cause                 string
+		cause                 client.TransportCause
 	}{
 		"all match":      {f.URL(), fakeCA, pin, ""},
-		"pin mismatch":   {f.URL(), fakeCA, randomPin(t), "tls-pin"},
-		"other CA":       {f.URL(), writePEM(t, otherCA(t)), pin, "x509-unknown-authority"},
-		"other hostname": {localhostURL(f), fakeCA, pin, "x509-hostname"},
+		"pin mismatch":   {f.URL(), fakeCA, randomPin(t), client.CausePinMismatch},
+		"other CA":       {f.URL(), writePEM(t, otherCA(t)), pin, client.CauseUnknownAuthority},
+		"other hostname": {localhostURL(f), fakeCA, pin, client.CauseHostname},
 	}
 
 	for name, tc := range cases {

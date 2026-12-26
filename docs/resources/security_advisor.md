@@ -3,12 +3,12 @@
 page_title: "synology_security_advisor Resource - Synology DSM"
 subcategory: ""
 description: |-
-  Security Advisor's settings (Security Advisor > Advanced): the scan schedule and the report settings, and the baseline in force (read only). DSM keeps the schedule in a Task Scheduler task of its own, which the provider changes only through Security Advisor. The provider never starts or stops a scan, and does not choose the custom checklist's items. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID security_advisor. Destroying the resource leaves DSM's settings as they are.
+  Security Advisor's settings (Security Advisor > Advanced): the baseline, the scan schedule and the report settings. DSM keeps the schedule in a Task Scheduler task of its own, which the provider changes only through Security Advisor. The provider never starts or stops a scan, and does not choose the custom checklist's items. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID security_advisor. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_security_advisor (Resource)
 
-Security Advisor's settings (Security Advisor > Advanced): the scan schedule and the report settings, and the baseline in force (read only). DSM keeps the schedule in a Task Scheduler task of its own, which the provider changes only through Security Advisor. The provider never starts or stops a scan, and does not choose the custom checklist's items. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `security_advisor`. Destroying the resource leaves DSM's settings as they are.
+Security Advisor's settings (Security Advisor > Advanced): the baseline, the scan schedule and the report settings. DSM keeps the schedule in a Task Scheduler task of its own, which the provider changes only through Security Advisor. The provider never starts or stops a scan, and does not choose the custom checklist's items. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `security_advisor`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
@@ -28,17 +28,17 @@ resource "synology_security_advisor" "this" {
 
 ### Optional
 
+- `baseline` (String) The checklist scans run: `home` (home and personal use), `company` (work and business) or `custom` (the items chosen in Security Advisor). When the provider changes it, DSM resets the custom checklist's real-time checks: abnormal sign-in detection goes off and its learning period starts again.
 - `daily_report` (Boolean) Whether Security Advisor writes a daily report to `report_location`.
 - `monthly_report` (Boolean) Whether Security Advisor writes a monthly report to `report_location`.
 - `report_location` (String) The folder reports go to, as Security Advisor shows it: a shared folder and an optional path inside it, without a leading slash, such as `docs/reports`. Empty when none is chosen.
 - `schedule_enabled` (Boolean) Whether Security Advisor scans on a schedule.
 - `schedule_hour` (Number) The hour the scheduled scan starts, 0 to 23, in DSM's time zone.
 - `schedule_minute` (Number) The minute the scheduled scan starts, 0 to 59.
-- `schedule_weekdays` (Set of Number) The days the scheduled scan runs, 0 for Sunday to 6 for Saturday.
+- `schedule_weekdays` (Set of Number) The days the scheduled scan runs, 0 for Sunday to 6 for Saturday. DSM also stores a schedule without a day.
 
 ### Read-Only
 
-- `baseline` (String) The checklist scans run, as DSM shows it: `home` (home and personal use), `company` (work and business) or `custom` (the items chosen in Security Advisor). Read only: a write of the baseline makes DSM reset the custom checklist's real-time checks, so the provider never writes it; choose it in Security Advisor.
 - `id` (String) Always `security_advisor`: DSM keeps one of this setting group.
 
 ## Import

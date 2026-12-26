@@ -3,8 +3,8 @@
 // (SYNO.Core.Certificate) and the services each one serves
 // (SYNO.Core.Certificate.Service).
 //
-// The family never makes a certificate the default; it sends as_default only
-// to keep the default certificate the default when it writes it. Rebinding
+// MakeDefault alone makes another certificate the default; every other write
+// sends as_default only to keep the default certificate the default. Rebinding
 // DSM's own web service (system/default) or replacing the material of the
 // certificate it uses changes the certificate DSM serves on its own HTTPS
 // port, which the provider connects to: the caller's TLS settings must
@@ -64,12 +64,13 @@ const restartTimeout = 3 * time.Minute
 
 // The methods. Every call is a POST. import is a multipart upload, which DSM
 // answers with 119 unless the session also travels in the id cookie; it
-// reads the text fields, sent before the files, verbatim: id ("" for a new certificate, an id to replace
-// that certificate's material in place), desc, and the file parts key, cert
-// and inter_cert. as_default is sent only to keep the default certificate the
-// default, as DSM's editor does when it writes one. Writes may answer
-// restart_httpd: true, when DSM restarts its web server to load a
-// certificate it serves.
+// reads the text fields, sent before the files, verbatim: id ("" for a new
+// certificate, an id to replace that certificate's material in place), desc,
+// and the file parts key, cert and inter_cert. as_default: true on a set makes
+// that certificate the default (MakeDefault), and on a set or an import keeps
+// the default certificate the default, as DSM's editor does when it writes
+// one. Writes may answer restart_httpd: true, when DSM restarts its web server
+// to load a certificate it serves.
 var (
 	MethodList = client.Method{API: crtAPI, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
 

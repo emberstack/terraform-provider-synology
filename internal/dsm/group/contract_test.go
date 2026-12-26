@@ -3,7 +3,6 @@ package group_test
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
@@ -99,7 +98,7 @@ func members(t *testing.T, c *client.Client, name, missing string) {
 	ctx := context.Background()
 	u := name + "-u"
 
-	if err := user.Create(ctx, c, u, client.NewSecret("Tf#9Aa"+strings.ReplaceAll(u, "-", "!")), "", ""); err != nil {
+	if err := user.Create(ctx, c, u, user.Account{Password: client.NewSecret(acctest.Password(t))}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

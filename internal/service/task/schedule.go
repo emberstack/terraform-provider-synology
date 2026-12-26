@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	dsmtask "github.com/emberstack/terraform-provider-synology/internal/dsm/task"
+	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
 // scheduleModel is the schedule block of synology_task_scheduled_script.
@@ -74,32 +75,32 @@ func scheduleAttribute() schema.SingleNestedAttribute {
 				Default:  stringdefault.StaticString("none"),
 			},
 			"hour": schema.Int64Attribute{
-				Description: "Hour of the first run on each day, 0 to 23.",
+				Description: "Hour of the first run on each day, 0 to 23 in DSM's UI. DSM stores larger numbers of a schedule unchecked; none may be negative.",
 				Required:    true,
 			},
 			"minute": schema.Int64Attribute{
-				Description: "Minute of the first run, 0 to 59; must be 0 with `repeat_every_minutes`. Defaults to 0.",
+				Description: "Minute of the first run. DSM's UI starts the repeats of `repeat_every_minutes` on the hour, minute 0. Defaults to 0.",
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(0),
 			},
 			"repeat_every_minutes": schema.Int64Attribute{
-				Description: "Run again every 1, 5, 10, 15, 20 or 30 minutes from `hour` until `repeat_until_hour`. Conflicts with " +
-					"`repeat_every_hours`. Defaults to 0, no repeat.",
+				Description: "Run again every this many minutes from `hour` until `repeat_until_hour`. DSM's UI offers 1, 5, 10, 15, " +
+					"20 and 30, and either this or `repeat_every_hours`. Defaults to 0, no repeat.",
 				Optional: true,
 				Computed: true,
 				Default:  int64default.StaticInt64(0),
 			},
 			"repeat_every_hours": schema.Int64Attribute{
-				Description: "Run again every this many hours from `hour` until `repeat_until_hour`, at most `23 - hour`. Conflicts " +
-					"with `repeat_every_minutes`. Defaults to 0, no repeat.",
+				Description: "Run again every this many hours from `hour` until `repeat_until_hour`. DSM's UI offers either this or " +
+					"`repeat_every_minutes`. Defaults to 0, no repeat.",
 				Optional: true,
 				Computed: true,
 				Default:  int64default.StaticInt64(0),
 			},
 			"repeat_until_hour": schema.Int64Attribute{
-				Description: "Last hour a repeat runs in, from `hour` to 23; with `repeat_every_hours`, one of the repeat hours " +
-					"(`hour` plus a multiple of it). Required with a repeat, not allowed without.",
+				Description: "Last hour a repeat runs in. With `repeat_every_hours`, DSM's UI offers the repeat hours only: `hour` plus " +
+					"a multiple of it. Not before `hour`: DSM would store `hour` instead. Required with a repeat, not allowed without.",
 				Optional: true,
 			},
 		},
@@ -112,7 +113,7 @@ func scheduleAttribute() schema.SingleNestedAttribute {
 func scheduleFrom(ctx context.Context, v types.Object) (dsmtask.Schedule, bool, diag.Diagnostics) {
 	var s dsmtask.Schedule
 
-	if v.IsNull() || v.IsUnknown() {
+	if !kit.Known(v) {
 		return s, false, nil
 	}
 
@@ -130,7 +131,7 @@ func scheduleFrom(ctx context.Context, v types.Object) (dsmtask.Schedule, bool, 
 			known = false
 		}
 
-		if v.IsNull() || v.IsUnknown() {
+		if !kit.Known(v) {
 			return def
 		}
 
@@ -186,7 +187,7 @@ func scheduleFrom(ctx context.Context, v types.Object) (dsmtask.Schedule, bool, 
 	case repeat && m.RepeatUntilHour.IsNull():
 		diags.AddAttributeError(path.Root("schedule").AtName("repeat_until_hour"), "Missing repeat_until_hour",
 			"Set repeat_until_hour together with repeat_every_minutes or repeat_every_hours.")
-	case !repeat && !m.RepeatUntilHour.IsNull() && !m.RepeatUntilHour.IsUnknown():
+	case !repeat && kit.Known(m.RepeatUntilHour):
 		diags.AddAttributeError(path.Root("schedule").AtName("repeat_until_hour"), "repeat_until_hour without a repeat",
 			"repeat_until_hour applies with repeat_every_minutes or repeat_every_hours only.")
 	case !repeat:
@@ -217,7 +218,7 @@ func checkSchedule(ctx context.Context, v types.Object) diag.Diagnostics {
 func checkEmpty(ctx context.Context, v types.Object) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	if v.IsNull() || v.IsUnknown() {
+	if !kit.Known(v) {
 		return diags
 	}
 
@@ -230,12 +231,12 @@ func checkEmpty(ctx context.Context, v types.Object) diag.Diagnostics {
 		name string
 		set  types.Set
 	}{{"days_of_week", m.DaysOfWeek}, {"weeks_of_month", m.WeeksOfMonth}} {
-		if !s.set.IsNull() && !s.set.IsUnknown() && len(s.set.Elements()) == 0 {
+		if kit.Known(s.set) && len(s.set.Elements()) == 0 {
 			diags.AddAttributeError(path.Root("schedule").AtName(s.name), "Invalid schedule", s.name+" must not be empty: list a value, or leave it unset.")
 		}
 	}
 
-	if !m.Date.IsNull() && !m.Date.IsUnknown() && m.Date.ValueString() == "" {
+	if kit.Known(m.Date) && m.Date.ValueString() == "" {
 		diags.AddAttributeError(path.Root("schedule").AtName("date"), "Invalid schedule", "date must not be empty: set a date, or leave it unset.")
 	}
 

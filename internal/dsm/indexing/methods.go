@@ -18,7 +18,8 @@ const (
 // default, exist}]}; set takes the whole list, {folders: [{name, path,
 // types, default}]}, and DSM indexes what it lists. Scheduler get answers
 // {mode, week: [7 bools, Sunday first], start: {hour}, duration,
-// manual_action_by_user}; set takes {mode: "always"} or the whole schedule.
+// manual_action_by_user}; set takes the whole schedule, or {mode: "always"},
+// after which DSM keeps and still answers the days and hours it had.
 // ThumbnailQuality get answers {thumbnail_quality, packages}; set takes
 // thumbnail_quality. Every set is a settings write; IndexFolder's paths must
 // lie in a prefixed shared folder.

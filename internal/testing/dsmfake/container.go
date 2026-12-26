@@ -461,7 +461,7 @@ func (f *Fake) createProject(w http.ResponseWriter, s *containerState, form url.
 	}
 
 	if portal {
-		f.t.Errorf("dsmfake: SYNO.Docker.Project.create with the web portal on; the provider never asks for it")
+		f.neverSent("SYNO.Docker.Project.create with the web portal on; the provider never asks for it")
 	}
 
 	if !projectName.MatchString(name) {
@@ -677,12 +677,6 @@ func (f *Fake) SetContainerStatus(name, status string) {
 			p.running = false
 		}
 	})
-}
-
-// RunContainers starts or stops a project's containers without changing its
-// status, as a start or stop does to a project whose build failed.
-func (f *Fake) RunContainers(name string, running bool) {
-	f.withProject(name, func(_ *containerState, p *fakeProject) { p.running = running && len(p.containers) > 0 })
 }
 
 // ReplaceContainerProject gives a project a new id, as if deleted and created

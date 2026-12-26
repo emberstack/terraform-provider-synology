@@ -34,6 +34,17 @@ func imageThere(f *dsmfake.Fake, tag string, want bool) resource.TestCheckFunc {
 	}
 }
 
+// noPullTasks checks that DSM holds no pull task: every pull's end was read.
+func noPullTasks(f *dsmfake.Fake) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		if n := f.PullTasks(); n != 0 {
+			return fmt.Errorf("DSM still holds %d pull tasks after the apply", n)
+		}
+
+		return nil
+	}
+}
+
 func TestContainerImageLifecycle(t *testing.T) {
 	t.Parallel()
 
@@ -106,6 +117,29 @@ func TestContainerImageLifecycle(t *testing.T) {
 	})
 }
 
+// A tag comes off an image a container uses while the image has another one.
+func TestContainerImageSecondTagInUse(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             imageThere(f, imgTag, false),
+		Steps: []resource.TestStep{
+			{Config: imageConfig(f, imgTag, "  deletion_protection = false")},
+			{
+				PreConfig: func() {
+					f.TagDockerImage(imgRepo, imgTag, "tfacc-second")
+					f.AddDockerContainer("tfacc-c1", imgRepo+":"+imgTag, true, false)
+				},
+				Config: acctest.FakeConfig(f, ""),
+				Check:  imageThere(f, "tfacc-second", true),
+			},
+		},
+	})
+}
+
 func TestContainerImageRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -150,7 +184,6 @@ func TestContainerImageLostPull(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					imageThere(f, imgTag, true),
 					dockerCalls(f, "SYNO.Docker.Image.pull_start", 1),
-					dockerCalls(f, "SYNO.Docker.Image.pull_status", 0),
 				),
 			},
 			{
@@ -183,10 +216,7 @@ func TestContainerImagePullBusy(t *testing.T) {
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config: imageConfig(f, imgTag, "  deletion_protection = false"),
-			Check: resource.ComposeAggregateTestCheckFunc(
-				imageThere(f, imgTag, true),
-				dockerCalls(f, "SYNO.Docker.Image.pull_status", 5),
-			),
+			Check:  resource.ComposeAggregateTestCheckFunc(imageThere(f, imgTag, true), noPullTasks(f)),
 		}},
 	})
 }
@@ -203,28 +233,14 @@ func TestContainerImageRepullBusy(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
-			{
-				Config: imageConfig(f, imgTag, "  deletion_protection = false"),
-				Check:  dockerCalls(f, "SYNO.Docker.Image.pull_status", 1),
-			},
+			{Config: imageConfig(f, imgTag, "  deletion_protection = false")},
 			{
 				PreConfig: func() {
 					f.SetPullPolls(2)
 					f.FailOnce("SYNO.Docker.Image.pull_status", 117)
 				},
 				Config: imageConfig(f, imgTag, "  pull_triggers = { day = \"1\" }\n  deletion_protection = false"),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					// One busy answer, two unfinished reports, then the end.
-					dockerCalls(f, "SYNO.Docker.Image.pull_status", 5),
-					dockerCalls(f, "SYNO.Entry.Request.Polling.list", 1),
-					func(*terraform.State) error {
-						if n := f.PullTasks(); n != 0 {
-							return fmt.Errorf("DSM still holds %d pull tasks after the apply", n)
-						}
-
-						return nil
-					},
-				),
+				Check:  noPullTasks(f),
 			},
 		},
 	})
@@ -252,16 +268,90 @@ func TestContainerImagePullEndReadElsewhere(t *testing.T) {
 				ExpectError: regexp.MustCompile(`Docker image pull failed`),
 			},
 			{
-				PreConfig: func() {
-					if n := f.Calls("SYNO.Docker.Image.pull_status"); n != 1 {
-						t.Errorf("the failed pull read pull_status %d times, want 1", n)
-					}
-				},
 				Config: imageConfig(f, imgTag, "  deletion_protection = false"),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					imageThere(f, imgTag, true),
-					dockerCalls(f, "SYNO.Docker.Image.pull_status", 2),
-				),
+				Check:  imageThere(f, imgTag, true),
+			},
+		},
+	})
+}
+
+// DSM lists the image all through a re-pull, so a re-pull that failed, whose
+// reply was lost or that ran out of time is an error that keeps the prior
+// triggers: the next apply pulls again.
+func TestContainerImageRepullFails(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	const (
+		unprotected = "  deletion_protection = false\n"
+		trigger     = unprotected + "  pull_triggers = { day = \"1\" }\n"
+	)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: imageConfig(f, imgTag, unprotected)},
+			{
+				PreConfig:   func() { f.FailOnce("SYNO.Docker.Image.pull_status", 1202) },
+				Config:      imageConfig(f, imgTag, trigger),
+				ExpectError: regexp.MustCompile(`Docker image pull failed`),
+			},
+			{
+				PreConfig:   func() { f.FailAfterOnce("SYNO.Docker.Image.pull_start", 117) },
+				Config:      imageConfig(f, imgTag, trigger),
+				ExpectError: regexp.MustCompile(`Pulling Docker image`),
+			},
+			{
+				PreConfig:   func() { f.SetPullPolls(1000) },
+				Config:      imageConfig(f, imgTag, trigger+"  timeouts {\n    update = \"1s\"\n  }\n"),
+				ExpectError: regexp.MustCompile(`(?s)Docker image pull did not finish.*timeouts\.update`),
+			},
+			{
+				PreConfig: func() { f.SetPullPolls(0) },
+				Config:    imageConfig(f, imgTag, trigger),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(imgAddr, plancheck.ResourceActionUpdate),
+					plancheck.ExpectUnknownValue(imgAddr, tfjsonpath.New("image_id")),
+				}},
+				Check: resource.TestCheckResourceAttr(imgAddr, "pull_triggers.day", "1"),
+			},
+		},
+	})
+}
+
+func TestContainerImageCreateTimesOut(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.SetPullPolls(1000)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      imageConfig(f, imgTag, "  timeouts {\n    create = \"1s\"\n  }"),
+			ExpectError: regexp.MustCompile(`(?s)Docker image pull did not finish.*timeouts\.create`),
+		}},
+	})
+}
+
+// An update without a pull changes only settings DSM does not know, so a tag
+// that moved since the plan does not fail it: the next refresh shows the move.
+func TestContainerImageUpdateWithoutPull(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: imageConfig(f, imgTag, "")},
+			{
+				Config: imageConfig(f, imgTag, "  deletion_protection = false"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					acctest.BetweenPlanAndApply(func() { f.MoveDockerImageTag(imgRepo, imgTag) }),
+				}},
+				Check: resource.TestCheckResourceAttr(imgAddr, "deletion_protection", "false"),
 			},
 		},
 	})

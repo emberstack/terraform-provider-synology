@@ -56,14 +56,14 @@ func call(ctx context.Context, c *client.Client, m client.Method, p client.Param
 	return data, nil
 }
 
-// named returns the items' ifname (or id) fields; an item without one fails
-// the read, because the lists are joined by name.
-func named(m client.Method, items []dsm.Object, key string) (map[string]dsm.Object, []string, error) {
+// named returns the items by their ifname, and the names in the items' order;
+// an item without one fails the read, because the lists are joined by name.
+func named(m client.Method, items []dsm.Object) (map[string]dsm.Object, []string, error) {
 	byName := make(map[string]dsm.Object, len(items))
 	names := make([]string, 0, len(items))
 
 	for _, o := range items {
-		name := o.String(key)
+		name := o.String("ifname")
 		if name == nil || *name == "" {
 			return nil, nil, &client.UnexpectedReplyError{API: m.API, Method: m.Name, What: "an interface lacks its name"}
 		}
@@ -92,7 +92,7 @@ func Interfaces(ctx context.Context, c *client.Client) ([]Interface, error) {
 		return nil, err
 	}
 
-	_, names, err := named(MethodInterfaceList, items, "ifname")
+	_, names, err := named(MethodInterfaceList, items)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func Interfaces(ctx context.Context, c *client.Client) ([]Interface, error) {
 		return nil, err
 	}
 
-	ethernet, _, err := named(MethodEthernetList, ethernetItems, "ifname")
+	ethernet, _, err := named(MethodEthernetList, ethernetItems)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func Bonds(ctx context.Context, c *client.Client) ([]Bond, error) {
 		return nil, err
 	}
 
-	_, names, err := named(MethodBondList, items, "ifname")
+	_, names, err := named(MethodBondList, items)
 	if err != nil {
 		return nil, err
 	}

@@ -26,22 +26,15 @@ import (
 
 const alarmKind = "Resource Monitor alarm"
 
-// metric is one system resource an alarm watches, with DSM's resource code
-// and the thresholds Resource Monitor accepts for it.
+// metric is a system resource by the provider's name and DSM's code. The codes
+// have no documented source: reading a rule back shows that DSM keeps the code,
+// not what it measures.
 type metric struct {
 	name     string
 	resource int64
-	min, max int64
 }
 
-var metrics = []metric{
-	{"cpu", 0, 60, 99},
-	{"load_1", 1, 1, 1000},
-	{"load_5", 2, 1, 1000},
-	{"load_15", 3, 1, 1000},
-	{"memory", 4, 1, 99},
-	{"gpu", 11, 60, 99},
-}
+var metrics = []metric{{"cpu", 0}, {"load_1", 1}, {"load_5", 2}, {"load_15", 3}, {"memory", 4}, {"gpu", 11}}
 
 func metricNamed(name string) (metric, bool) {
 	i := slices.IndexFunc(metrics, func(m metric) bool { return m.name == name })
@@ -74,19 +67,19 @@ func severityName(code int64) (string, bool) {
 }
 
 var (
-	_ resource.ResourceWithConfigure      = (*alarmResource)(nil)
-	_ resource.ResourceWithIdentity       = (*alarmResource)(nil)
-	_ resource.ResourceWithImportState    = (*alarmResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*alarmResource)(nil)
+	_ resource.ResourceWithConfigure      = (*resourceMonitorAlarmResource)(nil)
+	_ resource.ResourceWithIdentity       = (*resourceMonitorAlarmResource)(nil)
+	_ resource.ResourceWithImportState    = (*resourceMonitorAlarmResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*resourceMonitorAlarmResource)(nil)
 )
 
 // NewResourceMonitorAlarmResource returns the synology_resource_monitor_alarm
 // resource.
 func NewResourceMonitorAlarmResource() resource.Resource {
-	return &alarmResource{}
+	return &resourceMonitorAlarmResource{}
 }
 
-type alarmResource struct {
+type resourceMonitorAlarmResource struct {
 	data *kit.ProviderData
 }
 
@@ -102,20 +95,20 @@ type alarmIdentityModel struct {
 	ID types.String `tfsdk:"id"`
 }
 
-func (r *alarmResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *resourceMonitorAlarmResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_resource_monitor_alarm"
 }
 
 func metricNames() string {
 	names := make([]string, 0, len(metrics))
 	for _, m := range metrics {
-		names = append(names, fmt.Sprintf("`%s` (%d-%d)", m.name, m.min, m.max))
+		names = append(names, "`"+m.name+"`")
 	}
 
 	return strings.Join(names, ", ")
 }
 
-func (r *alarmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *resourceMonitorAlarmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A Resource Monitor alarm rule on a system resource (Resource Monitor > Settings > Alarm rules): " +
 			"DSM notifies when the resource stays above the threshold. Rules have no name: DSM keeps one rule for each metric and severity, " +
@@ -128,15 +121,16 @@ func (r *alarmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"metric": schema.StringAttribute{
-				Description: "The system resource watched, with the thresholds DSM accepts for it: " + metricNames() + ". " +
+				Description: "The system resource watched: " + metricNames() + ". " +
 					"`cpu`, `memory` and `gpu` are percentages; `load_1`, `load_5` and `load_15` the load average over 1, 5 and 15 minutes. " +
-					"`gpu` needs a model with an NVIDIA GPU. Changing it replaces the rule.",
+					"`gpu` needs a model with an NVIDIA GPU, and is untested. Changing it replaces the rule.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"threshold": schema.Int64Attribute{
-				Description: "The value above which DSM alarms, within the metric's range.",
-				Required:    true,
+				Description: "The value above which DSM alarms. Resource Monitor offers 60 to 99 for `cpu` and `gpu`, 1 to 99 for `memory` and " +
+					"1 to 1000 for a load average; DSM stores others too.",
+				Required: true,
 			},
 			"severity": schema.StringAttribute{
 				Description: "`warning` (the default) or `critical`. Changing it replaces the rule.",
@@ -153,7 +147,7 @@ func (r *alarmResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	}
 }
 
-func (r *alarmResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *resourceMonitorAlarmResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"id": identityschema.StringAttribute{Description: "DSM's id of the rule.", RequiredForImport: true},
@@ -161,13 +155,13 @@ func (r *alarmResource) IdentitySchema(_ context.Context, _ resource.IdentitySch
 	}
 }
 
-func (r *alarmResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *resourceMonitorAlarmResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func (r *alarmResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *resourceMonitorAlarmResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config alarmModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -175,25 +169,22 @@ func (r *alarmResource) ValidateConfig(ctx context.Context, req resource.Validat
 		return
 	}
 
-	if !config.Severity.IsNull() && !config.Severity.IsUnknown() {
+	if kit.Known(config.Severity) {
 		if _, ok := severities[config.Severity.ValueString()]; !ok {
 			resp.Diagnostics.AddAttributeError(path.Root("severity"), "Invalid severity", "severity must be `warning` or `critical`.")
 		}
 	}
 
-	if config.Metric.IsNull() || config.Metric.IsUnknown() {
+	if !kit.Known(config.Metric) {
 		return
 	}
 
-	m, ok := metricNamed(config.Metric.ValueString())
-	if !ok {
+	if _, ok := metricNamed(config.Metric.ValueString()); !ok {
 		resp.Diagnostics.AddAttributeError(path.Root("metric"), "Invalid metric", "metric must be one of "+metricNames()+".")
-		return
 	}
 
-	if t := config.Threshold; !t.IsNull() && !t.IsUnknown() && (t.ValueInt64() < m.min || t.ValueInt64() > m.max) {
-		resp.Diagnostics.AddAttributeError(path.Root("threshold"), "Threshold out of range",
-			fmt.Sprintf("DSM accepts a %s threshold from %d to %d.", m.name, m.min, m.max))
+	if t := config.Threshold; kit.Known(t) && t.ValueInt64() < 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("threshold"), "Invalid threshold", "threshold must not be negative.")
 	}
 }
 
@@ -263,12 +254,7 @@ func validRuleID(id string) bool {
 	return id != "" && strings.TrimSpace(id) == id && !strings.ContainsAny(id, " /")
 }
 
-func existsDetail(id string) string {
-	return fmt.Sprintf("DSM already has alarm rule %q for this metric and severity, and keeps one rule for each. "+
-		"Import it with an import block (id = %q) instead of creating it.", id, id)
-}
-
-func (r *alarmResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *resourceMonitorAlarmResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan alarmModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -287,15 +273,13 @@ func (r *alarmResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	known := make([]string, 0, len(before))
+	if i := slices.IndexFunc(before, func(rule dsmresourcemonitor.Rule) bool { return rule.Same(spec) }); i >= 0 {
+		id := before[i].ID
+		resp.Diagnostics.AddError("DSM "+alarmKind+" already exists",
+			fmt.Sprintf("DSM already has alarm rule %q for this metric and severity, and keeps one rule for each. "+
+				"Import it with an import block (id = %q) instead of creating it.", id, id))
 
-	for _, rule := range before {
-		if rule.Same(spec) {
-			resp.Diagnostics.AddError("DSM "+alarmKind+" already exists", existsDetail(rule.ID))
-			return
-		}
-
-		known = append(known, rule.ID)
+		return
 	}
 
 	writeErr := dsmresourcemonitor.CreateRule(ctx, c, spec)
@@ -312,7 +296,7 @@ func (r *alarmResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 
 	// The reply never names the new rule: it is the one rule like the
-	// configuration that was not there before.
+	// configuration, as the list before the create had none.
 	var created *dsmresourcemonitor.Rule
 
 	_, readErr := kit.Converge(ctx, r.data.Budget(readBackBudget), func(ctx context.Context) (bool, error) {
@@ -321,36 +305,28 @@ func (r *alarmResource) Create(ctx context.Context, req resource.CreateRequest, 
 			return false, err
 		}
 
-		for i, rule := range rules {
-			if !slices.Contains(known, rule.ID) && rule.Same(spec) {
-				created = &rules[i]
-				return true, nil
-			}
+		if i := slices.IndexFunc(rules, func(rule dsmresourcemonitor.Rule) bool { return rule.Same(spec) }); i >= 0 {
+			created = &rules[i]
 		}
 
-		return false, nil
+		return created != nil, nil
 	})
 
 	switch {
-	case created == nil && readErr != nil:
-		if writeErr != nil {
-			kit.AddError(&resp.Diagnostics, "Creating DSM "+alarmKind, writeErr)
-			return
-		}
-
-		kit.CreatedUnread(&resp.Diagnostics, alarmKind, metricLabel(plan), readErr)
 	case created == nil && writeErr != nil:
 		kit.AddError(&resp.Diagnostics, "Creating DSM "+alarmKind, writeErr)
+	case created == nil && readErr != nil:
+		kit.CreatedUnread(&resp.Diagnostics, alarmKind, metricLabel(plan), readErr)
 	case created == nil:
 		resp.Diagnostics.AddError("DSM accepted the change, but did not show it",
 			"DSM acknowledged creating the alarm rule, but no new rule like it appeared within the time allowed. Nothing was saved to state.")
-	case writeErr != nil:
-		setAlarmState(ctx, &resp.State, resp.Identity, *created, &resp.Diagnostics)
-		kit.LostReply(&resp.Diagnostics, alarmKind, created.ID, false)
 	default:
 		setAlarmState(ctx, &resp.State, resp.Identity, *created, &resp.Diagnostics)
 
-		if !shows(*created, spec) {
+		switch {
+		case writeErr != nil:
+			kit.LostReply(&resp.Diagnostics, alarmKind, created.ID, false)
+		case !shows(*created, spec):
 			kit.NotStored(&resp.Diagnostics, alarmKind, "threshold or enabled flag", false)
 		}
 	}
@@ -360,7 +336,7 @@ func metricLabel(m alarmModel) string {
 	return fmt.Sprintf("%s above %d", m.Metric.ValueString(), m.Threshold.ValueInt64())
 }
 
-func (r *alarmResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *resourceMonitorAlarmResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state alarmModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -384,7 +360,7 @@ func (r *alarmResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	setAlarmState(ctx, &resp.State, resp.Identity, rule, &resp.Diagnostics)
 }
 
-func (r *alarmResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *resourceMonitorAlarmResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state alarmModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -414,13 +390,6 @@ func (r *alarmResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	for _, rule := range rules {
-		if rule.ID != id && rule.Same(spec) {
-			resp.Diagnostics.AddError("DSM "+alarmKind+" already exists", existsDetail(rule.ID))
-			return
-		}
-	}
-
 	var last dsmresourcemonitor.Rule
 
 	kit.Settle(ctx, &resp.Diagnostics, kit.Write{
@@ -445,7 +414,7 @@ func (r *alarmResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 }
 
-func (r *alarmResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *resourceMonitorAlarmResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state alarmModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -480,7 +449,7 @@ func (r *alarmResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	})
 }
 
-func (r *alarmResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *resourceMonitorAlarmResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	id := req.ID
 
 	if id == "" && req.Identity != nil {

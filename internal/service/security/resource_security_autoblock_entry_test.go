@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -42,7 +43,7 @@ resource "synology_security_autoblock_entry" "deny" {
 }
 `
 
-func TestAutoBlockEntryLifecycle(t *testing.T) {
+func TestSecurityAutoBlockEntryLifecycle(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -103,12 +104,27 @@ resource "synology_security_autoblock_entry" "allow" {
 `),
 				Check: resource.ComposeAggregateTestCheckFunc(listed(f, "allow", "198.51.100.0/24"), listed(f, "deny")),
 			},
+			{
+				// An entry on the allow list can expire too.
+				Config: entries(f, `
+resource "synology_security_autoblock_entry" "allow" {
+  list        = "allow"
+  address     = "198.51.100.0/24"
+  expire_days = 7
+}
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("synology_security_autoblock_entry.allow", "expire_days", "7"),
+					resource.TestCheckResourceAttrSet("synology_security_autoblock_entry.allow", "expires_at"),
+					listed(f, "allow", "198.51.100.0/24"),
+				),
+			},
 		},
 	})
 }
 
 // An address either list holds is refused, never adopted.
-func TestAutoBlockEntryRefusesListed(t *testing.T) {
+func TestSecurityAutoBlockEntryRefusesListed(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -132,20 +148,20 @@ resource "synology_security_autoblock_entry" "allow" {
 	}
 }
 
-func TestAutoBlockEntryValidation(t *testing.T) {
+func TestSecurityAutoBlockEntryValidation(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]struct {
 		list, address, extra, want string
 	}{
-		"bad list":           {"block", "198.51.100.7", "", `list\s+is\s+.allow.\s+or\s+.deny.`},
-		"host name":          {"allow", "nas.example.com", "", `not\s+an\s+IPv4\s+or\s+IPv6\s+address`},
-		"range":              {"allow", "198.51.100.1~198.51.100.9", "", `ranges\s+and\s+host\s+names\s+are\s+not\s+supported`},
-		"non-canonical ipv6": {"allow", "2001:DB8::7", "", `canonical\s+form,\s+"2001:db8::7"`},
-		"subnet with bits":   {"allow", "198.51.100.7/24", "", `canonical\s+form,\s+"198.51.100.0/24"`},
-		"subnet to deny":     {"deny", "198.51.100.0/24", "", `single\s+addresses\s+only`},
-		"expiry on allow":    {"allow", "198.51.100.7", "expire_days = 2", `Only\s+blocks\s+expire`},
-		"expiry too long":    {"deny", "198.51.100.7", "expire_days = 1000", `expire_days\s+must\s+be\s+1\s+to\s+999`},
+		"bad list":        {"block", "198.51.100.7", "", `list\s+is\s+.allow.\s+or\s+.deny.`},
+		"host name":       {"allow", "nas.example.com", "", `not\s+an\s+IPv4\s+or\s+IPv6\s+address`},
+		"range":           {"allow", "198.51.100.1~198.51.100.9", "", `ranges\s+and\s+host\s+names\s+are\s+not\s+supported`},
+		"subnet to deny":  {"deny", "198.51.100.0/24", "", `single\s+addresses\s+only`},
+		"ipv6 spelling":   {"allow", "2001:DB8::7", "", `as\s+DSM\s+lists\s+it,\s+"2001:db8::7"`},
+		"ipv6 zeros":      {"deny", "2001:db8:0:0::8", "", `as\s+DSM\s+lists\s+it,\s+"2001:db8::8"`},
+		"ipv6 subnet":     {"allow", "2001:DB8:A::/48", "", `as\s+DSM\s+lists\s+it,\s+"2001:db8:a::/48"`},
+		"expiry too long": {"deny", "198.51.100.7", "expire_days = 1000", `expire_days\s+must\s+be\s+between\s+1\s+and\s+999`},
 	}
 
 	for name, tc := range cases {
@@ -166,9 +182,29 @@ func TestAutoBlockEntryValidation(t *testing.T) {
 	}
 }
 
+// DSM keeps the host bits of a subnet, so one is taken as it is written.
+func TestSecurityAutoBlockEntrySubnetHostBits(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config: entries(f, `
+resource "synology_security_autoblock_entry" "v4" {
+  list    = "allow"
+  address = "198.51.100.7/24"
+}
+`),
+			Check: listed(f, "allow", "198.51.100.7/24"),
+		}},
+	})
+}
+
 // A create whose reply is lost is read back and kept, with a warning; it is
 // never sent twice.
-func TestAutoBlockEntryLostReply(t *testing.T) {
+func TestSecurityAutoBlockEntryLostReply(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -187,7 +223,7 @@ func TestAutoBlockEntryLostReply(t *testing.T) {
 }
 
 // A refused create saves nothing.
-func TestAutoBlockEntryRefused(t *testing.T) {
+func TestSecurityAutoBlockEntryRefused(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -212,7 +248,7 @@ resource "synology_security_autoblock_entry" "allow" {
 }
 
 // With the write guard on, only documentation addresses are written.
-func TestAutoBlockEntryWriteGuard(t *testing.T) {
+func TestSecurityAutoBlockEntryWriteGuard(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -223,43 +259,44 @@ func TestAutoBlockEntryWriteGuard(t *testing.T) {
 			Config: entries(f, `
 resource "synology_security_autoblock_entry" "allow" {
   list    = "allow"
-  address = "10.0.0.7"
+  address = "172.17.0.7"
 }
 `),
-			ExpectError: regexp.MustCompile(`address\s+"10.0.0.7"\s+is\s+not\s+inside\s+a\s+documentation\s+range`),
+			ExpectError: regexp.MustCompile(`address\s+"172\.17\.0\.7"\s+is\s+not\s+inside\s+a\s+documentation\s+range`),
 		}},
 	})
 }
 
 // Long lists are read page by page.
-func TestAutoBlockEntryPaging(t *testing.T) {
+func TestSecurityAutoBlockEntryPaging(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
 	for i := range 600 {
-		f.AddAutoBlockEntry("allow", fmt.Sprintf("198.51.%d.%d", 100+i/250, i%250))
+		f.AddAutoBlockEntry("allow", fmt.Sprintf("2001:db8::%x", i+1))
 	}
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{{
 			Config: entries(f, `
-resource "synology_security_autoblock_entry" "deny" {
+resource "synology_security_autoblock_entry" "allow" {
   list    = "allow"
-  address = "198.51.103.1"
+  address = "2001:db8:1::1"
 }
 `),
 			// 601 entries: two pages for the read-back.
 			Check: resource.ComposeAggregateTestCheckFunc(
 				calls(f, rulesAPI+".list", 2),
-				resource.TestCheckResourceAttr("synology_security_autoblock_entry.deny", "address", "198.51.103.1"),
+				resource.TestCheckResourceAttr("synology_security_autoblock_entry.allow", "address", "2001:db8:1::1"),
 			),
 		}, {
-			ResourceName:  "synology_security_autoblock_entry.deny",
+			// The 550th entry, on the second page.
+			ResourceName:  "synology_security_autoblock_entry.allow",
 			ImportState:   true,
-			ImportStateId: "allow/198.51.102.99",
+			ImportStateId: "allow/2001:db8::226",
 			ImportStateCheck: func(states []*terraform.InstanceState) error {
-				if states[0].Attributes["address"] != "198.51.102.99" {
+				if states[0].Attributes["address"] != "2001:db8::226" {
 					return fmt.Errorf("imported %v", states[0].Attributes)
 				}
 
@@ -269,32 +306,24 @@ resource "synology_security_autoblock_entry" "deny" {
 	})
 }
 
-// A block of the address the provider's account is signed in from is
-// refused at plan time, and nothing is written.
-func TestAutoBlockEntryRefusesOwnAddress(t *testing.T) {
+// An entry DSM drops between the plan and the destroy, as when a block
+// expires, is gone already: DSM's "not listed" is no error.
+func TestSecurityAutoBlockEntryGoneBeforeDestroy(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
-	f.SetSessionAddress("203.0.113.9")
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
+			{Config: entries(f, allowAndDeny)},
 			{
-				Config:      entries(f, allowAndDeny),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`Block of the provider's own address`),
-			},
-			{
-				// Another account's address may be blocked.
-				PreConfig: func() { f.SetSessionAddress("192.0.2.10") },
-				Config:    entries(f, allowAndDeny),
-				Check:     listed(f, "deny", "203.0.113.9"),
+				Config: entries(f, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{acctest.BetweenPlanAndApply(func() { f.RemoveAutoBlockEntry("deny", "203.0.113.9") })},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(listed(f, "allow"), listed(f, "deny"), calls(f, rulesAPI+".delete", 2)),
 			},
 		},
 	})
-
-	if n := f.Calls(rulesAPI + ".create"); n != 2 {
-		t.Errorf("%d creates reached DSM, want 2: the allow and the deny entry of the second step", n)
-	}
 }

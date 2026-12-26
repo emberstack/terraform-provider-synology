@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -22,18 +23,19 @@ import (
 const advisorGroup = "security_advisor"
 
 var (
-	_ resource.ResourceWithConfigure      = (*advisorResource)(nil)
-	_ resource.ResourceWithIdentity       = (*advisorResource)(nil)
-	_ resource.ResourceWithImportState    = (*advisorResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*advisorResource)(nil)
+	_ resource.ResourceWithConfigure      = (*securityAdvisorResource)(nil)
+	_ resource.ResourceWithIdentity       = (*securityAdvisorResource)(nil)
+	_ resource.ResourceWithImportState    = (*securityAdvisorResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*securityAdvisorResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*securityAdvisorResource)(nil)
 )
 
 // NewSecurityAdvisorResource returns the synology_security_advisor resource.
 func NewSecurityAdvisorResource() resource.Resource {
-	return &advisorResource{}
+	return &securityAdvisorResource{}
 }
 
-type advisorResource struct {
+type securityAdvisorResource struct {
 	data *kit.ProviderData
 }
 
@@ -49,28 +51,24 @@ type advisorModel struct {
 	ReportLocation   types.String `tfsdk:"report_location"`
 }
 
-func (r *advisorResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *securityAdvisorResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_security_advisor"
 }
 
-func (r *advisorResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *securityAdvisorResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Security Advisor's settings (Security Advisor > Advanced): the scan schedule and the report settings, " +
-			"and the baseline in force (read only). DSM keeps the schedule in a Task Scheduler task of its own, which the provider " +
+		Description: "Security Advisor's settings (Security Advisor > Advanced): the baseline, the scan schedule and the " +
+			"report settings. DSM keeps the schedule in a Task Scheduler task of its own, which the provider " +
 			"changes only through Security Advisor. The provider never starts or stops a scan, " +
 			"and does not choose the custom checklist's items. " + kit.SettingsDescription(advisorGroup),
 		Attributes: map[string]schema.Attribute{
 			"id": kit.SettingsIDAttribute(advisorGroup),
-			"baseline": schema.StringAttribute{
-				Description: "The checklist scans run, as DSM shows it: `home` (home and personal use), `company` (work and " +
-					"business) or `custom` (the items chosen in Security Advisor). Read only: a write of the baseline makes DSM " +
-					"reset the custom checklist's real-time checks, so the provider never writes it; choose it in Security Advisor.",
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{kit.KeepUnset()},
-			},
+			"baseline": stringSetting("The checklist scans run: `home` (home and personal use), `company` (work and business) or " +
+				"`custom` (the items chosen in Security Advisor). When the provider changes it, DSM resets the custom checklist's " +
+				"real-time checks: abnormal sign-in detection goes off and its learning period starts again."),
 			"schedule_enabled": boolSetting("Whether Security Advisor scans on a schedule."),
 			"schedule_weekdays": schema.SetAttribute{
-				Description:   "The days the scheduled scan runs, 0 for Sunday to 6 for Saturday.",
+				Description:   "The days the scheduled scan runs, 0 for Sunday to 6 for Saturday. DSM also stores a schedule without a day.",
 				ElementType:   types.Int64Type,
 				Optional:      true,
 				Computed:      true,
@@ -86,29 +84,48 @@ func (r *advisorResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	}
 }
 
-func (r *advisorResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *securityAdvisorResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = kit.SettingsIdentitySchema(advisorGroup)
 }
 
-func (r *advisorResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *securityAdvisorResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func weekdays(ctx context.Context, set types.Set, diags *diag.Diagnostics) ([]int64, bool) {
-	if !known(set) {
-		return nil, false
+// weekdays returns the days in set, sorted, or nil when set is null or
+// unknown. Every day must be known, as at apply time.
+func weekdays(ctx context.Context, set types.Set, diags *diag.Diagnostics) []int64 {
+	if !kit.Known(set) {
+		return nil
 	}
 
-	var days []int64
+	days := []int64{}
 	diags.Append(set.ElementsAs(ctx, &days, false)...)
 	slices.Sort(days)
 
-	return days, true
+	return days
 }
 
-func (r *advisorResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+// checkWeekdays checks the days of set that are known.
+func checkWeekdays(d *diag.Diagnostics, set types.Set) {
+	attribute := path.Root("schedule_weekdays")
+
+	for _, v := range set.Elements() {
+		day, ok := v.(types.Int64)
+		if !ok || day.IsUnknown() {
+			continue
+		}
+
+		if day.IsNull() || day.ValueInt64() < 0 || day.ValueInt64() > 6 {
+			d.AddAttributeError(attribute, "Invalid schedule_weekdays", "Days are 0 (Sunday) to 6 (Saturday).")
+			return
+		}
+	}
+}
+
+func (r *securityAdvisorResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var m advisorModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -117,25 +134,52 @@ func (r *advisorResource) ValidateConfig(ctx context.Context, req resource.Valid
 
 	d := &resp.Diagnostics
 
-	checkRange(d, "schedule_hour", m.ScheduleHour, 0, 23)
-	checkRange(d, "schedule_minute", m.ScheduleMinute, 0, 59)
-
-	if days, ok := weekdays(ctx, m.ScheduleWeekdays, d); ok {
-		if len(days) == 0 && len(m.ScheduleWeekdays.Elements()) == 0 {
-			d.AddAttributeError(path.Root("schedule_weekdays"), "Empty schedule_weekdays", "A schedule runs on at least one day.")
-		}
-
-		for _, day := range days {
-			if day < 0 || day > 6 {
-				d.AddAttributeError(path.Root("schedule_weekdays"), "Invalid schedule_weekdays", "Days are 0 (Sunday) to 6 (Saturday).")
-				break
-			}
-		}
+	if kit.Known(m.Baseline) && !slices.Contains(dsmsecurity.Baselines, m.Baseline.ValueString()) {
+		d.AddAttributeError(path.Root("baseline"), "Invalid baseline",
+			"DSM has the baselines "+strings.Join(quoteAll(dsmsecurity.Baselines), ", ")+".")
 	}
 
-	if known(m.ReportLocation) && strings.HasPrefix(m.ReportLocation.ValueString(), "/") {
+	kit.CheckBetween(d, path.Root("schedule_hour"), kit.Int64Ptr(m.ScheduleHour), 0, 23)
+	kit.CheckBetween(d, path.Root("schedule_minute"), kit.Int64Ptr(m.ScheduleMinute), 0, 59)
+	checkWeekdays(d, m.ScheduleWeekdays)
+
+	if kit.Known(m.ReportLocation) && strings.HasPrefix(m.ReportLocation.ValueString(), "/") {
 		d.AddAttributeError(path.Root("report_location"), "Invalid report_location",
 			"Give the folder as Security Advisor shows it, starting with the shared folder's name, without a leading slash.")
+	}
+}
+
+// ModifyPlan plans every setting the configuration leaves unset as unknown
+// when an update is due: the apply reads DSM back, and DSM may have changed
+// since the plan. A plan with nothing to do stays empty.
+func (r *securityAdvisorResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
+		return
+	}
+
+	var config, plan advisorModel
+
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	unknownWhenUnset(config.Baseline, &plan.Baseline, types.StringUnknown())
+	unknownWhenUnset(config.ScheduleEnabled, &plan.ScheduleEnabled, types.BoolUnknown())
+	unknownWhenUnset(config.ScheduleWeekdays, &plan.ScheduleWeekdays, types.SetUnknown(types.Int64Type))
+	unknownWhenUnset(config.ScheduleHour, &plan.ScheduleHour, types.Int64Unknown())
+	unknownWhenUnset(config.ScheduleMinute, &plan.ScheduleMinute, types.Int64Unknown())
+	unknownWhenUnset(config.DailyReport, &plan.DailyReport, types.BoolUnknown())
+	unknownWhenUnset(config.MonthlyReport, &plan.MonthlyReport, types.BoolUnknown())
+	unknownWhenUnset(config.ReportLocation, &plan.ReportLocation, types.StringUnknown())
+
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+}
+
+func unknownWhenUnset[T attr.Value](config T, plan *T, unknown T) {
+	if config.IsNull() {
+		*plan = unknown
 	}
 }
 
@@ -162,6 +206,7 @@ func advisorState(ctx context.Context, a dsmsecurity.Advisor, diags *diag.Diagno
 
 // advisorWant is the configuration; nil fields are not configured.
 type advisorWant struct {
+	baseline       *string
 	enabled        *bool
 	days           []int64
 	hour, minute   *int64
@@ -170,93 +215,101 @@ type advisorWant struct {
 }
 
 func (w advisorWant) scheduleDiffers(a dsmsecurity.Advisor) bool {
-	return differs(w.enabled, a.ScheduleEnabled) || differs(w.hour, a.Hour) || differs(w.minute, a.Minute) ||
+	return kit.Differs(w.enabled, a.ScheduleEnabled) || kit.Differs(w.hour, a.Hour) || kit.Differs(w.minute, a.Minute) ||
 		(w.days != nil && !slices.Equal(w.days, a.Weekdays))
 }
 
+func (w advisorWant) baselineDiffers(a dsmsecurity.Advisor) bool {
+	return kit.Differs(w.baseline, a.Baseline)
+}
+
 func (w advisorWant) confDiffers(a dsmsecurity.Advisor) bool {
-	return differs(w.daily, a.DailyReport) || differs(w.monthly, a.MonthlyReport) || differs(w.location, a.ReportLocation)
+	return kit.Differs(w.daily, a.DailyReport) || kit.Differs(w.monthly, a.MonthlyReport) || kit.Differs(w.location, a.ReportLocation)
 }
 
 func (w advisorWant) shows(a dsmsecurity.Advisor) bool {
-	return !w.scheduleDiffers(a) && !w.confDiffers(a)
+	return !w.baselineDiffers(a) && !w.scheduleDiffers(a) && !w.confDiffers(a)
 }
 
-func or[T any](want *T, have *T) T {
+// firstSet is what want points at, or have when want is nil.
+func firstSet[T any](want, have *T) T {
 	if want != nil {
 		return *want
 	}
 
-	var zero T
-	if have != nil {
-		return *have
-	}
-
-	return zero
+	return dsm.Deref(have)
 }
 
-// write sends what differs: the schedule whole with DSM's task id, and the
-// report settings that differ. The baseline is never written.
-func (w advisorWant) write(ctx context.Context, c *client.Client, cur dsmsecurity.Advisor) (bool, error) {
-	schedule := w.scheduleDiffers(cur)
-	conf := w.confDiffers(cur)
+// check refuses a write of the scan settings while DSM does not say which
+// Task Scheduler task holds the schedule: every such write carries it.
+func (w advisorWant) check(_ context.Context, current dsmsecurity.Advisor, diags *diag.Diagnostics) {
+	if (w.baselineDiffers(current) || w.scheduleDiffers(current)) && current.TaskID == nil {
+		diags.AddError("Security Advisor's schedule cannot be changed",
+			"DSM did not report the Task Scheduler task that holds Security Advisor's schedule, and every write of the baseline or "+
+				"the schedule must name it. Nothing was sent.")
+	}
+}
 
-	if !schedule && !conf {
+// write sends what differs. DSM takes a new baseline in two writes, with the
+// report settings and with the scan settings, and shows only the second:
+// that one goes last, so that when either fails the baseline still differs
+// and the next apply sends both again. The scan settings go whole, with DSM's
+// task id; the baseline among them only when it differs, since any write of
+// it resets the custom checklist's real-time checks.
+func (w advisorWant) write(ctx context.Context, c *client.Client, current dsmsecurity.Advisor) (bool, error) {
+	if w.shows(current) {
 		return false, nil
 	}
 
-	if schedule {
-		if cur.TaskID == nil {
-			return true, kit.Problemf("DSM did not report the Task Scheduler task that holds Security Advisor's schedule, so the schedule cannot be changed")
+	var baseline *string
+	if w.baselineDiffers(current) {
+		baseline = w.baseline
+	}
+
+	if baseline != nil || w.confDiffers(current) {
+		conf := dsmsecurity.AdvisorConf{Baseline: baseline}
+		if kit.Differs(w.daily, current.DailyReport) {
+			conf.DailyReport = w.daily
 		}
 
-		days := w.days
-		if days == nil {
-			days = cur.Weekdays
+		if kit.Differs(w.monthly, current.MonthlyReport) {
+			conf.MonthlyReport = w.monthly
 		}
 
-		s := dsmsecurity.Schedule{
-			Enabled: or(w.enabled, cur.ScheduleEnabled), Weekdays: days, Hour: or(w.hour, cur.Hour), Minute: or(w.minute, cur.Minute),
-			TaskID: *cur.TaskID,
+		if kit.Differs(w.location, current.ReportLocation) {
+			conf.ReportLocation = w.location
 		}
 
-		if err := dsmsecurity.SetScan(ctx, c, nil, &s); err != nil {
+		if err := dsmsecurity.SetAdvisorConf(ctx, c, conf); err != nil {
 			return true, err
 		}
 	}
 
-	if conf {
-		var write dsmsecurity.AdvisorConf
-		if differs(w.daily, cur.DailyReport) {
-			write.DailyReport = w.daily
-		}
-
-		if differs(w.monthly, cur.MonthlyReport) {
-			write.MonthlyReport = w.monthly
-		}
-
-		if differs(w.location, cur.ReportLocation) {
-			write.ReportLocation = w.location
-		}
-
-		if err := dsmsecurity.SetAdvisorConf(ctx, c, write); err != nil {
-			return true, err
-		}
+	if baseline == nil && !w.scheduleDiffers(current) {
+		return true, nil
 	}
 
-	return true, nil
+	days := w.days
+	if days == nil {
+		days = current.Weekdays
+	}
+
+	return true, dsmsecurity.SetScan(ctx, c, baseline, &dsmsecurity.Schedule{
+		Enabled: firstSet(w.enabled, current.ScheduleEnabled), Weekdays: days, Hour: firstSet(w.hour, current.Hour),
+		Minute: firstSet(w.minute, current.Minute), TaskID: dsm.Deref(current.TaskID),
+	})
 }
 
-func (r *advisorResource) apply(ctx context.Context, config advisorModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
-	days, _ := weekdays(ctx, config.ScheduleWeekdays, diags)
+func (r *securityAdvisorResource) apply(ctx context.Context, config advisorModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
+	days := weekdays(ctx, config.ScheduleWeekdays, diags)
 	if diags.HasError() {
 		return
 	}
 
 	w := advisorWant{
-		enabled: boolPtr(config.ScheduleEnabled), days: days,
-		hour: int64Ptr(config.ScheduleHour), minute: int64Ptr(config.ScheduleMinute),
-		daily: boolPtr(config.DailyReport), monthly: boolPtr(config.MonthlyReport), location: stringPtr(config.ReportLocation),
+		baseline: kit.StringPtr(config.Baseline), enabled: kit.BoolPtr(config.ScheduleEnabled), days: days,
+		hour: kit.Int64Ptr(config.ScheduleHour), minute: kit.Int64Ptr(config.ScheduleMinute),
+		daily: kit.BoolPtr(config.DailyReport), monthly: kit.BoolPtr(config.MonthlyReport), location: kit.StringPtr(config.ReportLocation),
 	}
 	c := r.data.Client
 
@@ -265,6 +318,7 @@ func (r *advisorResource) apply(ctx context.Context, config advisorModel, state 
 		Budget: r.data.Budget(readBackBudget),
 		Lock:   func() func() { return dsm.Serialize(c, advisorGroup) },
 		Read:   func(ctx context.Context) (dsmsecurity.Advisor, error) { return dsmsecurity.GetAdvisor(ctx, c) },
+		Check:  w.check,
 		Write:  func(ctx context.Context, cur dsmsecurity.Advisor) (bool, error) { return w.write(ctx, c, cur) },
 		Shows:  w.shows,
 	})
@@ -277,7 +331,7 @@ func (r *advisorResource) apply(ctx context.Context, config advisorModel, state 
 	kit.SetSettingsIdentity(ctx, identity, advisorGroup, diags)
 }
 
-func (r *advisorResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *securityAdvisorResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var config advisorModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -288,7 +342,7 @@ func (r *advisorResource) Create(ctx context.Context, req resource.CreateRequest
 	r.apply(ctx, config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
-func (r *advisorResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *securityAdvisorResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
 	a, err := dsmsecurity.GetAdvisor(ctx, r.data.Client)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM Security Advisor settings", err)
@@ -300,7 +354,7 @@ func (r *advisorResource) Read(ctx context.Context, _ resource.ReadRequest, resp
 	kit.SetSettingsIdentity(ctx, resp.Identity, advisorGroup, &resp.Diagnostics)
 }
 
-func (r *advisorResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *securityAdvisorResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var config advisorModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -312,8 +366,9 @@ func (r *advisorResource) Update(ctx context.Context, req resource.UpdateRequest
 	r.apply(ctx, config, &resp.State, resp.Identity, &resp.Diagnostics)
 }
 
-func (r *advisorResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
+func (r *securityAdvisorResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
+}
 
-func (r *advisorResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *securityAdvisorResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	kit.ImportSettings(ctx, advisorGroup, req, resp)
 }

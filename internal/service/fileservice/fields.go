@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -19,7 +18,8 @@ import (
 
 // Constructors of the common kinds of field: a DSM key read and written as a
 // bool, an integer, a string or a named enum. A read-only field (ro*) is
-// Computed only and never written.
+// Computed only and never written. Every one belongs to the resource's first
+// part; a field of another part sets partIndex itself.
 
 func boolAttr(desc string, managed bool) schema.BoolAttribute {
 	return schema.BoolAttribute{Description: desc, Optional: managed, Computed: true, PlanModifiers: []planmodifier.Bool{kit.KeepUnset()}}
@@ -33,54 +33,55 @@ func stringAttr(desc string, managed bool) schema.StringAttribute {
 	return schema.StringAttribute{Description: desc, Optional: managed, Computed: true, PlanModifiers: []planmodifier.String{kit.KeepUnset()}}
 }
 
-func decodeBool(key string) func(dsm.Object) attr.Value {
-	return func(o dsm.Object) attr.Value { return types.BoolPointerValue(o.Bool(key)) }
+// lenient makes a decoder that cannot fail of one that reads what DSM does
+// not answer as null.
+func lenient(decode func(dsm.Object) attr.Value) func(dsm.Object) (attr.Value, error) {
+	return func(o dsm.Object) (attr.Value, error) { return decode(o), nil }
 }
 
-func decodeInt(key string) func(dsm.Object) attr.Value {
-	return func(o dsm.Object) attr.Value { return types.Int64PointerValue(o.Int(key)) }
+func decodeBool(key string) func(dsm.Object) (attr.Value, error) {
+	return lenient(func(o dsm.Object) attr.Value { return types.BoolPointerValue(o.Bool(key)) })
 }
 
-func decodeString(key string) func(dsm.Object) attr.Value {
-	return func(o dsm.Object) attr.Value { return types.StringPointerValue(o.String(key)) }
+func decodeInt(key string) func(dsm.Object) (attr.Value, error) {
+	return lenient(func(o dsm.Object) attr.Value { return types.Int64PointerValue(o.Int(key)) })
 }
 
-func boolField(name string, part int, key, desc string) field {
+func decodeString(key string) func(dsm.Object) (attr.Value, error) {
+	return lenient(func(o dsm.Object) attr.Value { return types.StringPointerValue(o.String(key)) })
+}
+
+func boolField(name, key, desc string) field {
 	return field{
-		name: name, part: part, attr: boolAttr(desc, true), decode: decodeBool(key),
+		name: name, attr: boolAttr(desc, true), decode: decodeBool(key),
 		encode: func(v attr.Value, _ values) map[string]any { return map[string]any{key: v.(types.Bool).ValueBool()} },
 	}
 }
 
-func roBool(name string, part int, key, desc string) field {
-	return field{name: name, part: part, attr: boolAttr(desc, false), decode: decodeBool(key)}
+func roBool(name, key, desc string) field {
+	return field{name: name, attr: boolAttr(desc, false), decode: decodeBool(key)}
 }
 
-func intField(name string, part int, key, desc string, lo, hi int64) field {
+func intField(name, key, desc string, check func(int64) string) field {
 	return field{
-		name: name, part: part, attr: int64Attr(desc, true), decode: decodeInt(key),
+		name: name, attr: int64Attr(desc, true), decode: decodeInt(key),
 		encode: func(v attr.Value, _ values) map[string]any { return map[string]any{key: v.(types.Int64).ValueInt64()} },
-		check:  rangeCheck(lo, hi),
+		check:  func(v attr.Value) string { return check(v.(types.Int64).ValueInt64()) },
 	}
 }
 
-func roInt(name string, part int, key, desc string) field {
-	return field{name: name, part: part, attr: int64Attr(desc, false), decode: decodeInt(key)}
+func roInt(name, key, desc string) field {
+	return field{name: name, attr: int64Attr(desc, false), decode: decodeInt(key)}
 }
 
-func stringField(name string, part int, key, desc string, check func(string) string) field {
-	f := field{
-		name: name, part: part, attr: stringAttr(desc, true), decode: decodeString(key),
+func stringField(name, key, desc string, check func(string) string) field {
+	return field{
+		name: name, attr: stringAttr(desc, true), decode: decodeString(key),
 		encode: func(v attr.Value, _ values) map[string]any {
 			return map[string]any{key: v.(types.String).ValueString()}
 		},
+		check: func(v attr.Value) string { return check(v.(types.String).ValueString()) },
 	}
-
-	if check != nil {
-		f.check = func(v attr.Value) string { return check(v.(types.String).ValueString()) }
-	}
-
-	return f
 }
 
 // option is one value of an enum: its name in Terraform and on the wire.
@@ -90,15 +91,15 @@ type option struct {
 }
 
 // enumField is a string attribute whose values map to DSM's.
-func enumField(name string, part int, key, desc string, options ...option) field {
+func enumField(name, key, desc string, options ...option) field {
 	names := make([]string, 0, len(options))
 	for _, o := range options {
 		names = append(names, "`"+o.name+"`")
 	}
 
 	return field{
-		name: name, part: part, attr: stringAttr(desc+" One of "+strings.Join(names, ", ")+".", true),
-		decode: func(o dsm.Object) attr.Value { return decodeEnum(o, key, options) },
+		name: name, attr: stringAttr(desc+" One of "+strings.Join(names, ", ")+".", true),
+		decode: lenient(func(o dsm.Object) attr.Value { return decodeEnum(o, key, options) }),
 		encode: func(v attr.Value, _ values) map[string]any {
 			return map[string]any{key: enumWire(v.(types.String).ValueString(), options)}
 		},
@@ -139,7 +140,7 @@ func decodeEnum(o dsm.Object, key string, options []option) attr.Value {
 	}
 
 	for _, opt := range options {
-		if sameWire(have, opt.wire) {
+		if fmt.Sprint(have) == fmt.Sprint(opt.wire) {
 			return types.StringValue(opt.name)
 		}
 	}
@@ -147,25 +148,8 @@ func decodeEnum(o dsm.Object, key string, options []option) attr.Value {
 	return types.StringValue(strings.TrimSpace(string(raw)))
 }
 
-func sameWire(have, wire any) bool {
-	a, errA := json.Marshal(have)
-	b, errB := json.Marshal(wire)
-
-	if errA != nil || errB != nil {
-		return false
-	}
-
-	var na, nb any
-
-	_ = json.Unmarshal(a, &na)
-	_ = json.Unmarshal(b, &nb)
-
-	return fmt.Sprint(na) == fmt.Sprint(nb)
-}
-
-func rangeCheck(lo, hi int64) func(attr.Value) string {
-	return func(v attr.Value) string {
-		n := v.(types.Int64).ValueInt64()
+func rangeCheck(lo, hi int64) func(int64) string {
+	return func(n int64) string {
 		if n < lo || n > hi {
 			return fmt.Sprintf("Must be between %d and %d; got %d.", lo, hi, n)
 		}
@@ -174,15 +158,10 @@ func rangeCheck(lo, hi int64) func(attr.Value) string {
 	}
 }
 
-// portCheck admits a TCP or UDP port other than DSM's web ports.
-func portCheck(v attr.Value) string {
-	n := v.(types.Int64).ValueInt64()
-
-	switch {
-	case n < 1 || n > 65535:
+// portCheck admits a TCP or UDP port.
+func portCheck(n int64) string {
+	if n < 1 || n > 65535 {
 		return fmt.Sprintf("A port is between 1 and 65535; got %d.", n)
-	case n == 5000 || n == 5001:
-		return fmt.Sprintf("Port %d is DSM's own web port.", n)
 	}
 
 	return ""
@@ -209,19 +188,19 @@ func shareNameCheck(s string) string {
 // stringSet returns a set's strings, sorted.
 func stringSet(v attr.Value) []string {
 	set, ok := v.(types.Set)
-	if !ok || set.IsNull() || set.IsUnknown() {
+	if !ok || !kit.Known(set) {
 		return nil
 	}
 
 	var out []string
 
 	for _, e := range set.Elements() {
-		if s, ok := e.(types.String); ok && !s.IsNull() && !s.IsUnknown() {
+		if s, ok := e.(types.String); ok && kit.Known(s) {
 			out = append(out, s.ValueString())
 		}
 	}
 
-	sort.Strings(out)
+	slices.Sort(out)
 
 	return out
 }
@@ -234,8 +213,10 @@ func decodeStrings(o dsm.Object, key string) attr.Value {
 		return types.SetNull(types.StringType)
 	}
 
-	slices.Sort(list)
+	return setOfStrings(list)
+}
 
+func setOfStrings(list []string) attr.Value {
 	elems := make([]attr.Value, 0, len(list))
 	for _, s := range list {
 		elems = append(elems, types.StringValue(s))

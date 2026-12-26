@@ -34,8 +34,10 @@ var (
 // manage; set takes rc_power_config and, as DSM's form sends them, wol1,
 // wol2, ... for the ports the list names. Hibernation
 // get answers the idle times in minutes, the wake-up log flag, automatic
-// power-off and what the model supports; set takes any of the settable keys
-// and keeps the others. Both sets are settings writes.
+// power-off (auto_poweroff_enable) and what the model supports; set takes any
+// of the settable keys and keeps the others. The provider does not manage
+// automatic power-off, and no set of it was recorded. Both sets are settings
+// writes.
 //
 // FanSpeed and Led.Brightness are the fan and LED fieldsets of the same
 // General tab. A virtual DSM answers FanSpeed get with no data and

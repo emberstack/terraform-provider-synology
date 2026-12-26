@@ -40,7 +40,7 @@ resource "synology_fileservice_rsync_account" "backup" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The rsync password, write-only, at most 127 characters. Required to create the account, together with `password_wo_version`.
+- `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The rsync password, write-only. DSM accepts an empty one, and one over 127 bytes, but nothing can read the password back, so the provider cannot confirm that DSM stored it whole. Required to create the account, together with `password_wo_version`.
 - `password_wo_version` (Number) Version of `password_wo`. Change it to send the password again. Setting it on an imported account sends the password.
 
 ### Read-Only

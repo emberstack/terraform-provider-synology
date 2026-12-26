@@ -62,14 +62,10 @@ func (r *sharePermissionsResource) Schema(_ context.Context, _ resource.SchemaRe
 	resp.Schema = schema.Schema{
 		Description: "The complete set of explicit local-user and local-group permissions on one shared folder (Control Panel > " +
 			"Shared Folder > Edit > Permissions). It is authoritative: an explicit permission on the folder that the configuration does " +
-			"not list is removed. Changes that lower access are applied before changes that raise it. Creating refuses to remove or " +
-			"lower permissions the folder already has, because a plan cannot show them: import the policy to review them as a diff. " +
-			"A principal with a custom (advanced) permission makes the provider refuse to manage the folder. While the shared folder " +
-			"is unavailable, the policy stays in state unchanged; when the shared folder is recreated, the policy leaves state with a " +
-			"warning and the next apply creates it on the new folder. Permission writes on one folder are serialised across the " +
-			"Terraform runs of one user on one machine that name DSM by the same endpoint; for other runs, an update that finds " +
-			"DSM's permissions changed since the plan stops, which catches most concurrent changes but not one that lands between " +
-			"that check and the write. Destroying forgets the policy and leaves DSM as it is.",
+			"not list is removed, except on create, which refuses to remove or lower permissions the folder already has, because a plan " +
+			"cannot show them: import them to review them as a diff. A principal with a custom (advanced) permission makes the provider " +
+			"refuse to manage the folder. While the shared folder is unavailable, the permissions stay in state unchanged. Destroying " +
+			"forgets them and leaves DSM as it is.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "The shared folder name.",
@@ -77,12 +73,13 @@ func (r *sharePermissionsResource) Schema(_ context.Context, _ resource.SchemaRe
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"share": schema.StringAttribute{
-				Description:   "Shared folder name. Changing it forgets the policy on the old folder and applies it to the new one.",
+				Description:   "Shared folder name. Changing it forgets the permissions on the old folder and applies them to the new one.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"share_uuid": schema.StringAttribute{
-				Description:   "UUID of the shared folder. The provider refuses to manage a folder whose UUID differs from the one in state.",
+				Description: "UUID of the shared folder. When the shared folder is recreated, these permissions leave state with a warning, " +
+					"and the next apply creates them on the new folder.",
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
@@ -95,8 +92,8 @@ func (r *sharePermissionsResource) Schema(_ context.Context, _ resource.SchemaRe
 				Default:     mapdefault.StaticValue(types.MapValueMust(types.StringType, map[string]attr.Value{})),
 			},
 			"groups": schema.MapAttribute{
-				Description: "Local groups with an explicit permission, by name: `read_only`, `read_write` or `deny`. Must name " +
-					"`administrators`, normally with `read_write`; leaving it out would remove its access.",
+				Description: "Local groups with an explicit permission, by name: `read_only`, `read_write` or `deny`. DSM gives " +
+					"`administrators` `read_write` on a new shared folder, so a create names it; leaving it out later removes that permission.",
 				ElementType: types.StringType,
 				Required:    true,
 			},
@@ -133,7 +130,7 @@ func (r *sharePermissionsResource) ValidateConfig(ctx context.Context, req resou
 		m    types.Map
 	}{{"users", config.Users}, {"groups", config.Groups}} {
 		attr, m := a.attr, a.m
-		if m.IsNull() || m.IsUnknown() {
+		if !kit.Known(m) {
 			continue
 		}
 
@@ -151,31 +148,13 @@ func (r *sharePermissionsResource) ValidateConfig(ctx context.Context, req resou
 			}
 		}
 	}
-
-	if config.Groups.IsNull() || config.Groups.IsUnknown() {
-		return
-	}
-
-	raw, ok := config.Groups.Elements()["administrators"]
-	admins, _ := raw.(types.String)
-
-	switch {
-	case !ok:
-		resp.Diagnostics.AddAttributeError(path.Root("groups"), "administrators is missing",
-			"The policy is authoritative, so leaving administrators out would remove its access to this shared folder. "+
-				`Add administrators = "read_write", or set another level on purpose.`)
-	case admins.IsUnknown():
-	case admins.ValueString() != dsmshare.AccessReadWrite:
-		resp.Diagnostics.AddAttributeWarning(path.Root("groups"), "administrators does not have read_write",
-			"Administrators will have less than full access to this shared folder, as configured.")
-	}
 }
 
 func (r *sharePermissionsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan sharePermissionsResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 
-	desired, diags := desiredPolicy(ctx, plan)
+	desired, diags := grantsFrom(ctx, plan)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -215,29 +194,29 @@ func (r *sharePermissionsResource) Create(ctx context.Context, req resource.Crea
 	// lowering a permission the folder already has would be invisible, so
 	// it is refused.
 	var hidden []string
-	for _, t := range []dsmshare.PrincipalType{dsmshare.LocalUser, dsmshare.LocalGroup} {
+	for _, t := range dsmshare.PrincipalTypes {
 		existing := current.Explicit(t)
 		for _, name := range existing.Names() {
 			have, want := existing[name], desired[t][name]
 			if want == dsmshare.AccessNone || dsmshare.AccessRank(want) < dsmshare.AccessRank(have) {
-				hidden = append(hidden, fmt.Sprintf("%s %s: %s -> %s", t, name, have, orNone(want)))
+				hidden = append(hidden, fmt.Sprintf("%s %s: %s -> %s", t, name, have, accessName(want)))
 			}
 		}
 	}
 
 	if len(hidden) > 0 {
 		resp.Diagnostics.AddError("Shared folder already has permissions this would remove or lower",
-			fmt.Sprintf("Applying this policy to %q would change: %s. A plan for a new resource cannot show those changes, so the provider does not make them. "+
-				"Import the policy with an import block to review them as a diff, or add them to the configuration.", share, strings.Join(hidden, "; ")))
+			fmt.Sprintf("Applying these permissions to %q would change: %s. A plan for a new resource cannot show those changes, so the provider does not make them. "+
+				"Import them with an import block to review them as a diff, or add what the folder has to the configuration.", share, strings.Join(hidden, "; ")))
 		return
 	}
 
-	observed, applyErr := apply(ctx, c, share, current, desired, r.data.Budget(readBackBudget))
+	observed, applyErr := applyPermissions(ctx, c, share, current, desired, r.data.Budget(readBackBudget))
 	if observed != nil {
 		setPermissionsState(ctx, &resp.State, resp.Identity, share, *sh.UUID, *observed, &resp.Diagnostics)
 	}
 
-	reportApply(&resp.Diagnostics, observed, desired, applyErr)
+	reportPermissionsResult(&resp.Diagnostics, observed, desired, applyErr)
 }
 
 func (r *sharePermissionsResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -256,10 +235,10 @@ func (r *sharePermissionsResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 
-	seen := !state.ShareUUID.IsNull() && !state.ShareUUID.IsUnknown()
+	seen := kit.Known(state.ShareUUID)
 
 	if !found {
-		// A policy seen before stays while its shared folder is missing,
+		// Permissions seen before stay while its shared folder is missing,
 		// which may be a degraded or unmounted volume. An import of a name
 		// DSM does not have was never seen, and fails.
 		if seen {
@@ -279,9 +258,9 @@ func (r *sharePermissionsResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 
-	// The shared folder was recreated, by Terraform or in DSM: the policy in
-	// state belonged to the old one. It leaves state, and the next plan
-	// creates it on the new folder, where creating refuses to remove or lower
+	// The shared folder was recreated, by Terraform or in DSM: the permissions
+	// in state belonged to the old one. They leave state, and the next plan
+	// creates them on the new folder, where creating refuses to remove or lower
 	// permissions the folder already has.
 	if seen && *sh.UUID != state.ShareUUID.ValueString() {
 		resp.Diagnostics.AddWarning("Shared folder was recreated",
@@ -296,12 +275,12 @@ func (r *sharePermissionsResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 
-	snap, ok := readPermissions(ctx, c, share, &resp.Diagnostics)
+	perms, ok := readPermissions(ctx, c, share, &resp.Diagnostics)
 	if !ok {
 		return
 	}
 
-	setPermissionsState(ctx, &resp.State, resp.Identity, share, *sh.UUID, snap, &resp.Diagnostics)
+	setPermissionsState(ctx, &resp.State, resp.Identity, share, *sh.UUID, perms, &resp.Diagnostics)
 }
 
 func (r *sharePermissionsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -309,10 +288,10 @@ func (r *sharePermissionsResource) Update(ctx context.Context, req resource.Upda
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
-	desired, diags := desiredPolicy(ctx, plan)
+	desired, diags := grantsFrom(ctx, plan)
 	resp.Diagnostics.Append(diags...)
 
-	prior, diags := desiredPolicy(ctx, state)
+	prior, diags := grantsFrom(ctx, state)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -350,8 +329,7 @@ func (r *sharePermissionsResource) Update(ctx context.Context, req resource.Upda
 
 	// The plan was made against prior state. If DSM changed since, the
 	// writes would overwrite something nobody reviewed.
-	if !maps.Equal(current.Explicit(dsmshare.LocalUser), prior[dsmshare.LocalUser]) ||
-		!maps.Equal(current.Explicit(dsmshare.LocalGroup), prior[dsmshare.LocalGroup]) {
+	if !current.Equal(prior) {
 		resp.Diagnostics.AddError("Permissions changed after the plan",
 			fmt.Sprintf("The permissions on %q differ from what the plan was made against. Run terraform plan again and review the changes.", share))
 		return
@@ -361,12 +339,12 @@ func (r *sharePermissionsResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
-	observed, applyErr := apply(ctx, c, share, current, desired, r.data.Budget(readBackBudget))
+	observed, applyErr := applyPermissions(ctx, c, share, current, desired, r.data.Budget(readBackBudget))
 	if observed != nil {
 		setPermissionsState(ctx, &resp.State, resp.Identity, share, *sh.UUID, *observed, &resp.Diagnostics)
 	}
 
-	reportApply(&resp.Diagnostics, observed, desired, applyErr)
+	reportPermissionsResult(&resp.Diagnostics, observed, desired, applyErr)
 }
 
 func (r *sharePermissionsResource) Delete(_ context.Context, _ resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -397,10 +375,10 @@ func readPermissions(ctx context.Context, c *client.Client, share string, diags 
 	return perms, err == nil
 }
 
-// apply writes the steps from current to desired and reads DSM until it shows
+// applyPermissions writes the steps from current to desired and reads DSM until it shows
 // the result. It returns what it last observed, so state can follow DSM even
 // when a write fails part way.
-func apply(ctx context.Context, c *client.Client, share string, current dsmshare.Permissions, desired map[dsmshare.PrincipalType]dsmshare.Grants, budget time.Duration) (*dsmshare.Permissions, error) {
+func applyPermissions(ctx context.Context, c *client.Client, share string, current dsmshare.Permissions, desired map[dsmshare.PrincipalType]dsmshare.Grants, budget time.Duration) (*dsmshare.Permissions, error) {
 	var writeErr error
 
 	applied := current
@@ -415,17 +393,16 @@ func apply(ctx context.Context, c *client.Client, share string, current dsmshare
 	var observed dsmshare.Permissions
 
 	converged, err := kit.Converge(ctx, budget, func(ctx context.Context) (bool, error) {
-		snap, err := dsmshare.ReadPermissions(ctx, c, share)
+		perms, err := dsmshare.ReadPermissions(ctx, c, share)
 		if err != nil {
 			return false, err
 		}
 
-		observed = snap
+		observed = perms
 
 		// A failed write will not converge; one read is enough to record
 		// what DSM holds.
-		return writeErr != nil || (maps.Equal(snap.Explicit(dsmshare.LocalUser), desired[dsmshare.LocalUser]) &&
-			maps.Equal(snap.Explicit(dsmshare.LocalGroup), desired[dsmshare.LocalGroup])), nil
+		return writeErr != nil || perms.Equal(desired), nil
 	})
 
 	switch {
@@ -444,13 +421,13 @@ func apply(ctx context.Context, c *client.Client, share string, current dsmshare
 	return &observed, nil
 }
 
-// reportApply reports apply's outcome: a write DSM answered with an error is
-// only a warning when DSM shows the desired policy anyway.
-func reportApply(diags *diag.Diagnostics, observed *dsmshare.Permissions, desired map[dsmshare.PrincipalType]dsmshare.Grants, err error) {
+// reportPermissionsResult reports applyPermissions' outcome: a write DSM
+// answered with an error is only a warning when DSM shows the desired permissions
+// anyway.
+func reportPermissionsResult(diags *diag.Diagnostics, observed *dsmshare.Permissions, desired map[dsmshare.PrincipalType]dsmshare.Grants, err error) {
 	switch {
 	case err == nil:
-	case observed != nil && maps.Equal(observed.Explicit(dsmshare.LocalUser), desired[dsmshare.LocalUser]) &&
-		maps.Equal(observed.Explicit(dsmshare.LocalGroup), desired[dsmshare.LocalGroup]):
+	case observed != nil && observed.Equal(desired):
 		kit.AddWarning(diags, "DSM reported an error, but the change took effect", err)
 	default:
 		kit.AddError(diags, "Writing shared folder permissions", err)
@@ -461,7 +438,7 @@ func reportApply(diags *diag.Diagnostics, observed *dsmshare.Permissions, desire
 func principalsExist(current dsmshare.Permissions, desired map[dsmshare.PrincipalType]dsmshare.Grants, diags *diag.Diagnostics) bool {
 	ok := true
 
-	for _, t := range []dsmshare.PrincipalType{dsmshare.LocalUser, dsmshare.LocalGroup} {
+	for _, t := range dsmshare.PrincipalTypes {
 		for _, name := range desired[t].Names() {
 			if !current.Has(t, name) {
 				attr := "users"
@@ -478,29 +455,31 @@ func principalsExist(current dsmshare.Permissions, desired map[dsmshare.Principa
 	return ok
 }
 
-func desiredPolicy(ctx context.Context, m sharePermissionsResourceModel) (map[dsmshare.PrincipalType]dsmshare.Grants, diag.Diagnostics) {
+// grantsFrom takes the explicit permissions from a plan or a state.
+func grantsFrom(ctx context.Context, m sharePermissionsResourceModel) (map[dsmshare.PrincipalType]dsmshare.Grants, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	toPolicy := func(v types.Map) dsmshare.Grants {
-		p := dsmshare.Grants{}
-		if v.IsNull() || v.IsUnknown() {
-			return p
+	grants := func(v types.Map) dsmshare.Grants {
+		g := dsmshare.Grants{}
+		if !kit.Known(v) {
+			return g
 		}
 
 		raw := map[string]string{}
 		diags.Append(v.ElementsAs(ctx, &raw, false)...)
-		maps.Copy(p, raw)
+		maps.Copy(g, raw)
 
-		return p
+		return g
 	}
 
 	return map[dsmshare.PrincipalType]dsmshare.Grants{
-		dsmshare.LocalUser:  toPolicy(m.Users),
-		dsmshare.LocalGroup: toPolicy(m.Groups),
+		dsmshare.LocalUser:  grants(m.Users),
+		dsmshare.LocalGroup: grants(m.Groups),
 	}, diags
 }
 
-func orNone(a string) string {
+// accessName names an access level in messages and data sources.
+func accessName(a string) string {
 	if a == dsmshare.AccessNone {
 		return "none"
 	}
@@ -508,12 +487,12 @@ func orNone(a string) string {
 	return a
 }
 
-// setPermissionsState writes the observed policy to state and identity.
-func setPermissionsState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, share, uuid string, snap dsmshare.Permissions, diags *diag.Diagnostics) {
-	users, d := types.MapValueFrom(ctx, types.StringType, map[string]string(snap.Explicit(dsmshare.LocalUser)))
+// setPermissionsState writes the observed permissions to state and identity.
+func setPermissionsState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, share, uuid string, perms dsmshare.Permissions, diags *diag.Diagnostics) {
+	users, d := types.MapValueFrom(ctx, types.StringType, map[string]string(perms.Explicit(dsmshare.LocalUser)))
 	diags.Append(d...)
 
-	groups, d := types.MapValueFrom(ctx, types.StringType, map[string]string(snap.Explicit(dsmshare.LocalGroup)))
+	groups, d := types.MapValueFrom(ctx, types.StringType, map[string]string(perms.Explicit(dsmshare.LocalGroup)))
 	diags.Append(d...)
 
 	if diags.HasError() {

@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -29,13 +30,6 @@ var (
 	_ resource.ResourceWithConfigure   = (*groupMembersResource)(nil)
 	_ resource.ResourceWithImportState = (*groupMembersResource)(nil)
 	_ resource.ResourceWithIdentity    = (*groupMembersResource)(nil)
-	_ resource.ResourceWithModifyPlan  = (*groupMembersResource)(nil)
-)
-
-// The groups whose membership the provider guards.
-const (
-	everyoneGroup = "users"
-	adminGroup    = "administrators"
 )
 
 // NewGroupMembersResource returns the synology_group_members resource.
@@ -68,8 +62,9 @@ func (r *groupMembersResource) Schema(_ context.Context, _ resource.SchemaReques
 		Description: "The complete set of local users in one local group (Control Panel > User & Group > Group > Members). It is " +
 			"authoritative: a member DSM has that the configuration does not list is removed. Creating refuses to remove members " +
 			"the group already has, because the plan of a new resource cannot show them; import the resource to take them over. " +
-			"`users`, which holds every user, is refused, and in `administrators` the members `admin` and the provider's own " +
-			"account must stay and `guest` must not be added. Destroying the resource leaves the members in DSM as they are. " +
+			"Destroying the resource leaves the members in DSM as they are. " +
+			"Changing the membership of the built-in `users` group has not been verified on a DSM: the group holds every local user, " +
+			"and DSM may ignore the change. " +
 			"The group is bound to its gid (`group_gid`) and the members to their uids (`member_uids`), not only their names.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -90,7 +85,8 @@ func (r *groupMembersResource) Schema(_ context.Context, _ resource.SchemaReques
 			"group_gid": schema.Int64Attribute{
 				Description: "The group's ID. When DSM lists the group with another ID, it was deleted and created again outside " +
 					"Terraform: the resource leaves state with a warning, and the next plan manages the new group.",
-				Computed: true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"member_uids": schema.MapAttribute{
 				Description: "The uid of each member, keyed by name. When DSM lists one of them with another uid, the user was " +
@@ -121,80 +117,9 @@ func (r *groupMembersResource) Configure(_ context.Context, req resource.Configu
 	r.data = data
 }
 
-func (r *groupMembersResource) sessionUser() string {
-	if r.data == nil || r.data.Client == nil {
-		return ""
-	}
-
-	return r.data.Client.Username()
-}
-
-// membershipRefusal returns an error for a membership the provider never
-// writes: anything on "users", or an administrators group without admin or
-// the provider's own account, or with guest. Names compare
-// case-insensitively, so the check errs towards refusing. While complete is
-// false, members lacks names known only at apply, so a missing name is not
-// refused yet.
-func membershipRefusal(group string, members []string, complete bool, sessionUser string) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	has := func(name string) bool {
-		return slices.ContainsFunc(members, func(m string) bool { return strings.EqualFold(m, name) })
-	}
-
-	switch {
-	case strings.EqualFold(group, everyoneGroup):
-		diags.AddAttributeError(path.Root("group"), "The users group is not managed",
-			"DSM puts every local user in users, and its membership cannot change.")
-	case strings.EqualFold(group, adminGroup):
-		for _, keep := range []string{"admin", sessionUser} {
-			if complete && keep != "" && !has(keep) {
-				diags.AddAttributeError(path.Root("members"), "administrators must keep "+keep,
-					fmt.Sprintf("Removing %q from administrators is refused: DSM relies on admin, and the provider's own account would lose "+
-						"the rights every later run needs. Add it to members.", keep))
-			}
-		}
-
-		if has("guest") {
-			diags.AddAttributeError(path.Root("members"), "guest is never an administrator",
-				"Adding the guest account to administrators would give anyone who can sign in as guest full control of DSM.")
-		}
-	}
-
-	return diags
-}
-
-func (r *groupMembersResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-
-	var plan groupMembersResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || plan.Group.IsUnknown() || plan.Members.IsUnknown() {
-		return
-	}
-
-	// A member can be known only at apply, such as a user created in the
-	// same apply; the apply checks the whole set again.
-	var members []string
-
-	complete := true
-
-	for _, e := range plan.Members.Elements() {
-		if s, ok := e.(types.String); ok && !s.IsUnknown() && !s.IsNull() {
-			members = append(members, s.ValueString())
-		} else {
-			complete = false
-		}
-	}
-
-	resp.Diagnostics.Append(membershipRefusal(plan.Group.ValueString(), members, complete, r.sessionUser())...)
-}
-
-// current is a group and its members as DSM shows them, with the uid of
-// every local user.
-type current struct {
+// groupMembership is a group and its members as DSM shows them, with the uid
+// of every local user.
+type groupMembership struct {
 	group   dsmgroup.Group
 	members []string
 	uids    map[string]int64
@@ -202,10 +127,10 @@ type current struct {
 
 // readMembers reads every local user's uid, finds the group by name, from
 // the complete list, and reads its members.
-func readMembers(ctx context.Context, c *client.Client, name string) (current, bool, error) {
+func readMembers(ctx context.Context, c *client.Client, name string) (groupMembership, bool, error) {
 	users, err := dsmuser.List(ctx, c)
 	if err != nil {
-		return current{}, false, err
+		return groupMembership{}, false, err
 	}
 
 	uids := map[string]int64{}
@@ -218,25 +143,24 @@ func readMembers(ctx context.Context, c *client.Client, name string) (current, b
 
 	g, found, err := dsmgroup.Find(ctx, c, name)
 	if err != nil || !found {
-		return current{}, found, err
+		return groupMembership{}, found, err
 	}
 
 	members, err := dsmgroup.Members(ctx, c, name)
 	if err != nil {
-		return current{}, false, err
+		return groupMembership{}, false, err
 	}
 
 	slices.Sort(members)
 
-	return current{group: g, members: members, uids: uids}, true, nil
+	return groupMembership{group: g, members: members, uids: uids}, true, nil
 }
 
 // replacedMembers returns, sorted, the members state binds to a uid DSM now
-// lists under another: users deleted and created again under the name. State
-// without uids (import, or written before they existed) binds on the next
-// read.
-func replacedMembers(ctx context.Context, state groupMembersResourceModel, have current, diags *diag.Diagnostics) []string {
-	if state.MemberUIDs.IsNull() || state.MemberUIDs.IsUnknown() {
+// lists under another: users deleted and created again under the name. An
+// import leaves state without uids until the next read binds them.
+func replacedMembers(ctx context.Context, state groupMembersResourceModel, observed groupMembership, diags *diag.Diagnostics) []string {
+	if !kit.Known(state.MemberUIDs) {
 		return nil
 	}
 
@@ -246,7 +170,7 @@ func replacedMembers(ctx context.Context, state groupMembersResourceModel, have 
 	var out []string
 
 	for name, uid := range bound {
-		if now, ok := have.uids[name]; ok && now != uid {
+		if now, ok := observed.uids[name]; ok && now != uid {
 			out = append(out, fmt.Sprintf("%q (uid %d, state has %d)", name, now, uid))
 		}
 	}
@@ -265,8 +189,7 @@ func (r *groupMembersResource) Create(ctx context.Context, req resource.CreateRe
 
 	name := plan.Group.ValueString()
 
-	want, diags := setStrings(ctx, plan.Members)
-	resp.Diagnostics.Append(diags...)
+	wanted := kit.SetStrings(ctx, plan.Members, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -274,7 +197,7 @@ func (r *groupMembersResource) Create(ctx context.Context, req resource.CreateRe
 	c := r.data.Client
 	defer dsm.Serialize(c, "SYNO.Core.Group.Member:"+name)()
 
-	have, found, err := readMembers(ctx, c, name)
+	observed, found, err := readMembers(ctx, c, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM group members before create", err)
 		return
@@ -289,8 +212,8 @@ func (r *groupMembersResource) Create(ctx context.Context, req resource.CreateRe
 	// Never adopt: the plan of a new resource cannot show members it would
 	// remove.
 	var unlisted []string
-	for _, m := range have.members {
-		if !slices.Contains(want, m) {
+	for _, m := range observed.members {
+		if !slices.Contains(wanted, m) {
 			unlisted = append(unlisted, m)
 		}
 	}
@@ -302,7 +225,10 @@ func (r *groupMembersResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 
-	r.write(ctx, name, have, want, &resp.State, resp.Identity, &resp.Diagnostics, "Creating DSM group members")
+	last, ours := r.write(ctx, name, observed, wanted, "Creating DSM group members", &resp.Diagnostics)
+	if ours {
+		setMembersState(ctx, &resp.State, resp.Identity, last, &resp.Diagnostics)
+	}
 }
 
 func (r *groupMembersResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -314,7 +240,7 @@ func (r *groupMembersResource) Read(ctx context.Context, req resource.ReadReques
 
 	name := state.Group.ValueString()
 
-	have, found, err := readMembers(ctx, r.data.Client, name)
+	observed, found, err := readMembers(ctx, r.data.Client, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM group members", err)
 		return
@@ -329,16 +255,16 @@ func (r *groupMembersResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 
-	if !state.GroupGID.IsNull() && !state.GroupGID.IsUnknown() && *have.group.GID != state.GroupGID.ValueInt64() {
+	if kit.Known(state.GroupGID) && *observed.group.GID != state.GroupGID.ValueInt64() {
 		resp.Diagnostics.AddWarning("Group was replaced outside Terraform",
 			fmt.Sprintf("DSM's group %q has gid %d, but state has %d: it was deleted and created again. The membership of the old "+
-				"group is forgotten, and the next plan manages the new group's members.", name, *have.group.GID, state.GroupGID.ValueInt64()))
+				"group is forgotten, and the next plan manages the new group's members.", name, *observed.group.GID, state.GroupGID.ValueInt64()))
 		resp.State.RemoveResource(ctx)
 
 		return
 	}
 
-	if gone := replacedMembers(ctx, state, have, &resp.Diagnostics); len(gone) > 0 {
+	if gone := replacedMembers(ctx, state, observed, &resp.Diagnostics); len(gone) > 0 {
 		resp.Diagnostics.AddWarning("User was replaced outside Terraform",
 			fmt.Sprintf("DSM lists the users %s under another uid: deleted and created again, and DSM took the old ones out of group %q. "+
 				"The membership is forgotten, and the next plan shows creating it again for the new users.", strings.Join(gone, ", "), name))
@@ -347,7 +273,7 @@ func (r *groupMembersResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 
-	setMembersState(ctx, &resp.State, resp.Identity, have, &resp.Diagnostics)
+	setMembersState(ctx, &resp.State, resp.Identity, observed, &resp.Diagnostics)
 }
 
 func (r *groupMembersResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -363,11 +289,9 @@ func (r *groupMembersResource) Update(ctx context.Context, req resource.UpdateRe
 
 	name := state.Group.ValueString()
 
-	want, diags := setStrings(ctx, plan.Members)
-	resp.Diagnostics.Append(diags...)
+	wanted := kit.SetStrings(ctx, plan.Members, &resp.Diagnostics)
 
-	prior, diags := setStrings(ctx, state.Members)
-	resp.Diagnostics.Append(diags...)
+	prior := kit.SetStrings(ctx, state.Members, &resp.Diagnostics)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -376,7 +300,7 @@ func (r *groupMembersResource) Update(ctx context.Context, req resource.UpdateRe
 	c := r.data.Client
 	defer dsm.Serialize(c, "SYNO.Core.Group.Member:"+name)()
 
-	have, found, err := readMembers(ctx, c, name)
+	observed, found, err := readMembers(ctx, c, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM group members before update", err)
 		return
@@ -387,13 +311,13 @@ func (r *groupMembersResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 
-	if *have.group.GID != state.GroupGID.ValueInt64() {
+	if *observed.group.GID != state.GroupGID.ValueInt64() {
 		resp.Diagnostics.AddError("Group was replaced outside Terraform", kit.ReplacedDetail("group", name, "gid",
-			strconv.FormatInt(*have.group.GID, 10), strconv.FormatInt(state.GroupGID.ValueInt64(), 10)))
+			strconv.FormatInt(*observed.group.GID, 10), strconv.FormatInt(state.GroupGID.ValueInt64(), 10)))
 		return
 	}
 
-	if gone := replacedMembers(ctx, state, have, &resp.Diagnostics); len(gone) > 0 {
+	if gone := replacedMembers(ctx, state, observed, &resp.Diagnostics); len(gone) > 0 {
 		resp.Diagnostics.AddError("User was replaced outside Terraform",
 			fmt.Sprintf("DSM lists the users %s under another uid: deleted and created again outside Terraform after the plan was made, "+
 				"and DSM took the old ones out of group %q. The provider will not add the new users in a plan made for the old ones. Run "+
@@ -402,32 +326,29 @@ func (r *groupMembersResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 
 	slices.Sort(prior)
-	if !slices.Equal(have.members, prior) {
+	if !slices.Equal(observed.members, prior) {
 		resp.Diagnostics.AddError("Members changed after the plan",
 			fmt.Sprintf("The members of group %q in DSM differ from the ones this plan was made against, so applying it would overwrite "+
 				"a change nobody reviewed. Run terraform plan again.", name))
 		return
 	}
 
-	r.write(ctx, name, have, want, &resp.State, resp.Identity, &resp.Diagnostics, "Updating DSM group members")
+	last, _ := r.write(ctx, name, observed, wanted, "Updating DSM group members", &resp.Diagnostics)
+	setMembersState(ctx, &resp.State, resp.Identity, last, &resp.Diagnostics)
 }
 
-// write makes the group's members want: it checks every name against DSM's
-// users and the guarded memberships, sends one change with the difference,
-// and reads DSM back. State takes the last read, also after a failed write.
-func (r *groupMembersResource) write(ctx context.Context, name string, have current, want []string, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics, summary string) {
+// write makes wanted the group's members: it checks every name against DSM's
+// users, sends one change with the difference, and reads DSM back. It returns
+// the membership it read last, also after a failed write, and whether there is
+// one to save for a new resource: false when nothing was sent because of an
+// error, or when DSM refused the change or lost it and still shows the members
+// it had.
+func (r *groupMembersResource) write(ctx context.Context, name string, observed groupMembership, wanted []string, summary string, diags *diag.Diagnostics) (last groupMembership, ours bool) {
 	c := r.data.Client
 
-	// Checked again at apply time, against the account the client signs in
-	// with.
-	if refusal := membershipRefusal(name, want, true, r.sessionUser()); refusal.HasError() {
-		diags.Append(refusal...)
-		return
-	}
-
 	var unknown []string
-	for _, m := range want {
-		if _, ok := have.uids[m]; !ok {
+	for _, m := range wanted {
+		if _, ok := observed.uids[m]; !ok {
 			unknown = append(unknown, m)
 		}
 	}
@@ -435,35 +356,34 @@ func (r *groupMembersResource) write(ctx context.Context, name string, have curr
 	if len(unknown) > 0 {
 		diags.AddAttributeError(path.Root("members"), "No such user",
 			fmt.Sprintf("DSM has no local user named exactly %s. DSM ignores unknown names, so the provider refuses them.", quoteList(unknown)))
-		setMembersState(ctx, state, identity, have, diags)
 
-		return
+		return observed, false
 	}
 
 	var add, remove []string
-	for _, m := range want {
-		if !slices.Contains(have.members, m) {
+	for _, m := range wanted {
+		if !slices.Contains(observed.members, m) {
 			add = append(add, m)
 		}
 	}
 
-	for _, m := range have.members {
-		if !slices.Contains(want, m) {
+	for _, m := range observed.members {
+		if !slices.Contains(wanted, m) {
 			remove = append(remove, m)
 		}
 	}
 
 	if len(add) == 0 && len(remove) == 0 {
-		setMembersState(ctx, state, identity, have, diags)
-		return
+		return observed, true
 	}
 
-	last := have
-	sorted := slices.Sorted(slices.Values(want))
+	last = observed
+	sorted := slices.Sorted(slices.Values(wanted))
+	writeErr := dsmgroup.ChangeMembers(ctx, c, name, add, remove)
 
 	kit.Settle(ctx, diags, kit.Write{
 		Summary: summary,
-		Err:     dsmgroup.ChangeMembers(ctx, c, name, add, remove),
+		Err:     writeErr,
 		Budget:  r.data.Budget(readBackBudget),
 		Done: func(ctx context.Context) (bool, error) {
 			now, found, err := readMembers(ctx, c, name)
@@ -478,7 +398,7 @@ func (r *groupMembersResource) write(ctx context.Context, name string, have curr
 		NotStored: fmt.Sprintf("The members of group %q read back differently from the configuration.", name),
 	})
 
-	setMembersState(ctx, state, identity, last, diags)
+	return last, writeErr == nil || !slices.Equal(last.members, observed.members)
 }
 
 func (r *groupMembersResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -496,14 +416,14 @@ func (r *groupMembersResource) ImportState(ctx context.Context, req resource.Imp
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("group"), path.Root("group"), req, resp)
 }
 
-func setMembersState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, have current, diags *diag.Diagnostics) {
-	members, d := types.SetValueFrom(ctx, types.StringType, have.members)
+func setMembersState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, observed groupMembership, diags *diag.Diagnostics) {
+	members, d := types.SetValueFrom(ctx, types.StringType, observed.members)
 	diags.Append(d...)
 
 	bound := map[string]attr.Value{}
 
-	for _, m := range have.members {
-		if uid, ok := have.uids[m]; ok {
+	for _, m := range observed.members {
+		if uid, ok := observed.uids[m]; ok {
 			bound[m] = types.Int64Value(uid)
 		}
 	}
@@ -512,24 +432,16 @@ func setMembersState(ctx context.Context, state *tfsdk.State, identity *tfsdk.Re
 	diags.Append(d...)
 
 	diags.Append(state.Set(ctx, groupMembersResourceModel{
-		ID:         types.StringValue(*have.group.Name),
-		Group:      types.StringValue(*have.group.Name),
+		ID:         types.StringValue(*observed.group.Name),
+		Group:      types.StringValue(*observed.group.Name),
 		Members:    members,
-		GroupGID:   types.Int64Value(*have.group.GID),
+		GroupGID:   types.Int64Value(*observed.group.GID),
 		MemberUIDs: uids,
 	})...)
 
 	if identity != nil {
-		diags.Append(identity.Set(ctx, groupMembersIdentityModel{Group: types.StringValue(*have.group.Name)})...)
+		diags.Append(identity.Set(ctx, groupMembersIdentityModel{Group: types.StringValue(*observed.group.Name)})...)
 	}
-}
-
-// setStrings reads a known set of strings.
-func setStrings(ctx context.Context, s types.Set) ([]string, diag.Diagnostics) {
-	var out []string
-	diags := s.ElementsAs(ctx, &out, false)
-
-	return out, diags
 }
 
 func quoteList(names []string) string {

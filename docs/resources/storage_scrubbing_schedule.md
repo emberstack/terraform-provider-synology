@@ -38,12 +38,12 @@ output "scrubbable_spaces" {
 
 ### Optional
 
-- `enabled` (Boolean) Whether DSM scrubs on the schedule. Turning it on needs `interval_months` and `start_time`, unless DSM has them already. DSM keeps `interval_months`, `start_time`, `limit_run_time` and new `run_window` hours only while the schedule is on: turning it off clears the first three, and setting them on a schedule that stays off is refused.
-- `interval_months` (Number) Months between runs: 1, 3, 6 or 12. Null while DSM has never had a schedule.
+- `enabled` (Boolean) Whether DSM scrubs on the schedule. Turning it on needs `interval_months` and `start_time` in the configuration, since DSM has neither while the schedule is off. DSM keeps `interval_months`, `start_time`, `limit_run_time` and new `run_window` hours only while the schedule is on: turning it off clears the first three, and setting them on a schedule that stays off is refused.
+- `interval_months` (Number) Months between runs: 1, 3, 6 or 12. Null while the schedule is off.
 - `limit_run_time` (Boolean) Whether scrubbing runs only in the hours of `run_window`, pausing outside them. False lets it run until done.
 - `run_window` (Map of Set of Number) Hours scrubbing may run in while `limit_run_time` is true. Keys are lowercase day names (`sunday` to `saturday`); each value is the set of hours, 0 to 23, in DSM's time zone, an hour standing for the hour that starts then. A day left out has no hours. Every day needs at least one hour to be listed.
-- `spaces` (List of String) Storage spaces scrubbed on the schedule, in run order, by their `space_path` from `available_spaces`. Spaces left out are not scrubbed on the schedule. Unset, DSM's order is kept as it is, spaces it can no longer schedule included, and such a space does not block a change to the other settings. Set, an apply that finds the order changed in DSM since the plan stops.
-- `start_time` (String) When the schedule starts counting, as an RFC 3339 time, such as `2027-01-03T01:00:00Z`; runs repeat every `interval_months` from it. Null while DSM has never had one.
+- `spaces` (List of String) Storage spaces scrubbed on the schedule, in run order, by their `space_path` from `available_spaces`. Spaces left out are not scrubbed on the schedule. Unset, DSM's order is kept as it is, spaces it can no longer schedule included. An apply that changes the order stops when DSM cannot schedule a space in the list, or when the order changed in DSM since the plan; one that leaves the order as DSM has it changes the other settings either way.
+- `start_time` (String) When the schedule starts counting, as an RFC 3339 time, such as `2027-01-03T01:00:00Z`; runs repeat every `interval_months` from it. Null while the schedule is off.
 
 ### Read-Only
 

@@ -11,8 +11,9 @@ import (
 
 // Converge polls check until it reports done, fails, or budget runs out. DSM
 // sometimes acknowledges a write before a read shows it, so a write is
-// confirmed by reading DSM back. It waits 0.5, 1, 2 and 4 s, then every 5 s,
-// and returns false when the budget ran out first. A transient read error
+// confirmed by reading DSM back. It waits 0.5, 1, 2 and 4 s, then 5 s each
+// time, checks once more when the budget ends, and returns false when that
+// check is not done either. A transient read error
 // (client.Transient) is tried again within the budget and returned only if it
 // is the last answer; any other error ends the wait. A budget of zero checks
 // once.
@@ -26,19 +27,20 @@ func Converge(ctx context.Context, budget time.Duration, check func(context.Cont
 			return done, err
 		}
 
+		left := time.Until(deadline)
+		if left <= 0 {
+			return false, err
+		}
+
 		wait := 5 * time.Second
 		if attempt < len(waits) {
 			wait = waits[attempt]
 		}
 
-		if time.Now().Add(wait).After(deadline) {
-			return false, err
-		}
-
 		select {
 		case <-ctx.Done():
 			return false, Problemf("stopped waiting for DSM to show the change: %s", ctx.Err())
-		case <-time.After(wait):
+		case <-time.After(min(wait, left)):
 		}
 	}
 }

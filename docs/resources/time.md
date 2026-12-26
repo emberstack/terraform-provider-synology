@@ -3,12 +3,12 @@
 page_title: "synology_time Resource - Synology DSM"
 subcategory: ""
 description: |-
-  The time zone and the NTP server DSM sets its clock from (Control Panel > Regional Options > Time). The provider always uses NTP mode and never sets the clock by hand; DSM keeps one NTP server. On a DSM that keeps time by hand, an apply that does not set ntp_server is refused before anything is sent. A time zone change shifts every schedule on the DSM. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID time. Destroying the resource leaves DSM's settings as they are.
+  The time zone and the NTP server DSM sets its clock from (Control Panel > Regional Options > Time). The provider always uses NTP mode and never sets the clock by hand; DSM keeps one NTP server. On a DSM that keeps time by hand, a change of the time zone without ntp_server is refused before anything is sent, because the write would switch DSM to NTP. A time zone change shifts every schedule on the DSM. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID time. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_time (Resource)
 
-The time zone and the NTP server DSM sets its clock from (Control Panel > Regional Options > Time). The provider always uses NTP mode and never sets the clock by hand; DSM keeps one NTP server. On a DSM that keeps time by hand, an apply that does not set `ntp_server` is refused before anything is sent. A time zone change shifts every schedule on the DSM. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `time`. Destroying the resource leaves DSM's settings as they are.
+The time zone and the NTP server DSM sets its clock from (Control Panel > Regional Options > Time). The provider always uses NTP mode and never sets the clock by hand; DSM keeps one NTP server. On a DSM that keeps time by hand, a change of the time zone without `ntp_server` is refused before anything is sent, because the write would switch DSM to NTP. A time zone change shifts every schedule on the DSM. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `time`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 

@@ -15,14 +15,6 @@ type Group struct {
 	Description *string
 }
 
-// BuiltIn lists the groups DSM itself relies on. The provider never deletes
-// them.
-var BuiltIn = map[string]bool{
-	"administrators": true,
-	"users":          true,
-	"http":           true,
-}
-
 // List returns every local group with its gid: one list call for the names,
 // then one get call for all of them.
 func List(ctx context.Context, c *client.Client) ([]Group, error) {

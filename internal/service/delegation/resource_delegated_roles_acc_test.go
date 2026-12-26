@@ -2,8 +2,6 @@ package delegation_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -79,12 +77,7 @@ func TestAccDelegatedRoles(t *testing.T) {
 	prefix := acctest.Prefix + token
 	user, group := prefix+"-u", prefix+"-g"
 
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-
-	password := "Tf#9" + hex.EncodeToString(b)
+	password := acctest.Password(t)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.LiveFactories(),

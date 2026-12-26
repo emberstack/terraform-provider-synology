@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmfileservice "github.com/emberstack/terraform-provider-synology/internal/dsm/fileservice"
 	dsmuser "github.com/emberstack/terraform-provider-synology/internal/dsm/user"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
@@ -30,28 +31,28 @@ const rsyncAccountKind = "rsync account"
 // each create, set and delete holds the lock from its first read to its
 // read-back. It serialises one provider process only.
 func lockAccounts(c *client.Client) func() {
-	return dsmfileservice.Lock(c, dsmfileservice.APIRsyncAccount)
+	return dsm.Serialize(c, dsmfileservice.APIRsyncAccount)
 }
 
 var (
-	_ resource.ResourceWithConfigure      = (*rsyncAccountResource)(nil)
-	_ resource.ResourceWithImportState    = (*rsyncAccountResource)(nil)
-	_ resource.ResourceWithIdentity       = (*rsyncAccountResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*rsyncAccountResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*rsyncAccountResource)(nil)
+	_ resource.ResourceWithConfigure      = (*fileServiceRsyncAccountResource)(nil)
+	_ resource.ResourceWithImportState    = (*fileServiceRsyncAccountResource)(nil)
+	_ resource.ResourceWithIdentity       = (*fileServiceRsyncAccountResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*fileServiceRsyncAccountResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*fileServiceRsyncAccountResource)(nil)
 )
 
 // NewFileServiceRsyncAccountResource returns the
 // synology_fileservice_rsync_account resource.
 func NewFileServiceRsyncAccountResource() resource.Resource {
-	return &rsyncAccountResource{}
+	return &fileServiceRsyncAccountResource{}
 }
 
-type rsyncAccountResource struct {
+type fileServiceRsyncAccountResource struct {
 	data *kit.ProviderData
 }
 
-type rsyncAccountModel struct {
+type fileServiceRsyncAccountResourceModel struct {
 	ID                types.String `tfsdk:"id"`
 	User              types.String `tfsdk:"user"`
 	PasswordWO        types.String `tfsdk:"password_wo"`
@@ -60,15 +61,15 @@ type rsyncAccountModel struct {
 	UID               types.Int64  `tfsdk:"uid"`
 }
 
-type rsyncAccountIdentity struct {
+type fileServiceRsyncAccountIdentityModel struct {
 	User types.String `tfsdk:"user"`
 }
 
-func (r *rsyncAccountResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *fileServiceRsyncAccountResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_fileservice_rsync_account"
 }
 
-func (r *rsyncAccountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *fileServiceRsyncAccountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An rsync account (Control Panel > File Services > rsync > Edit rsync Account): a password a DSM user signs " +
 			"in to the rsync service with, used while `synology_fileservice_rsync`'s `accounts_enabled` is on. The password is " +
@@ -86,10 +87,11 @@ func (r *rsyncAccountResource) Schema(_ context.Context, _ resource.SchemaReques
 				Required:    true,
 			},
 			"password_wo": schema.StringAttribute{
-				Description: "The rsync password, write-only, at most 127 characters. Required to create the account, together with `password_wo_version`.",
-				Optional:    true,
-				WriteOnly:   true,
-				Sensitive:   true,
+				Description: "The rsync password, write-only. DSM accepts an empty one, and one over 127 bytes, but nothing can read the password " +
+					"back, so the provider cannot confirm that DSM stored it whole. Required to create the account, together with `password_wo_version`.",
+				Optional:  true,
+				WriteOnly: true,
+				Sensitive: true,
 			},
 			"password_wo_version": schema.Int64Attribute{
 				Description: "Version of `password_wo`. Change it to send the password again. Setting it on an imported account sends the password.",
@@ -110,7 +112,7 @@ func (r *rsyncAccountResource) Schema(_ context.Context, _ resource.SchemaReques
 	}
 }
 
-func (r *rsyncAccountResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *fileServiceRsyncAccountResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"user": identityschema.StringAttribute{Description: "The user's name.", RequiredForImport: true},
@@ -118,51 +120,28 @@ func (r *rsyncAccountResource) IdentitySchema(_ context.Context, _ resource.Iden
 	}
 }
 
-func (r *rsyncAccountResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *fileServiceRsyncAccountResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-func (r *rsyncAccountResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config rsyncAccountModel
+func (r *fileServiceRsyncAccountResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	switch {
-	case !config.PasswordWO.IsNull() && config.PasswordWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo_version"), "Missing password_wo_version",
-			"Set password_wo_version together with password_wo, and change it whenever the password should be sent again.")
-	case config.PasswordWO.IsNull() && !config.PasswordWOVersion.IsNull() && !config.PasswordWOVersion.IsUnknown():
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo_version"), "password_wo_version without password_wo",
-			"password_wo_version only means something together with password_wo.")
-	case !config.PasswordWO.IsNull() && !config.PasswordWO.IsUnknown() && len(config.PasswordWO.ValueString()) > 127:
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "Password too long", "An rsync password is at most 127 characters.")
-	}
+	kit.CheckSecretVersion("password_wo", config.PasswordWO, config.PasswordWOVersion, &resp.Diagnostics)
 }
 
-func missingPassword(v types.String) bool {
-	return v.IsNull() || (!v.IsUnknown() && v.ValueString() == "")
-}
-
-// rotates reports whether the plan sends the password again.
-func rotates(plan, state rsyncAccountModel) bool {
-	v := plan.PasswordWOVersion
-	if v.IsNull() || v.IsUnknown() {
-		return false
-	}
-
-	return state.PasswordWOVersion.IsNull() || state.PasswordWOVersion.ValueInt64() != v.ValueInt64()
-}
-
-func (r *rsyncAccountResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *fileServiceRsyncAccountResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
 	}
 
-	var plan, config rsyncAccountModel
+	var plan, config fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
@@ -170,15 +149,15 @@ func (r *rsyncAccountResource) ModifyPlan(ctx context.Context, req resource.Modi
 	}
 
 	if req.State.Raw.IsNull() {
-		if missingPassword(config.PasswordWO) {
+		if config.PasswordWO.IsNull() {
 			resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "A password is required to create an rsync account",
-				"Set password_wo to a non-empty value, for example from an ephemeral resource or a variable marked ephemeral.")
+				"Set password_wo, for example from an ephemeral resource or a variable marked ephemeral.")
 		}
 
 		return
 	}
 
-	var state rsyncAccountModel
+	var state fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -191,36 +170,49 @@ func (r *rsyncAccountResource) ModifyPlan(ctx context.Context, req resource.Modi
 		return
 	}
 
-	if rotates(plan, state) && missingPassword(config.PasswordWO) {
+	if kit.SecretRotates(plan.PasswordWOVersion, state.PasswordWOVersion) && config.PasswordWO.IsNull() {
 		resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "password_wo_version changed, but password_wo is not set",
-			"Set password_wo to the new, non-empty password, or restore password_wo_version.")
+			"Set password_wo to the new password, or restore password_wo_version.")
 	}
+}
+
+// rsyncAccountOwner is a DSM user and its rsync account, as one lookup found
+// them. A user or account that was not found is zero.
+type rsyncAccountOwner struct {
+	user         dsmuser.User
+	userFound    bool
+	account      dsmfileservice.RsyncAccount
+	accountFound bool
 }
 
 // lookup reads the user and its account.
-func (r *rsyncAccountResource) lookup(ctx context.Context, name string) (dsmuser.User, bool, dsmfileservice.RsyncAccount, bool, error) {
-	c := r.data.Client
+func (r *fileServiceRsyncAccountResource) lookup(ctx context.Context, name string) (rsyncAccountOwner, error) {
+	var (
+		o   rsyncAccountOwner
+		err error
+	)
 
-	u, userFound, err := dsmuser.Find(ctx, c, name)
-	if err != nil {
-		return dsmuser.User{}, false, dsmfileservice.RsyncAccount{}, false, err
+	if o.user, o.userFound, err = dsmuser.Find(ctx, r.data.Client, name); err != nil {
+		return rsyncAccountOwner{}, err
 	}
 
-	a, found, err := dsmfileservice.FindRsyncAccount(ctx, c, name)
+	o.account, o.accountFound, err = dsmfileservice.FindRsyncAccount(ctx, r.data.Client, name)
 
-	return u, userFound, a, found, err
+	return o, err
 }
 
-func replacedAccount(state rsyncAccountModel, u dsmuser.User, userFound bool) (string, bool) {
-	if state.UID.IsNull() || state.UID.IsUnknown() || !userFound || *u.UID == state.UID.ValueInt64() {
+// replaced explains, when the user is not the one in state, that someone
+// deleted it and created another.
+func (o rsyncAccountOwner) replaced(state fileServiceRsyncAccountResourceModel) (string, bool) {
+	if !kit.Known(state.UID) || !o.userFound || *o.user.UID == state.UID.ValueInt64() {
 		return "", false
 	}
 
-	return kit.ReplacedDetail("user", state.User.ValueString(), "uid", strconv.FormatInt(*u.UID, 10), strconv.FormatInt(state.UID.ValueInt64(), 10)), true
+	return kit.ReplacedDetail("user", state.User.ValueString(), "uid", strconv.FormatInt(*o.user.UID, 10), strconv.FormatInt(state.UID.ValueInt64(), 10)), true
 }
 
 func setAccountState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, u dsmuser.User, a dsmfileservice.RsyncAccount, version types.Int64, diags *diag.Diagnostics) {
-	diags.Append(state.Set(ctx, rsyncAccountModel{
+	diags.Append(state.Set(ctx, fileServiceRsyncAccountResourceModel{
 		ID:                types.StringValue(a.Name),
 		User:              types.StringValue(a.Name),
 		PasswordWO:        types.StringNull(),
@@ -230,20 +222,20 @@ func setAccountState(ctx context.Context, state *tfsdk.State, identity *tfsdk.Re
 	})...)
 
 	if identity != nil {
-		diags.Append(identity.Set(ctx, rsyncAccountIdentity{User: types.StringValue(a.Name)})...)
+		diags.Append(identity.Set(ctx, fileServiceRsyncAccountIdentityModel{User: types.StringValue(a.Name)})...)
 	}
 }
 
-func (r *rsyncAccountResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan, config rsyncAccountModel
+func (r *fileServiceRsyncAccountResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan, config fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if missingPassword(config.PasswordWO) || config.PasswordWO.IsUnknown() {
-		resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "A password is required to create an rsync account", "Set password_wo to a non-empty value.")
+	if !kit.Known(config.PasswordWO) {
+		resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "A password is required to create an rsync account", "Set password_wo.")
 		return
 	}
 
@@ -252,48 +244,25 @@ func (r *rsyncAccountResource) Create(ctx context.Context, req resource.CreateRe
 
 	defer lockAccounts(c)()
 
-	u, userFound, _, exists, err := r.lookup(ctx, name)
+	owner, err := r.lookup(ctx, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM rsync accounts before create", err)
 		return
 	}
 
-	if exists {
+	if owner.accountFound {
 		resp.Diagnostics.AddAttributeError(path.Root("user"), "rsync account already exists",
 			fmt.Sprintf("DSM already has an rsync account for %q. The provider never adopts an existing account; import it with an import block instead.", name))
 		return
 	}
 
-	if !userFound {
+	if !owner.userFound {
 		resp.Diagnostics.AddAttributeError(path.Root("user"), "No such user", fmt.Sprintf("DSM has no local user named %q.", name))
 		return
 	}
 
 	if err := dsmfileservice.CreateRsyncAccount(ctx, c, name, client.NewSecret(config.PasswordWO.ValueString())); err != nil {
-		// A refusal created nothing of ours; an account that appeared
-		// meanwhile belongs to someone else.
-		if client.ErrorCode(err) == dsmfileservice.CodeRsyncAccountExists {
-			resp.Diagnostics.AddAttributeError(path.Root("user"), "rsync account already exists",
-				fmt.Sprintf("An rsync account for %q appeared in DSM while this one was being created. The provider never adopts an existing account; import it with an import block instead.", name))
-			return
-		}
-
-		if !client.OutcomeUnknown(err) {
-			kit.AddError(&resp.Diagnostics, "Creating DSM rsync account", err)
-			return
-		}
-
-		// The outcome is unknown: read instead of sending the create again.
-		if a, found, readErr := dsmfileservice.FindRsyncAccount(ctx, c, name); readErr == nil && found {
-			// The write that carried the password returned an error, so no
-			// version reaches state: if the account is untainted, the next
-			// apply sends the password again.
-			setAccountState(ctx, &resp.State, resp.Identity, u, a, types.Int64Null(), &resp.Diagnostics)
-			kit.LostReply(&resp.Diagnostics, rsyncAccountKind, name, false)
-		}
-
-		kit.AddError(&resp.Diagnostics, "Creating DSM rsync account", err)
-
+		r.createFailed(ctx, name, owner.user, err, resp)
 		return
 	}
 
@@ -316,25 +285,50 @@ func (r *rsyncAccountResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 
-	setAccountState(ctx, &resp.State, resp.Identity, u, created, plan.PasswordWOVersion, &resp.Diagnostics)
+	setAccountState(ctx, &resp.State, resp.Identity, owner.user, created, plan.PasswordWOVersion, &resp.Diagnostics)
 }
 
-func (r *rsyncAccountResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state rsyncAccountModel
+// createFailed reports a create DSM did not acknowledge. It is never sent
+// again: when its outcome is unknown, DSM is read once, and an account found
+// then is saved with the error, which taints it.
+func (r *fileServiceRsyncAccountResource) createFailed(ctx context.Context, name string, user dsmuser.User, err error, resp *resource.CreateResponse) {
+	// A refusal created nothing of ours; an account that appeared meanwhile
+	// belongs to someone else.
+	if client.ErrorCode(err) == dsmfileservice.CodeRsyncAccountExists {
+		resp.Diagnostics.AddAttributeError(path.Root("user"), "rsync account already exists",
+			fmt.Sprintf("An rsync account for %q appeared in DSM while this one was being created. The provider never adopts an existing account; import it with an import block instead.", name))
+		return
+	}
+
+	if client.OutcomeUnknown(err) {
+		if a, found, readErr := dsmfileservice.FindRsyncAccount(ctx, r.data.Client, name); readErr == nil && found {
+			// The write that carried the password returned an error, so no
+			// version reaches state: if the account is untainted, the next
+			// apply sends the password again.
+			setAccountState(ctx, &resp.State, resp.Identity, user, a, types.Int64Null(), &resp.Diagnostics)
+			kit.LostReply(&resp.Diagnostics, rsyncAccountKind, name, false)
+		}
+	}
+
+	kit.AddError(&resp.Diagnostics, "Creating DSM rsync account", err)
+}
+
+func (r *fileServiceRsyncAccountResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	u, userFound, a, found, err := r.lookup(ctx, state.User.ValueString())
+	owner, err := r.lookup(ctx, state.User.ValueString())
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM rsync account", err)
 		return
 	}
 
-	if !found {
+	if !owner.accountFound {
 		if resp.Identity != nil {
-			resp.Diagnostics.Append(resp.Identity.Set(ctx, rsyncAccountIdentity{User: state.User})...)
+			resp.Diagnostics.Append(resp.Identity.Set(ctx, fileServiceRsyncAccountIdentityModel{User: state.User})...)
 		}
 
 		resp.State.RemoveResource(ctx)
@@ -342,20 +336,16 @@ func (r *rsyncAccountResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 
-	if detail, replaced := replacedAccount(state, u, userFound); replaced {
+	if detail, replaced := owner.replaced(state); replaced {
 		resp.Diagnostics.AddError("User was replaced outside Terraform", detail)
 		return
 	}
 
-	if !userFound {
-		u = dsmuser.User{}
-	}
-
-	setAccountState(ctx, &resp.State, resp.Identity, u, a, state.PasswordWOVersion, &resp.Diagnostics)
+	setAccountState(ctx, &resp.State, resp.Identity, owner.user, owner.account, state.PasswordWOVersion, &resp.Diagnostics)
 }
 
-func (r *rsyncAccountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan, state, config rsyncAccountModel
+func (r *fileServiceRsyncAccountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state, config fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -369,35 +359,35 @@ func (r *rsyncAccountResource) Update(ctx context.Context, req resource.UpdateRe
 
 	c := r.data.Client
 	name := state.User.ValueString()
-	rotate := rotates(plan, state)
+	rotate := kit.SecretRotates(plan.PasswordWOVersion, state.PasswordWOVersion)
 
-	if rotate && missingPassword(config.PasswordWO) {
+	if rotate && !kit.Known(config.PasswordWO) {
 		resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "password_wo_version changed, but password_wo is not set",
-			"Set password_wo to the new, non-empty password, or restore password_wo_version.")
+			"Set password_wo to the new password, or restore password_wo_version.")
 		return
 	}
 
 	defer lockAccounts(c)()
 
-	u, userFound, current, found, err := r.lookup(ctx, name)
+	owner, err := r.lookup(ctx, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM rsync account before update", err)
 		return
 	}
 
-	if !found {
+	if !owner.accountFound {
 		resp.Diagnostics.AddError("rsync account was deleted outside Terraform",
 			fmt.Sprintf("DSM has no rsync account for %q any more. Refresh, and Terraform plans to create it again.", name))
 		return
 	}
 
-	if detail, replaced := replacedAccount(state, u, userFound); replaced {
+	if detail, replaced := owner.replaced(state); replaced {
 		resp.Diagnostics.AddError("User was replaced outside Terraform", detail)
 		return
 	}
 
 	if !rotate {
-		setAccountState(ctx, &resp.State, resp.Identity, u, current, plan.PasswordWOVersion, &resp.Diagnostics)
+		setAccountState(ctx, &resp.State, resp.Identity, owner.user, owner.account, plan.PasswordWOVersion, &resp.Diagnostics)
 		return
 	}
 
@@ -414,15 +404,16 @@ func (r *rsyncAccountResource) Update(ctx context.Context, req resource.UpdateRe
 			"DSM did not acknowledge the write that carried the new password. The prior password_wo_version is kept, so the next apply sends it again.")
 	}
 
+	current := owner.account
 	if a, found, err := dsmfileservice.FindRsyncAccount(ctx, c, name); err == nil && found {
 		current = a
 	}
 
-	setAccountState(ctx, &resp.State, resp.Identity, u, current, version, &resp.Diagnostics)
+	setAccountState(ctx, &resp.State, resp.Identity, owner.user, current, version, &resp.Diagnostics)
 }
 
-func (r *rsyncAccountResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state rsyncAccountModel
+func (r *fileServiceRsyncAccountResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state fileServiceRsyncAccountResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -433,17 +424,17 @@ func (r *rsyncAccountResource) Delete(ctx context.Context, req resource.DeleteRe
 
 	defer lockAccounts(c)()
 
-	u, userFound, _, found, err := r.lookup(ctx, name)
+	owner, err := r.lookup(ctx, name)
 	if err != nil {
 		kit.AddError(&resp.Diagnostics, "Reading DSM rsync account before delete", err)
 		return
 	}
 
-	if !found {
+	if !owner.accountFound {
 		return
 	}
 
-	if detail, replaced := replacedAccount(state, u, userFound); replaced {
+	if detail, replaced := owner.replaced(state); replaced {
 		resp.Diagnostics.AddError("User was replaced outside Terraform", detail)
 		return
 	}
@@ -461,6 +452,6 @@ func (r *rsyncAccountResource) Delete(ctx context.Context, req resource.DeleteRe
 	})
 }
 
-func (r *rsyncAccountResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *fileServiceRsyncAccountResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("user"), path.Root("user"), req, resp)
 }

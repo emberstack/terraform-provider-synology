@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
@@ -22,19 +23,19 @@ import (
 const folderKind = "Universal Search folder"
 
 var (
-	_ resource.ResourceWithConfigure      = (*folderResource)(nil)
-	_ resource.ResourceWithIdentity       = (*folderResource)(nil)
-	_ resource.ResourceWithImportState    = (*folderResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*folderResource)(nil)
+	_ resource.ResourceWithConfigure      = (*universalSearchFolderResource)(nil)
+	_ resource.ResourceWithIdentity       = (*universalSearchFolderResource)(nil)
+	_ resource.ResourceWithImportState    = (*universalSearchFolderResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*universalSearchFolderResource)(nil)
 )
 
 // NewUniversalSearchFolderResource returns the
 // synology_universal_search_folder resource.
 func NewUniversalSearchFolderResource() resource.Resource {
-	return &folderResource{}
+	return &universalSearchFolderResource{}
 }
 
-type folderResource struct {
+type universalSearchFolderResource struct {
 	data *kit.ProviderData
 }
 
@@ -51,11 +52,11 @@ type folderIdentityModel struct {
 	Path types.String `tfsdk:"path"`
 }
 
-func (r *folderResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *universalSearchFolderResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_universal_search_folder"
 }
 
-func (r *folderResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *universalSearchFolderResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	flag := func(what string) schema.BoolAttribute {
 		return schema.BoolAttribute{
 			Description: "Whether Universal Search indexes the content of " + what + ", not only their names. Defaults to false.",
@@ -83,7 +84,7 @@ func (r *folderResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 	}
 }
 
-func (r *folderResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+func (r *universalSearchFolderResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
 			"path": identityschema.StringAttribute{Description: "The folder's path.", RequiredForImport: true},
@@ -91,32 +92,19 @@ func (r *folderResource) IdentitySchema(_ context.Context, _ resource.IdentitySc
 	}
 }
 
-func (r *folderResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *universalSearchFolderResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	data, diags := kit.ProviderDataFrom(req.ProviderData)
 	resp.Diagnostics.Append(diags...)
 	r.data = data
 }
 
-// pathProblem says why p is not a folder path, or "".
-func pathProblem(p string) string {
-	if why := client.CheckNASPath(p); why != "" {
-		return why
-	}
-
-	if len(client.NASPathSegments(p)) < 2 {
-		return "names a shared folder; Universal Search indexes folders inside one"
-	}
-
-	return ""
-}
-
-func (r *folderResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *universalSearchFolderResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var p types.String
 
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("path"), &p)...)
 
-	if !p.IsNull() && !p.IsUnknown() {
-		if why := pathProblem(p.ValueString()); why != "" {
+	if kit.Known(p) {
+		if why := client.CheckNASPath(p.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(path.Root("path"), "Invalid path", fmt.Sprintf("%q %s.", p.ValueString(), why))
 		}
 	}
@@ -135,27 +123,21 @@ func folderShows(f dsmuniversalsearch.Folder, s dsmuniversalsearch.FolderSpec) b
 	return f.Name != nil && *f.Name == s.Name && eq(f.Document, s.Document) && eq(f.Audio, s.Audio) && eq(f.Video, s.Video) && eq(f.Photo, s.Photo)
 }
 
-func setFolderState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, f dsmuniversalsearch.Folder) error {
+func setFolderState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, f dsmuniversalsearch.Folder, diags *diag.Diagnostics) {
 	m := folderModel{
 		Path: types.StringValue(f.Path), Name: types.StringPointerValue(f.Name),
 		Document: types.BoolPointerValue(f.Document), Audio: types.BoolPointerValue(f.Audio),
 		Video: types.BoolPointerValue(f.Video), Photo: types.BoolPointerValue(f.Photo),
 	}
 
-	if diags := state.Set(ctx, m); diags.HasError() {
-		return kit.Problemf("the folder cannot be stored")
-	}
+	diags.Append(state.Set(ctx, m)...)
 
 	if identity != nil {
-		if diags := identity.Set(ctx, folderIdentityModel{Path: m.Path}); diags.HasError() {
-			return kit.Problemf("the folder's identity cannot be stored")
-		}
+		diags.Append(identity.Set(ctx, folderIdentityModel{Path: m.Path})...)
 	}
-
-	return nil
 }
 
-func (r *folderResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *universalSearchFolderResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan folderModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -213,10 +195,7 @@ func (r *folderResource) Create(ctx context.Context, req resource.CreateRequest,
 		resp.Diagnostics.AddError("DSM accepted the change, but did not show it",
 			fmt.Sprintf("DSM acknowledged indexing %q, but does not list it. Nothing was saved to state.", s.Path))
 	default:
-		if err := setFolderState(ctx, &resp.State, resp.Identity, *created); err != nil {
-			kit.AddError(&resp.Diagnostics, "Saving DSM "+folderKind, err)
-			return
-		}
+		setFolderState(ctx, &resp.State, resp.Identity, *created, &resp.Diagnostics)
 
 		switch {
 		case writeErr != nil:
@@ -227,7 +206,7 @@ func (r *folderResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 }
 
-func (r *folderResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *universalSearchFolderResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var p types.String
 
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("path"), &p)...)
@@ -246,12 +225,10 @@ func (r *folderResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 
-	if err := setFolderState(ctx, &resp.State, resp.Identity, f); err != nil {
-		kit.AddError(&resp.Diagnostics, "Saving DSM "+folderKind, err)
-	}
+	setFolderState(ctx, &resp.State, resp.Identity, f, &resp.Diagnostics)
 }
 
-func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *universalSearchFolderResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan folderModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -295,13 +272,11 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 	})
 
 	if last != nil {
-		if err := setFolderState(ctx, &resp.State, resp.Identity, *last); err != nil {
-			kit.AddError(&resp.Diagnostics, "Saving DSM "+folderKind, err)
-		}
+		setFolderState(ctx, &resp.State, resp.Identity, *last, &resp.Diagnostics)
 	}
 }
 
-func (r *folderResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *universalSearchFolderResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var p types.String
 
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("path"), &p)...)
@@ -325,17 +300,21 @@ func (r *folderResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	})
 }
 
-func (r *folderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *universalSearchFolderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	id := req.ID
 
 	if id == "" && req.Identity != nil {
 		var identity folderIdentityModel
 
 		resp.Diagnostics.Append(req.Identity.Get(ctx, &identity)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+
 		id = identity.Path.ValueString()
 	}
 
-	if why := pathProblem(id); why != "" {
+	if why := client.CheckNASPath(id); why != "" {
 		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("Import an indexed folder by its path, such as /docs/manuals; %q %s.", id, why))
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -176,40 +177,73 @@ func TestCertificateServiceBindingKept(t *testing.T) {
 	})
 }
 
+// A service DSM does not list may come with the same apply, so the plan takes
+// it and the create refuses it; a certificate DSM does not list is refused by
+// the plan.
 func TestCertificateServiceBindingRefusals(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ body, want string }{
-		"unknown service": {`
-  subscriber     = "ReverseProxy"
-  service        = "00000000-0000-0000-0000-000000000000"
-  certificate_id = "` + dsmfake.DefaultCertificateID + `"
-`, "DSM lists no service ReverseProxy/00000000-0000-0000-0000-000000000000. Services it offers: kmip/kmip, smbftpd/ftpd, system/default."},
-		"unknown certificate": {`
-  subscriber     = "smbftpd"
-  service        = "ftpd"
-  certificate_id = "NoSuch"
-`, "DSM lists no certificate NoSuch."},
+	for name, tc := range map[string]struct {
+		subscriber, service, certificate string
+		planOnly                         bool
+		want                             string
+	}{
+		"unknown service": {
+			"ReverseProxy", "00000000-0000-0000-0000-000000000000", dsmfake.DefaultCertificateID, false,
+			"DSM lists no service ReverseProxy/00000000-0000-0000-0000-000000000000. Services it offers: kmip/kmip, smbftpd/ftpd, system/default.",
+		},
+		"unknown certificate": {"smbftpd", "ftpd", "NoSuch", true, "DSM lists no certificate NoSuch."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := dsmfake.New(t)
+			config := acctest.FakeConfig(f, fmt.Sprintf(`
+resource "synology_certificate_service_binding" "test" {
+  subscriber     = %q
+  service        = %q
+  certificate_id = %q
+}
+`, tc.subscriber, tc.service, tc.certificate))
 
-			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: acctest.FakeFactories(f),
-				Steps: []resource.TestStep{{
-					Config:      acctest.FakeConfig(f, "resource \"synology_certificate_service_binding\" \"test\" {\n"+tc.body+"}\n"),
-					PlanOnly:    true,
-					ExpectError: spaced(tc.want),
-				}},
-			})
+			var steps []resource.TestStep
+			if !tc.planOnly {
+				steps = append(steps, resource.TestStep{Config: config, PlanOnly: true, ExpectNonEmptyPlan: true})
+			}
+
+			steps = append(steps, resource.TestStep{Config: config, PlanOnly: tc.planOnly, ExpectError: spaced(tc.want)})
+
+			resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: acctest.FakeFactories(f), Steps: steps})
 
 			if n := f.Calls("SYNO.Core.Certificate.Service.set"); n != 0 {
-				t.Errorf("%d Service.set calls after a refused plan", n)
+				t.Errorf("%d Service.set calls after a refusal", n)
 			}
 		})
 	}
+}
+
+// A binding whose service DSM no longer lists, here because its rule was
+// deleted in DSM, leaves state, and the next plan makes it again.
+func TestCertificateServiceBindingServiceGone(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	a := acctest.NewTestCertificate(t, "tfacc-a.example.com")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{
+			{Config: bindingConfig(f, a, fmt.Sprintf(binding, ""))},
+			{
+				PreConfig: func() { f.RemoveReverseProxyRule(ruleUUID(f)) },
+				Config:    bindingConfig(f, a, fmt.Sprintf(binding, "")),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(bindingAddr, plancheck.ResourceActionCreate)},
+				},
+				Check: boundTo(f, ourCert),
+			},
+		},
+	})
 }
 
 // DSM's own web service is bound like any other; DSM restarts its web server
@@ -264,68 +298,6 @@ resource "synology_certificate_service_binding" "test" {
 					return nil
 				},
 			},
-		},
-	})
-}
-
-func TestCertificateDataSources(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	a := acctest.NewTestCertificate(t, "tfacc-a.example.com")
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.FakeFactories(f),
-		Steps: []resource.TestStep{
-			{
-				Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n") + `
-data "synology_certificates" "all" {
-  depends_on = [synology_certificate.test]
-}
-
-data "synology_certificate" "by_domain" {
-  domain     = "x.tfacc-a.example.com"
-  depends_on = [synology_certificate.test]
-}
-
-data "synology_certificate" "by_id" {
-  id = synology_certificate.test.id
-}
-
-data "synology_certificate" "default" {
-  description = ""
-  depends_on  = [synology_certificate.test]
-}
-`,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("data.synology_certificates.all", "certificates.#", "2"),
-					resource.TestCheckResourceAttr("data.synology_certificates.all", "certificates.0.is_default", "true"),
-					resource.TestCheckResourceAttr("data.synology_certificates.all", "certificates.0.services.#", "3"),
-					resource.TestCheckResourceAttr("data.synology_certificates.all", "certificates.1.description", "tfacc-cert"),
-					resource.TestCheckResourceAttrPair("data.synology_certificate.by_domain", "id", certAddr, "id"),
-					resource.TestCheckResourceAttr("data.synology_certificate.by_id", "common_name", "tfacc-a.example.com"),
-					resource.TestCheckResourceAttr("data.synology_certificate.default", "is_default", "true"),
-				),
-			},
-			{
-				Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n") + `
-data "synology_certificate" "none" {
-  domain     = "a.b.tfacc-a.example.com"
-  depends_on = [synology_certificate.test]
-}
-`,
-				ExpectError: spaced("0 certificates match domain a.b.tfacc-a.example.com"),
-			},
-			{
-				Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n") + `
-data "synology_certificate" "two" {
-  id          = "x"
-  description = "y"
-}
-`,
-				ExpectError: spaced("Set exactly one of id, description and domain."),
-			},
-			{Config: certConfig(f, "tfacc-cert", a, 1, "  deletion_protection = false\n")},
 		},
 	})
 }

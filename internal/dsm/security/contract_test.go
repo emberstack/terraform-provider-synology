@@ -2,7 +2,7 @@ package security_test
 
 import (
 	"context"
-	"net/netip"
+	"maps"
 	"slices"
 	"testing"
 
@@ -91,36 +91,37 @@ func dosContract(t *testing.T, c *client.Client) {
 
 	ctx := context.Background()
 
-	adapters, err := security.DoSAdapters(ctx, c)
-	if err != nil || !slices.Contains(adapters, "pppoe") || slices.Contains(adapters, "global") {
-		t.Fatalf("DoS adapters = %v, %v; want pppoe and not global", adapters, err)
-	}
-
-	before, err := security.DoS(ctx, c, adapters)
+	before, err := security.DoSAdapters(ctx, c)
 	if err != nil {
-		t.Fatalf("DoS get: %v", err)
+		t.Fatalf("DoS adapters: %v", err)
 	}
 
-	if err := security.SetDoS(ctx, c, adapters, before); err != nil {
+	names := slices.Sorted(maps.Keys(before))
+	if !slices.Contains(names, "pppoe") || slices.Contains(names, "global") {
+		t.Fatalf("DoS adapters = %v; want pppoe and not global", names)
+	}
+
+	// Every adapter in one get answers what each answered on its own.
+	if got, err := security.DoS(ctx, c, names); err != nil || !maps.Equal(got, before) {
+		t.Errorf("DoS get of %v = %v, %v; want %v", names, got, err, before)
+	}
+
+	if err := security.SetDoS(ctx, c, before); err != nil {
 		t.Errorf("DoS set of what DSM has: %v", err)
 	}
 
-	on := map[string]bool{}
-	for k, v := range before {
-		on[k] = v
-	}
-
+	on := maps.Clone(before)
 	on["pppoe"] = true
 
-	if err := security.SetDoS(ctx, c, adapters, on); err != nil {
+	if err := security.SetDoS(ctx, c, on); err != nil {
 		t.Errorf("DoS set pppoe on: %v", err)
 	}
 
-	if got, err := security.DoS(ctx, c, adapters); err != nil || !got["pppoe"] || got["eth0"] != before["eth0"] {
+	if got, err := security.DoS(ctx, c, names); err != nil || !got["pppoe"] || got["eth0"] != before["eth0"] {
 		t.Errorf("DoS after turning pppoe on = %v, %v", got, err)
 	}
 
-	if err := security.SetDoS(ctx, c, adapters, before); err != nil {
+	if err := security.SetDoS(ctx, c, before); err != nil {
 		t.Errorf("DoS restore: %v", err)
 	}
 
@@ -198,16 +199,8 @@ func entriesContract(t *testing.T, c *client.Client) {
 
 	ctx := context.Background()
 
-	if list, err := security.ListOf(ctx, c, allowAddr); err != nil || list != "" {
+	if list, err := security.HoldingList(ctx, c, allowAddr); err != nil || list != "" {
 		t.Fatalf("lookup of %s = %q, %v; want on neither list", allowAddr, list, err)
-	}
-
-	// The client's own session is listed, from an address none of the
-	// contract's entries is.
-	if own, err := security.SessionAddresses(ctx, c, c.Username()); err != nil || len(own) == 0 {
-		t.Errorf("the session's addresses: %d, %v; want at least one", len(own), err)
-	} else if slices.ContainsFunc(own, func(a netip.Addr) bool { return slices.Contains([]string{allowAddr, allowIPv6, denyAddr}, a.String()) }) {
-		t.Fatal("the client signs in from an address the contract lists")
 	}
 
 	for _, e := range []struct {
@@ -226,22 +219,23 @@ func entriesContract(t *testing.T, c *client.Client) {
 			continue
 		}
 
-		if got.CreatedAt == nil || got.ExpiresAt == nil {
+		switch {
+		case got.CreatedAt == nil || got.ExpiresAt == nil:
 			t.Errorf("%s lacks its dates: %+v", e.address, got)
-		} else if e.days > 0 && *got.ExpiresAt-*got.CreatedAt != e.days*86400 {
+		case e.days > 0 && *got.ExpiresAt-*got.CreatedAt != e.days*86400:
 			t.Errorf("%s expires %d s after it was added, want %d", e.address, *got.ExpiresAt-*got.CreatedAt, e.days*86400)
-		} else if e.days == 0 && *got.ExpiresAt != 0 {
+		case e.days == 0 && *got.ExpiresAt != 0:
 			t.Errorf("%s expires at %d, want 0", e.address, *got.ExpiresAt)
 		}
 	}
 
-	if list, err := security.ListOf(ctx, c, allowAddr); err != nil || list != security.ListAllow {
+	if list, err := security.HoldingList(ctx, c, allowAddr); err != nil || list != security.ListAllow {
 		t.Errorf("lookup of %s = %q, %v; want allow", allowAddr, list, err)
 	}
 
 	// Without overwrite, an address the allow list holds stays there.
 	err := security.AddEntry(ctx, c, security.ListDeny, allowAddr, 0)
-	if list, lookupErr := security.ListOf(ctx, c, allowAddr); lookupErr != nil || list != security.ListAllow {
+	if list, lookupErr := security.HoldingList(ctx, c, allowAddr); lookupErr != nil || list != security.ListAllow {
 		t.Errorf("after a block of an allowed address (%v), lookup = %q, %v; want allow", err, list, lookupErr)
 	}
 
@@ -379,6 +373,26 @@ func advisorContract(t *testing.T, c *client.Client) {
 	if err := security.SetAlert(ctx, c, brute.Analyzer, brute.Label, brute.Config); err != nil {
 		t.Errorf("alert restore: %v", err)
 	}
+
+	// DSM keeps the baseline in two places; a change of it writes both.
+	other := "company"
+	if *before.Baseline == other {
+		other = "home"
+	}
+
+	for _, baseline := range []string{other, *before.Baseline} {
+		if err := security.SetScan(ctx, c, &baseline, nil); err != nil {
+			t.Errorf("baseline set to %s: %v", baseline, err)
+		}
+
+		if err := security.SetAdvisorConf(ctx, c, security.AdvisorConf{Baseline: &baseline}); err != nil {
+			t.Errorf("baseline set to %s in the report settings: %v", baseline, err)
+		}
+
+		if got, err := security.GetAdvisor(ctx, c); err != nil || deref(got.Baseline) != baseline {
+			t.Errorf("baseline after set = %q, %v; want %q", deref(got.Baseline), err, baseline)
+		}
+	}
 }
 
 func TestSecurityContract(t *testing.T) {
@@ -394,7 +408,7 @@ func TestSecurityContract(t *testing.T) {
 	}
 
 	dsmtest.CheckShapes(t, recordings, "SYNO.Core.Security.AutoBlock.", "SYNO.Core.Security.DoS.", "SYNO.Core.Security.Firewall.get.",
-		"SYNO.Core.Security.Firewall.Conf.get.", "SYNO.Core.CurrentConnection.get.", "SYNO.Core.Security.Firewall.Profile.list.", "SYNO.Core.Security.Firewall.Profile.get.",
+		"SYNO.Core.Security.Firewall.Conf.get.", "SYNO.Core.Security.Firewall.Profile.list.", "SYNO.Core.Security.Firewall.Profile.get.",
 		"SYNO.Core.Security.Firewall.Adapter.list.", "SYNO.Core.Security.Firewall.Geoip.list.", "SYNO.Core.SmartBlock.get.",
 		"SYNO.Core.SmartBlock.set.", "SYNO.Core.Service.get.", "SYNO.Core.Service.PortInfo.load.", "SYNO.Core.SecurityScan.Conf.get.",
 		"SYNO.Core.SecurityScan.Conf.set.", "SYNO.SecurityAdvisor.Conf.get.", "SYNO.SecurityAdvisor.Conf.set.",

@@ -3,12 +3,12 @@
 page_title: "synology_container_restart Action - Synology DSM"
 subcategory: ""
 description: |-
-  Restarts a running Docker container (Container Manager > Container > Restart) and waits until DSM shows it started again. A stopped container is refused: use synology_container_start. Stopping or starting a container of a synology_container_project whose running disagrees shows as a change of that project on its next plan. Containers a DSM package runs are refused. Needs Terraform 1.14 or later.
+  Restarts a Docker container (Container Manager > Container > Restart) and waits until DSM shows it started again. A stopped container is started. Stopping or starting a container of a synology_container_project whose running disagrees shows as a change of that project on its next plan. Needs Terraform 1.14 or later.
 ---
 
 # synology_container_restart (Action)
 
-Restarts a running Docker container (Container Manager > Container > Restart) and waits until DSM shows it started again. A stopped container is refused: use synology_container_start. Stopping or starting a container of a `synology_container_project` whose `running` disagrees shows as a change of that project on its next plan. Containers a DSM package runs are refused. Needs Terraform 1.14 or later.
+Restarts a Docker container (Container Manager > Container > Restart) and waits until DSM shows it started again. A stopped container is started. Stopping or starting a container of a `synology_container_project` whose `running` disagrees shows as a change of that project on its next plan. Needs Terraform 1.14 or later.
 
 ## Example Usage
 

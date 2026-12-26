@@ -3,6 +3,7 @@ package filestation
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
 	"github.com/emberstack/terraform-provider-synology/internal/dsm"
@@ -11,8 +12,6 @@ import (
 // Mount is one mount DSM lists. Its paths are volume paths, such as
 // /volume1/share/mnt, not NAS paths.
 type Mount struct {
-	// Kind is "iso" for an image, otherwise the remote protocol.
-	Kind       string
 	Source     string
 	MountPoint string
 	// AutoMount is "yes", "no" or "fail" as DSM reports it, or nil.
@@ -49,64 +48,99 @@ func (m Mounts) FindISO(realPath string) (Mount, bool) {
 	return Mount{}, false
 }
 
-// ListMounts returns every ISO and remote mount. Both lists must be there:
-// absence is decided from them.
-func ListMounts(ctx context.Context, c *client.Client) (Mounts, error) {
-	var data struct {
-		Config struct {
-			ISO *bool `json:"enable_iso_mount"`
-		} `json:"mountConfig"`
-		ISO    *[]dsm.Object `json:"isoList"`
-		Remote *[]dsm.Object `json:"remoteList"`
-	}
+// mountList is Mount.List's reply. A list DSM left out is nil.
+type mountList struct {
+	Config struct {
+		ISO *bool `json:"enable_iso_mount"`
+	} `json:"mountConfig"`
+	ISO    *[]dsm.Object `json:"isoList"`
+	Remote *[]dsm.Object `json:"remoteList"`
+}
 
+// ListMounts returns every ISO and remote mount. Both lists must be there, and
+// every entry must name its mount point: a caller decides from them that
+// nothing is mounted in a folder.
+func ListMounts(ctx context.Context, c *client.Client) (Mounts, error) {
+	return readMounts(ctx, c, true)
+}
+
+// ListISOMounts is ListMounts without the remote mounts, which it leaves
+// empty: a remote entry the provider cannot read does not stop a caller that
+// only asks about images.
+func ListISOMounts(ctx context.Context, c *client.Client) (Mounts, error) {
+	return readMounts(ctx, c, false)
+}
+
+func readMounts(ctx context.Context, c *client.Client, remote bool) (Mounts, error) {
+	var data mountList
 	if err := c.Call(ctx, MethodMountList, nil, &data); err != nil {
 		return Mounts{}, err
 	}
 
+	mounts := Mounts{ISOEnabled: data.Config.ISO}
+
+	var err error
+	if mounts.ISO, err = decodeMounts(data.ISO, "isoList"); err != nil {
+		return Mounts{}, err
+	}
+
+	if remote {
+		if mounts.Remote, err = decodeMounts(data.Remote, "remoteList"); err != nil {
+			return Mounts{}, err
+		}
+	}
+
+	return mounts, nil
+}
+
+// decodeMounts reads one list of Mount.List's reply, called name there.
+func decodeMounts(items *[]dsm.Object, name string) ([]Mount, error) {
 	unexpected := func(what string) error {
 		return &client.UnexpectedReplyError{API: MethodMountList.API, Method: MethodMountList.Name, What: what}
 	}
 
-	if data.ISO == nil || data.Remote == nil {
-		return Mounts{}, unexpected("the reply lacks its isoList or remoteList")
+	if items == nil {
+		return nil, unexpected("the reply lacks its " + name)
 	}
 
-	decode := func(items []dsm.Object, kind string) ([]Mount, error) {
-		out := make([]Mount, 0, len(items))
+	out := make([]Mount, 0, len(*items))
 
-		for _, o := range items {
-			point := o.String("mount_point")
-			if o == nil || point == nil || *point == "" {
-				return nil, unexpected("a mount lacks its mount point")
-			}
-
-			m := Mount{Kind: kind, MountPoint: *point, AutoMount: o.String("auto_mount")}
-			if s := o.String("source"); s != nil {
-				m.Source = *s
-			}
-
-			if t := o.String("type"); t != nil && kind != "iso" {
-				m.Kind = *t
-			}
-
-			out = append(out, m)
+	for _, o := range *items {
+		point := o.String("mount_point")
+		if o == nil || point == nil || *point == "" {
+			return nil, unexpected("a mount in its " + name + " lacks its mount point")
 		}
 
-		return out, nil
+		m := Mount{MountPoint: *point, AutoMount: o.String("auto_mount")}
+		if s := o.String("source"); s != nil {
+			m.Source = *s
+		}
+
+		out = append(out, m)
 	}
 
-	iso, err := decode(*data.ISO, "iso")
-	if err != nil {
-		return Mounts{}, err
+	return out, nil
+}
+
+// NASPath turns a volume path DSM lists, such as /volume1/share/a, into the
+// NAS path /share/a, as DSM's own mount manager does, and reports whether that
+// is a managed path. It holds only where the shared folder's directory on the
+// volume has the shared folder's name: compare a known path by its real path
+// instead.
+func NASPath(volumePath string) (string, bool) {
+	rest, ok := strings.CutPrefix(volumePath, "/volume")
+	if !ok {
+		return "", false
 	}
 
-	remote, err := decode(*data.Remote, "remote")
-	if err != nil {
-		return Mounts{}, err
+	i := strings.Index(rest, "/")
+	if i < 1 {
+		return "", false
 	}
 
-	return Mounts{ISOEnabled: data.Config.ISO, ISO: iso, Remote: remote}, nil
+	p := rest[i:]
+
+	return p, CheckPath(p) == ""
 }
 
 // MountISO mounts the image source (a NAS path) on the empty folder

@@ -19,8 +19,7 @@ type Registry struct {
 	// TrustSelfSigned is enable_trust_SSC: DSM accepts the registry's
 	// self-signed certificate.
 	TrustSelfSigned bool
-	// Builtin marks the entries DSM ships (Docker Hub), which only change
-	// in DSM.
+	// Builtin marks the entries DSM ships (Docker Hub).
 	Builtin bool
 }
 
@@ -77,7 +76,7 @@ func Registries(ctx context.Context, c *client.Client) (RegistryList, error) {
 
 		list.Registries = append(list.Registries, Registry{
 			Name: *name, URL: *url, Username: o.String("username"),
-			TrustSelfSigned: truth(o.Bool("enable_trust_SSC")), Builtin: truth(o.Bool("syno")),
+			TrustSelfSigned: dsm.IsTrue(o.Bool("enable_trust_SSC")), Builtin: dsm.IsTrue(o.Bool("syno")),
 		})
 	}
 
@@ -99,9 +98,9 @@ func RegistryNames(ctx context.Context, c *client.Client) ([]string, error) {
 	return names, nil
 }
 
-// RegistrySpec is a registry entry as the provider writes it: never with
-// mirrors, which only the Docker Hub entry has and whose change restarts
-// Docker.
+// RegistrySpec is a registry entry as the provider writes it: always with
+// mirrors off, so writing it to the Docker Hub entry, the one Container Manager
+// offers mirrors for, would send them as off whatever they are.
 type RegistrySpec struct {
 	Name, URL, Username string
 	TrustSelfSigned     bool

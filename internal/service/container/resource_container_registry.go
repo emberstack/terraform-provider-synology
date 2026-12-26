@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	tfpath "github.com/hashicorp/terraform-plugin-framework/path"
@@ -66,9 +65,8 @@ func (r *containerRegistryResource) Schema(_ context.Context, _ resource.SchemaR
 		Description: "A registry entry of Container Manager (Container Manager > Registry > Settings): a registry's URL and the " +
 			"credentials DSM signs in to it with. The password is write-only: it never enters state or plan, and is sent on create and " +
 			"whenever `password_wo_version` changes; DSM never returns it. DSM does not contact the registry when the entry is saved. " +
-			"Creating refuses an entry that already exists (import it instead). The built-in Docker Hub entry, its mirrors, and which " +
-			"registry is active are not managed, because changing them restarts Docker or affects every pull; deleting the active entry " +
-			"is refused.",
+			"Creating refuses an entry that already exists (import it instead). Mirrors and which registry is active are not managed, " +
+			"and the provider does not change an entry DSM ships, such as Docker Hub, whose mirrors the write would turn off.",
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
 				Description:   "Entry name, unique on DSM; names differing only in case are distinct. Changing it replaces the entry.",
@@ -76,8 +74,8 @@ func (r *containerRegistryResource) Schema(_ context.Context, _ resource.SchemaR
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"url": schema.StringAttribute{
-				Description: "Registry URL, such as `https://registry.example.com`: `https://` or `http://`, a host and an optional port " +
-					"and path, without credentials, query, fragment or trailing slash.",
+				Description: "Registry URL, such as `https://registry.example.com`: `https://` or `http://`, a host and an optional port, " +
+					"path, query and fragment. DSM keeps a trailing slash. It is not sensitive: credentials in it show in plans and state.",
 				Required: true,
 			},
 			"username": schema.StringAttribute{
@@ -121,7 +119,9 @@ func (r *containerRegistryResource) Configure(_ context.Context, req resource.Co
 	r.data = data
 }
 
-// registryURLProblem returns why u is not a URL DSM keeps as written, or "".
+// registryURLProblem returns why u is not a URL DSM takes, or "". DSM refuses
+// one with another scheme or none, or with sign-in details (101), and keeps any
+// other as written.
 func registryURLProblem(u string) string {
 	parsed, err := url.Parse(u)
 
@@ -133,11 +133,7 @@ func registryURLProblem(u string) string {
 	case parsed.Host == "":
 		return "has no host"
 	case parsed.User != nil:
-		return "must not carry credentials; set username and password_wo instead"
-	case parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(u, "?#"):
-		return "must not have a query or fragment"
-	case strings.HasSuffix(u, "/"):
-		return "must not end with a slash"
+		return "must not carry sign-in details; set username and password_wo instead"
 	}
 
 	return ""
@@ -150,35 +146,17 @@ func (r *containerRegistryResource) ValidateConfig(ctx context.Context, req reso
 		return
 	}
 
-	if v := config.Name; known(v) && (strings.TrimSpace(v.ValueString()) != v.ValueString() || v.ValueString() == "") {
-		resp.Diagnostics.AddAttributeError(tfpath.Root("name"), "Invalid registry name", "The name must not be empty or start or end with a space.")
+	if v := config.Name; kit.Known(v) && v.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(tfpath.Root("name"), "Invalid registry name", "The name must not be empty.")
 	}
 
-	if v := config.URL; known(v) {
+	if v := config.URL; kit.Known(v) {
 		if why := registryURLProblem(v.ValueString()); why != "" {
 			resp.Diagnostics.AddAttributeError(tfpath.Root("url"), "Invalid registry URL", "url "+why+".")
 		}
 	}
 
-	switch {
-	case !config.PasswordWO.IsNull() && config.PasswordWOVersion.IsNull():
-		resp.Diagnostics.AddAttributeError(tfpath.Root("password_wo_version"), "Missing password_wo_version",
-			"Set password_wo_version together with password_wo, and change it whenever the password should be sent again.")
-	case config.PasswordWO.IsNull() && !config.PasswordWOVersion.IsNull() && !config.PasswordWOVersion.IsUnknown():
-		resp.Diagnostics.AddAttributeError(tfpath.Root("password_wo_version"), "password_wo_version without password_wo",
-			"password_wo_version only means something together with password_wo.")
-	}
-}
-
-// registryRotates reports whether the plan sends the password again: a
-// known, non-null version that differs from the one in state.
-func registryRotates(plan, state containerRegistryResourceModel) bool {
-	v := plan.PasswordWOVersion
-	if v.IsNull() || v.IsUnknown() {
-		return false
-	}
-
-	return state.PasswordWOVersion.IsNull() || state.PasswordWOVersion.ValueInt64() != v.ValueInt64()
+	kit.CheckSecretVersion("password_wo", config.PasswordWO, config.PasswordWOVersion, &resp.Diagnostics)
 }
 
 func (r *containerRegistryResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -194,16 +172,9 @@ func (r *containerRegistryResource) ModifyPlan(ctx context.Context, req resource
 		return
 	}
 
-	rotate := registryRotates(plan, state)
-
-	if rotate && config.PasswordWO.IsNull() {
+	if kit.SecretRotates(plan.PasswordWOVersion, state.PasswordWOVersion) && config.PasswordWO.IsNull() {
 		resp.Diagnostics.AddAttributeError(tfpath.Root("password_wo"), "password_wo_version changed, but password_wo is not set",
 			"Set password_wo to the new password, or restore password_wo_version.")
-	}
-
-	if known(plan.Username) && plan.Username.ValueString() != state.Username.ValueString() && !rotate && !config.PasswordWO.IsNull() {
-		resp.Diagnostics.AddAttributeWarning(tfpath.Root("username"), "The password is not sent with the new user name",
-			"DSM keeps the stored password when only the user name changes. Change password_wo_version to send the password with it.")
 	}
 }
 
@@ -240,7 +211,7 @@ func (r *containerRegistryResource) Create(ctx context.Context, req resource.Cre
 	}
 
 	var password client.Secret
-	if known(config.PasswordWO) {
+	if kit.Known(config.PasswordWO) {
 		password = client.NewSecret(config.PasswordWO.ValueString())
 	}
 
@@ -249,6 +220,9 @@ func (r *containerRegistryResource) Create(ctx context.Context, req resource.Cre
 
 		switch {
 		case readErr == nil && exists(after) && client.OutcomeUnknown(err):
+			// Null, so an entry kept with terraform untaint gets its
+			// password again.
+			plan.PasswordWOVersion = types.Int64Null()
 			r.save(ctx, &resp.State, resp.Identity, plan, after, &resp.Diagnostics)
 			kit.LostReply(&resp.Diagnostics, registryKind, spec.Name, false)
 		case readErr == nil && exists(after):
@@ -299,14 +273,8 @@ func (r *containerRegistryResource) Read(ctx context.Context, req resource.ReadR
 		return
 	}
 
-	reg, found := list.Find(name)
-	if !found {
+	if _, found := list.Find(name); !found {
 		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	if reg.Builtin {
-		resp.Diagnostics.AddError("Built-in registry entry", builtinDetail(name))
 		return
 	}
 
@@ -332,9 +300,9 @@ func (r *containerRegistryResource) Update(ctx context.Context, req resource.Upd
 	// run one at a time, with the read before and the read-back.
 	defer dsm.Serialize(c, registryLock)()
 	spec := registrySpec(plan)
-	rotate := registryRotates(plan, state)
+	rotate := kit.SecretRotates(plan.PasswordWOVersion, state.PasswordWOVersion)
 
-	if rotate && !known(config.PasswordWO) {
+	if rotate && !kit.Known(config.PasswordWO) {
 		resp.Diagnostics.AddAttributeError(tfpath.Root("password_wo"), "password_wo_version changed, but password_wo is not set",
 			"Set password_wo to the new password, or restore password_wo_version.")
 		return
@@ -353,7 +321,9 @@ func (r *containerRegistryResource) Update(ctx context.Context, req resource.Upd
 		resp.Diagnostics.AddError("Container registry is missing on DSM", fmt.Sprintf("DSM no longer lists registry entry %q. Refresh to see what Terraform plans next.", spec.Name))
 		return
 	case reg.Builtin:
-		resp.Diagnostics.AddError("Built-in registry entry", builtinDetail(spec.Name))
+		resp.Diagnostics.AddError("Built-in registry entry",
+			fmt.Sprintf("DSM ships registry entry %q. Writing it would also send its mirrors as off, which no plan shows, so the provider "+
+				"does not change it: change it in Container Manager > Registry > Settings.", spec.Name))
 		return
 	}
 
@@ -420,18 +390,7 @@ func (r *containerRegistryResource) Delete(ctx context.Context, req resource.Del
 		return
 	}
 
-	reg, found := list.Find(name)
-
-	switch {
-	case !found:
-		return
-	case reg.Builtin:
-		resp.Diagnostics.AddError("Built-in registry entry", builtinDetail(name))
-		return
-	case list.Using == name:
-		resp.Diagnostics.AddError("The registry entry is active",
-			fmt.Sprintf("Container Manager uses registry entry %q for search and pulls. The provider does not switch the active registry, "+
-				"which affects every pull; choose another in Container Manager > Registry > Settings first.", name))
+	if _, found := list.Find(name); !found {
 		return
 	}
 
@@ -463,16 +422,11 @@ func registrySpec(m containerRegistryResourceModel) dsmcontainer.RegistrySpec {
 func registryMatches(l dsmcontainer.RegistryList, spec dsmcontainer.RegistrySpec) bool {
 	reg, found := l.Find(spec.Name)
 
-	return found && reg.URL == spec.URL && str(reg.Username) == spec.Username && reg.TrustSelfSigned == spec.TrustSelfSigned
+	return found && reg.URL == spec.URL && dsm.Deref(reg.Username) == spec.Username && reg.TrustSelfSigned == spec.TrustSelfSigned
 }
 
 // registryLock serialises the provider's registry writes.
 const registryLock = "SYNO.Docker.Registry"
-
-func builtinDetail(name string) string {
-	return fmt.Sprintf("DSM ships registry entry %q; it is changed only in Container Manager, because its mirrors restart Docker. "+
-		"Remove it from Terraform with a removed block (lifecycle { destroy = false }).", name)
-}
 
 // save writes the entry m names, as l lists it, to state and identity. The
 // password version is m's.
@@ -483,7 +437,7 @@ func (r *containerRegistryResource) save(ctx context.Context, state *tfsdk.State
 	}
 
 	m.URL = types.StringValue(reg.URL)
-	m.Username = types.StringValue(str(reg.Username))
+	m.Username = types.StringValue(dsm.Deref(reg.Username))
 	m.TrustSelfSigned = types.BoolValue(reg.TrustSelfSigned)
 	m.PasswordWO = types.StringNull()
 

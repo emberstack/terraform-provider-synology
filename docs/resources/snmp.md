@@ -3,12 +3,12 @@
 page_title: "synology_snmp Resource - Synology DSM"
 subcategory: ""
 description: |-
-  DSM's SNMP agent (Control Panel > Terminal & SNMP > SNMP). Secrets are write-only: the v1/v2c community and the SNMPv3 passwords never reach state, and DSM's copy of the community is never read into it. DSM keeps the system name, location and contact only while SNMP is on, and the SNMPv3 settings only while SNMPv3 is on, so configuring them needs enabled (and v3_enabled) set to true. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID snmp. Destroying the resource leaves DSM's settings as they are.
+  DSM's SNMP agent (Control Panel > Terminal & SNMP > SNMP). Secrets are write-only: the v1/v2c community and the SNMPv3 passwords never reach state, and DSM's copy of the community is never read into it. DSM ignores the system name, location and contact while SNMP is off. The provider sends the community only while v1/v2c is on, and the SNMPv3 settings only while SNMPv3 is on. So changing a setting needs its switch on, in the configuration or already in DSM. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID snmp. Destroying the resource leaves DSM's settings as they are.
 ---
 
 # synology_snmp (Resource)
 
-DSM's SNMP agent (Control Panel > Terminal & SNMP > SNMP). Secrets are write-only: the v1/v2c community and the SNMPv3 passwords never reach state, and DSM's copy of the community is never read into it. DSM keeps the system name, location and contact only while SNMP is on, and the SNMPv3 settings only while SNMPv3 is on, so configuring them needs `enabled` (and `v3_enabled`) set to true. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `snmp`. Destroying the resource leaves DSM's settings as they are.
+DSM's SNMP agent (Control Panel > Terminal & SNMP > SNMP). Secrets are write-only: the v1/v2c community and the SNMPv3 passwords never reach state, and DSM's copy of the community is never read into it. DSM ignores the system name, location and contact while SNMP is off. The provider sends the community only while v1/v2c is on, and the SNMPv3 settings only while SNMPv3 is on. So changing a setting needs its switch on, in the configuration or already in DSM. A setting left unset is not managed: Terraform shows what DSM has and never changes it. Import with the ID `snmp`. Destroying the resource leaves DSM's settings as they are.
 
 ## Example Usage
 
@@ -51,22 +51,22 @@ variable "snmp_privacy_password" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `community_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The v1/v2c read-only community, write-only: 1 to 64 letters, digits and the symbols ``~`!@#$%^&*()_-+=|/{[}];:<>,.?``. Needed when v1/v2c is turned on while DSM holds no community; afterwards sent only when `community_wo_version` changes.
-- `community_wo_version` (Number) Version of `community_wo`. Change it to send the value again; the value is also sent when DSM needs it to turn its protocol on. A new version is saved only when DSM answered the write that carried the value without an error, since DSM never shows it; otherwise the next apply sends the value again.
-- `contact` (String) The contact the agent reports, at most 255 characters.
+- `community_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The v1/v2c read-only community, write-only: letters, digits and the symbols ``~`!@#$%^&*()_-+=|/{[}];:<>,.?``. Needed when v1/v2c is turned on while DSM holds no community; afterwards sent only when `community_wo_version` changes.
+- `community_wo_version` (Number) Version of `community_wo`. Change it to send the value again; turning its protocol on may send it too. A new version is saved only when DSM answered the write that carried the value without an error, since the provider does not read secrets back; otherwise the next apply sends the value again.
+- `contact` (String) The contact the agent reports.
 - `enabled` (Boolean) Whether the SNMP agent runs. While true, SNMP v1/v2c or SNMPv3 must be on too.
-- `location` (String) The location the agent reports, at most 255 characters.
-- `system_name` (String) The system name the agent reports, at most 255 characters.
+- `location` (String) The location the agent reports.
+- `system_name` (String) The system name the agent reports.
 - `v1v2c_enabled` (Boolean) Whether the agent answers SNMP v1 and v2c, authenticated by the community alone, sent in clear text. DSM turns it off while SNMP is off, so true needs `enabled` true; with `enabled` unset while DSM has SNMP off, the apply refuses it before writing.
-- `v3_auth_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The SNMPv3 authentication password, write-only: 8 to 127 characters from the same set. Needed when SNMPv3 is turned on; afterwards sent only when `v3_auth_password_wo_version` changes.
-- `v3_auth_password_wo_version` (Number) Version of `v3_auth_password_wo`. Change it to send the value again; the value is also sent when DSM needs it to turn its protocol on. A new version is saved only when DSM answered the write that carried the value without an error, since DSM never shows it; otherwise the next apply sends the value again.
+- `v3_auth_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The SNMPv3 authentication password, write-only: at least 8 characters from the same set. DSM accepts one longer than its own page allows, but nothing can read the password back, so the provider cannot confirm that DSM stored it whole. Needed when SNMPv3 is turned on while DSM holds no SNMPv3 user. Sent when SNMPv3 is turned on, and when `v3_auth_password_wo_version` changes.
+- `v3_auth_password_wo_version` (Number) Version of `v3_auth_password_wo`. Change it to send the value again; turning its protocol on may send it too. A new version is saved only when DSM answered the write that carried the value without an error, since the provider does not read secrets back; otherwise the next apply sends the value again.
 - `v3_auth_protocol` (String) The SNMPv3 authentication protocol: `MD5` or `SHA`.
 - `v3_enabled` (Boolean) Whether the agent answers SNMPv3. DSM turns it off while SNMP is off, so true needs `enabled` true; with `enabled` unset while DSM has SNMP off, the apply refuses it before writing.
 - `v3_privacy_enabled` (Boolean) Whether SNMPv3 traffic is encrypted.
-- `v3_privacy_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The SNMPv3 encryption password, write-only: 8 to 127 characters from the same set. Needed when privacy is turned on; afterwards sent only when `v3_privacy_password_wo_version` changes.
-- `v3_privacy_password_wo_version` (Number) Version of `v3_privacy_password_wo`. Change it to send the value again; the value is also sent when DSM needs it to turn its protocol on. A new version is saved only when DSM answered the write that carried the value without an error, since DSM never shows it; otherwise the next apply sends the value again.
+- `v3_privacy_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The SNMPv3 encryption password, write-only: at least 8 characters from the same set. DSM accepts one longer than its own page allows, but nothing can read the password back, so the provider cannot confirm that DSM stored it whole. Needed when `v3_privacy_enabled` turns privacy on. Sent when privacy is turned on, and when `v3_privacy_password_wo_version` changes.
+- `v3_privacy_password_wo_version` (Number) Version of `v3_privacy_password_wo`. Change it to send the value again; turning its protocol on may send it too. A new version is saved only when DSM answered the write that carried the value without an error, since the provider does not read secrets back; otherwise the next apply sends the value again.
 - `v3_privacy_protocol` (String) The SNMPv3 encryption protocol: `DES` or `AES`.
-- `v3_username` (String) The SNMPv3 user name: 1 to 64 characters from the same set as the community.
+- `v3_username` (String) The SNMPv3 user name, from the same characters as the community.
 
 ### Read-Only
 

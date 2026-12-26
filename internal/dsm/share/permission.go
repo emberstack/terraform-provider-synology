@@ -1,7 +1,6 @@
 package share
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +18,10 @@ const (
 	LocalUser  PrincipalType = "local_user"
 	LocalGroup PrincipalType = "local_group"
 )
+
+// PrincipalTypes are the principal types a shared folder's permissions cover, in
+// the order the provider reads and writes them.
+var PrincipalTypes = []PrincipalType{LocalUser, LocalGroup}
 
 // Access levels as the provider names them. AccessNone means no explicit
 // permission: the principal gets whatever its groups grant.
@@ -55,7 +58,7 @@ func AccessRank(a string) int {
 type PermissionRow struct {
 	Name   string
 	Access string
-	raw    map[string]json.RawMessage
+	raw    dsm.Object
 }
 
 // Grants are the explicit permissions of one principal type: name to access
@@ -68,20 +71,32 @@ type Permissions struct {
 }
 
 // Explicit returns the principals of type t with an explicit permission.
-func (s Permissions) Explicit(t PrincipalType) Grants {
-	p := Grants{}
-	for _, r := range s.Rows[t] {
+func (p Permissions) Explicit(t PrincipalType) Grants {
+	explicit := Grants{}
+	for _, r := range p.Rows[t] {
 		if r.Access != AccessNone {
-			p[r.Name] = r.Access
+			explicit[r.Name] = r.Access
 		}
 	}
 
-	return p
+	return explicit
+}
+
+// Equal reports whether the explicit permissions of both principal types are
+// exactly grants.
+func (p Permissions) Equal(grants map[PrincipalType]Grants) bool {
+	for _, t := range PrincipalTypes {
+		if !maps.Equal(p.Explicit(t), grants[t]) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // Has reports whether DSM listed a principal of type t named name.
-func (s Permissions) Has(t PrincipalType, name string) bool {
-	for _, r := range s.Rows[t] {
+func (p Permissions) Has(t PrincipalType, name string) bool {
+	for _, r := range p.Rows[t] {
 		if r.Name == name {
 			return true
 		}
@@ -90,19 +105,18 @@ func (s Permissions) Has(t PrincipalType, name string) bool {
 	return false
 }
 
-// LockPermissions holds the in-process lock for one shared folder's
-// permissions until the returned function is called.
-func LockPermissions(c *client.Client, share string) func() {
-	return dsm.Serialize(c, permissionAPI+"/"+share)
+// PermissionsLockKey is the key of the lock on one shared folder's permissions
+// (dsm.LockPath).
+func PermissionsLockKey(share string) string {
+	return permissionAPI + "/" + share
 }
 
 // LockPermissionsAcross holds the lock for one shared folder's permissions
 // across provider processes until the returned function is called: a lock
 // the operating system holds on a file keyed by the endpoint and the shared
-// folder (dsm.SerializeAcross), then the in-process lock LockPermissions
-// takes. It waits until the lock is free or ctx is done.
+// folder (dsm.SerializeAcross). It waits until the lock is free or ctx is done.
 func LockPermissionsAcross(ctx context.Context, c *client.Client, share string) (func(), error) {
-	return dsm.SerializeAcross(ctx, c, permissionAPI+"/"+share, fmt.Sprintf("the permissions of shared folder %q", share))
+	return dsm.SerializeAcross(ctx, c, PermissionsLockKey(share), fmt.Sprintf("the permissions of shared folder %q", share))
 }
 
 // ReadPermissions lists both principal types for a shared folder. It fails on
@@ -110,90 +124,54 @@ func LockPermissionsAcross(ctx context.Context, c *client.Client, share string) 
 // guess, and with a CustomPermissionError for a row the provider cannot
 // manage.
 func ReadPermissions(ctx context.Context, c *client.Client, share string) (Permissions, error) {
-	s := Permissions{Rows: map[PrincipalType][]PermissionRow{}}
+	p := Permissions{Rows: map[PrincipalType][]PermissionRow{}}
 
-	for _, t := range []PrincipalType{LocalUser, LocalGroup} {
-		rows, err := listPermissions(ctx, c, share, t)
+	for _, t := range PrincipalTypes {
+		items, err := listPermissions(ctx, c, share, t, false)
 		if err != nil {
 			return Permissions{}, err
 		}
 
-		s.Rows[t] = rows
+		if p.Rows[t], err = decodeRows(items, share, t); err != nil {
+			return Permissions{}, err
+		}
 	}
 
-	return s, nil
+	return p, nil
 }
 
-func listPermissions(ctx context.Context, c *client.Client, share string, t PrincipalType) ([]PermissionRow, error) {
-	var data struct {
-		Items []map[string]json.RawMessage `json:"items"`
-		Total *int                         `json:"total"`
-	}
-
-	err := c.Call(ctx, MethodPermissionList, client.Params{
-		"name":            share,
-		"offset":          0,
-		"limit":           -1,
-		"action":          "enum",
-		"user_group_type": string(t),
-	}, &data)
-	if err != nil {
-		return nil, err
-	}
-
-	unexpected := func(what string) error {
-		return &client.UnexpectedReplyError{API: MethodPermissionList.API, Method: MethodPermissionList.Name, What: what}
-	}
-
-	if data.Items == nil || data.Total == nil || *data.Total != len(data.Items) {
-		return nil, unexpected("the permission list is incomplete")
-	}
-
-	rows := make([]PermissionRow, 0, len(data.Items))
+// decodeRows reads the rows DSM listed for principals of type t, for a write to
+// be built from.
+func decodeRows(items []dsm.Object, share string, t PrincipalType) ([]PermissionRow, error) {
+	rows := make([]PermissionRow, 0, len(items))
 	seen := map[string]bool{}
 
-	for _, item := range data.Items {
-		var name string
-		if json.Unmarshal(item["name"], &name) != nil || name == "" {
-			return nil, unexpected("a permission row has no principal name")
-		}
+	for _, item := range items {
+		// A custom permission is an access-control entry the three flags do
+		// not express; writing over it would destroy it unseen. A row
+		// without the key has none. It is checked before the flags, so a
+		// custom row is reported as one whatever flags it sets.
+		if _, ok := item["is_custom"]; ok {
+			custom, name := item.Bool("is_custom"), item.String("name")
 
-		if seen[name] {
-			return nil, unexpected("a principal is listed twice")
-		}
-
-		seen[name] = true
-
-		var ro, rw, deny bool
-		for key, target := range map[string]*bool{"is_readonly": &ro, "is_writable": &rw, "is_deny": &deny} {
-			if !readFlag(item, key, target) {
-				return nil, unexpected("a permission row lacks " + key)
+			switch {
+			case custom == nil:
+				return nil, unexpectedPermissions("a permission row has an unreadable is_custom")
+			case *custom && name != nil && *name != "":
+				return nil, &CustomPermissionError{Type: t, Name: *name, Share: share}
 			}
 		}
 
-		// A custom permission is an access-control entry the three flags do
-		// not express; writing over it would destroy it unseen. A row
-		// without the key has none.
-		var custom bool
-		if _, ok := item["is_custom"]; ok && !readFlag(item, "is_custom", &custom) {
-			return nil, unexpected("a permission row has an unreadable is_custom")
+		name, access, err := decodeRow(item, true)
+		if err != nil {
+			return nil, err
 		}
 
-		if custom {
-			return nil, &CustomPermissionError{Type: t, Name: name, Share: share}
+		if seen[name] {
+			return nil, unexpectedPermissions("a principal is listed twice")
 		}
 
-		access := AccessNone
-		switch {
-		case btoi(ro)+btoi(rw)+btoi(deny) > 1:
-			return nil, unexpected("a permission row sets more than one access flag")
-		case deny:
-			access = AccessDeny
-		case rw:
-			access = AccessReadWrite
-		case ro:
-			access = AccessReadOnly
-		}
+		seen[name] = true
 
 		rows = append(rows, PermissionRow{Name: name, Access: access, raw: item})
 	}
@@ -201,34 +179,72 @@ func listPermissions(ctx context.Context, c *client.Client, share string, t Prin
 	return rows, nil
 }
 
-// readFlag reads a boolean field of a permission row; absent, null or of
-// another type, it is unreadable.
-func readFlag(item map[string]json.RawMessage, key string, target *bool) bool {
-	raw, ok := item[key]
-
-	return ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && json.Unmarshal(raw, target) == nil
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
+// listPermissions lists a shared folder's row for every principal of type t.
+// withInherit adds each one's effective access.
+func listPermissions(ctx context.Context, c *client.Client, share string, t PrincipalType, withInherit bool) ([]dsm.Object, error) {
+	params := client.Params{
+		"name":            share,
+		"offset":          0,
+		"limit":           -1,
+		"action":          "enum",
+		"user_group_type": string(t),
 	}
 
-	return 0
+	if withInherit {
+		params["with_inherit"] = true
+	}
+
+	var data json.RawMessage
+	if err := c.Call(ctx, MethodPermissionList, params, &data); err != nil {
+		return nil, err
+	}
+
+	return dsm.DecodeList(MethodPermissionList, data, "items")
 }
 
-// PermissionStep is one permission write: Target is the complete explicit
-// policy of one principal type after the write, so a principal it leaves out
-// ends with no explicit permission.
+// decodeRow reads a row's principal and explicit access. strict, for rows a
+// write is built from, refuses a row that sets more than one access flag;
+// otherwise deny wins over read_write, and read_write over read_only.
+func decodeRow(item dsm.Object, strict bool) (name, access string, err error) {
+	n := item.String("name")
+	ro, rw, deny := item.Bool("is_readonly"), item.Bool("is_writable"), item.Bool("is_deny")
+
+	if n == nil || *n == "" || ro == nil || rw == nil || deny == nil {
+		return "", "", unexpectedPermissions("a permission row lacks its name or an access flag")
+	}
+
+	if strict && ((*ro && *rw) || (*ro && *deny) || (*rw && *deny)) {
+		return "", "", unexpectedPermissions("a permission row sets more than one access flag")
+	}
+
+	switch {
+	case *deny:
+		access = AccessDeny
+	case *rw:
+		access = AccessReadWrite
+	case *ro:
+		access = AccessReadOnly
+	}
+
+	return *n, access, nil
+}
+
+func unexpectedPermissions(what string) error {
+	return &client.UnexpectedReplyError{API: MethodPermissionList.API, Method: MethodPermissionList.Name, What: what}
+}
+
+// PermissionStep is one permission write: Target is every explicit permission of
+// one principal type after the write, so a principal it leaves out ends with
+// none.
 type PermissionStep struct {
 	Type   PrincipalType
 	Target Grants
 }
 
-// PlanPermissions orders the writes that take a share from current to desired: every
-// restrictive change first, for both types, then every widening one, so no
-// principal ever holds more access than either policy grants. A type whose
-// policy does not change gets no write.
+// PlanPermissions orders the writes that take a share from current to desired:
+// every restrictive change first, for both types, then every widening one, so no
+// principal ever holds more access than either grants. A type whose permissions
+// do not change gets no write.
 func PlanPermissions(current Permissions, desired map[PrincipalType]Grants) []PermissionStep {
 	applied := map[PrincipalType]Grants{
 		LocalUser:  current.Explicit(LocalUser),
@@ -238,7 +254,7 @@ func PlanPermissions(current Permissions, desired map[PrincipalType]Grants) []Pe
 	var steps []PermissionStep
 
 	for _, restrictive := range []bool{true, false} {
-		for _, t := range []PrincipalType{LocalUser, LocalGroup} {
+		for _, t := range PrincipalTypes {
 			target := maps.Clone(applied[t])
 			changed := false
 
@@ -279,11 +295,11 @@ func PlanPermissions(current Permissions, desired map[PrincipalType]Grants) []Pe
 
 // Applied returns the permissions as they stand after step: the step's rows
 // carry their new access, so the next step sends only what it changes itself.
-func (s Permissions) Applied(step PermissionStep) Permissions {
-	out := Permissions{Rows: maps.Clone(s.Rows)}
-	rows := make([]PermissionRow, len(s.Rows[step.Type]))
+func (p Permissions) Applied(step PermissionStep) Permissions {
+	out := Permissions{Rows: maps.Clone(p.Rows)}
+	rows := make([]PermissionRow, len(p.Rows[step.Type]))
 
-	for i, r := range s.Rows[step.Type] {
+	for i, r := range p.Rows[step.Type] {
 		if want := step.Target[r.Name]; want != r.Access {
 			r = r.with(want)
 		}
@@ -346,10 +362,10 @@ func jsonBool(b bool) json.RawMessage {
 	return json.RawMessage("false")
 }
 
-// Names returns the sorted keys of p.
-func (p Grants) Names() []string {
-	names := make([]string, 0, len(p))
-	for n := range p {
+// Names returns the sorted principals of g.
+func (g Grants) Names() []string {
+	names := make([]string, 0, len(g))
+	for n := range g {
 		names = append(names, n)
 	}
 
@@ -374,9 +390,9 @@ func (e *CustomPermissionError) Error() string {
 // SafeError marks the message as free of secrets.
 func (e *CustomPermissionError) SafeError() {}
 
-// Grant is one principal's row with its effective access, as the permissions
-// data source reports it.
-type Grant struct {
+// PrincipalAccess is one principal's row with its effective access, as the
+// permissions data source reports it.
+type PrincipalAccess struct {
 	Name string
 	// Access is the explicit access: AccessNone, AccessReadOnly,
 	// AccessReadWrite or AccessDeny.
@@ -388,53 +404,28 @@ type Grant struct {
 	Admin     *bool
 }
 
-// ReadGrants lists one principal type's rows with their effective access
-// (with_inherit). Unlike ReadPermissions, a custom row is reported, not
+// ReadPrincipalAccess lists one principal type's rows with their effective
+// access (with_inherit). Unlike ReadPermissions, a custom row is reported, not
 // refused: nothing is written from it.
-func ReadGrants(ctx context.Context, c *client.Client, share string, t PrincipalType) ([]Grant, error) {
-	var data json.RawMessage
-
-	err := c.Call(ctx, MethodPermissionList, client.Params{
-		"name":            share,
-		"offset":          0,
-		"limit":           -1,
-		"action":          "enum",
-		"user_group_type": string(t),
-		"with_inherit":    true,
-	}, &data)
+func ReadPrincipalAccess(ctx context.Context, c *client.Client, share string, t PrincipalType) ([]PrincipalAccess, error) {
+	items, err := listPermissions(ctx, c, share, t, true)
 	if err != nil {
 		return nil, err
 	}
 
-	items, err := dsm.DecodeList(MethodPermissionList, data, "items")
-	if err != nil {
-		return nil, err
-	}
-
-	grants := make([]Grant, 0, len(items))
+	out := make([]PrincipalAccess, 0, len(items))
 	for _, item := range items {
-		name := item.String("name")
-		ro, rw, deny := item.Bool("is_readonly"), item.Bool("is_writable"), item.Bool("is_deny")
-		if name == nil || ro == nil || rw == nil || deny == nil {
-			return nil, &client.UnexpectedReplyError{API: MethodPermissionList.API, Method: MethodPermissionList.Name, What: "a permission row lacks its name or an access flag"}
+		name, access, err := decodeRow(item, false)
+		if err != nil {
+			return nil, err
 		}
 
-		g := Grant{Name: *name, Effective: item.String("inherit"), Admin: item.Bool("is_admin")}
-		if custom := item.Bool("is_custom"); custom != nil {
-			g.Custom = *custom
-		}
-
-		switch {
-		case *deny:
-			g.Access = AccessDeny
-		case *rw:
-			g.Access = AccessReadWrite
-		case *ro:
-			g.Access = AccessReadOnly
-		}
-
-		grants = append(grants, g)
+		custom := item.Bool("is_custom")
+		out = append(out, PrincipalAccess{
+			Name: name, Access: access, Effective: item.String("inherit"),
+			Custom: custom != nil && *custom, Admin: item.Bool("is_admin"),
+		})
 	}
 
-	return grants, nil
+	return out, nil
 }

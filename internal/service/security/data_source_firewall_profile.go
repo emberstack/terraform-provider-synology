@@ -2,7 +2,6 @@ package security
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -53,10 +52,6 @@ func (d *firewallProfileDataSource) Metadata(_ context.Context, req datasource.M
 	resp.TypeName = req.ProviderTypeName + "_firewall_profile"
 }
 
-func ruleText(desc string) schema.StringAttribute {
-	return schema.StringAttribute{Description: desc, Computed: true}
-}
-
 func (d *firewallProfileDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Reads one firewall profile: its default policy and rules for each adapter. The provider does not change " +
@@ -72,24 +67,24 @@ func (d *firewallProfileDataSource) Schema(_ context.Context, _ datasource.Schem
 				Computed: true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
-						"default_policy": ruleText("What happens to traffic no rule matches: `none` lets it through unless " +
+						"default_policy": computedText("What happens to traffic no rule matches: `none` lets it through unless " +
 							"another adapter's rules decide, `allow` or `deny`."),
 						"rules": schema.ListNestedAttribute{
 							Description: "The rules in DSM's order, first match first.",
 							Computed:    true,
 							NestedObject: schema.NestedAttributeObject{
 								Attributes: map[string]schema.Attribute{
-									"name":           ruleText("The rule's name, if it has one."),
+									"name":           computedText("The rule's name, if it has one."),
 									"enabled":        schema.BoolAttribute{Description: "Whether the rule is on.", Computed: true},
 									"log":            schema.BoolAttribute{Description: "Whether matches are logged.", Computed: true},
-									"policy":         ruleText("What the rule does: `allow` or `deny`."),
-									"port_group":     ruleText("Which ports it matches: `all`, `service` (built-in services) or `custom`."),
-									"ports":          ruleText("The ports or services it matches, as DSM keeps them."),
-									"port_direction": ruleText("Whether `ports` are destination (`destination`) or source (`src`) ports."),
-									"protocol":       ruleText("The protocol it matches, such as `all`, `tcp` or `udp`."),
-									"source_group": ruleText("How it matches sources: `all`, `ip`, `ipset`, `iprange`, `netmask` " +
+									"policy":         computedText("What the rule does: `allow` or `deny`."),
+									"port_group":     computedText("Which ports it matches: `all`, `service` (built-in services) or `custom`."),
+									"ports":          computedText("The ports or services it matches, as DSM keeps them."),
+									"port_direction": computedText("Whether `ports` are destination (`destination`) or source (`src`) ports."),
+									"protocol":       computedText("The protocol it matches, such as `all`, `tcp` or `udp`."),
+									"source_group": computedText("How it matches sources: `all`, `ip`, `ipset`, `iprange`, `netmask` " +
 										"or `geoip`."),
-									"source": ruleText("The source addresses, range, subnet or countries it matches, as DSM keeps them."),
+									"source": computedText("The source addresses, range, subnet or countries it matches, as DSM keeps them."),
 								},
 							},
 						},
@@ -166,19 +161,4 @@ func (d *firewallProfileDataSource) Read(ctx context.Context, req datasource.Rea
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func quote(s string) string { return strconv.Quote(s) }
-
-func quoteAll(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		out = append(out, quote(s))
-	}
-
-	if len(out) == 0 {
-		return []string{"none"}
-	}
-
-	return out
 }

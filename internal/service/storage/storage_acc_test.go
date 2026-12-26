@@ -2,7 +2,6 @@ package storage_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -59,34 +58,6 @@ func positive(v string) error {
 	return nil
 }
 
-// scrubbingSnapshot is the writable part of the scrubbing schedule.
-type scrubbingSnapshot struct {
-	Plan  dsmstorage.ScrubbingPlan
-	Order []string
-}
-
-func readScrubbing(c *client.Client) func(context.Context) (scrubbingSnapshot, error) {
-	return func(ctx context.Context) (scrubbingSnapshot, error) {
-		s, err := dsmstorage.GetScrubbing(ctx, c)
-
-		return scrubbingSnapshot{
-			Plan:  dsmstorage.ScrubbingPlan{StartTime: s.StartTime, Plan: s.Plan, Interval: s.Interval, Enabled: s.Enabled, RunTimeOption: s.RunTimeOption},
-			Order: s.Order,
-		}, err
-	}
-}
-
-func restoreScrubbing(c *client.Client) func(context.Context, scrubbingSnapshot) error {
-	return func(ctx context.Context, s scrubbingSnapshot) error {
-		spaces, err := dsmstorage.ScrubbingSpaces(ctx, c)
-		if err != nil {
-			return err
-		}
-
-		return errors.Join(dsmstorage.SetScrubbingSpaces(ctx, c, spaces, s.Order), dsmstorage.RestoreScrubbing(ctx, c, s.Plan))
-	}
-}
-
 // awayFrom returns two hours of the day at least six hours from now, in UTC,
 // and the day after tomorrow's name, so a run window never covers the
 // current hour.
@@ -103,7 +74,7 @@ func TestAccStorageScrubbingSchedule(t *testing.T) {
 	acctest.PreCheckSettings(t)
 
 	c := acctest.Client(t)
-	acctest.SettingsSnapshot(t, readScrubbing(c), restoreScrubbing(c))
+	acctest.ScrubbingSnapshot(t, c)
 	t.Cleanup(func() { client.CloseAll(5 * time.Second) })
 
 	spaces, err := dsmstorage.ScrubbingSpaces(context.Background(), c)

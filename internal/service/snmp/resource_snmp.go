@@ -74,23 +74,23 @@ func (r *snmpResource) Metadata(_ context.Context, req resource.MetadataRequest,
 	resp.TypeName = req.ProviderTypeName + "_snmp"
 }
 
-func setting(desc string) schema.BoolAttribute {
+func boolSetting(desc string) schema.BoolAttribute {
 	return schema.BoolAttribute{Description: desc, Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{kit.KeepUnset()}}
 }
 
-func text(desc string) schema.StringAttribute {
+func stringSetting(desc string) schema.StringAttribute {
 	return schema.StringAttribute{Description: desc, Optional: true, Computed: true, PlanModifiers: []planmodifier.String{kit.KeepUnset()}}
 }
 
-func secret(desc string) schema.StringAttribute {
+func secretAttribute(desc string) schema.StringAttribute {
 	return schema.StringAttribute{Description: desc, Optional: true, WriteOnly: true, Sensitive: true}
 }
 
-func version(of string) schema.Int64Attribute {
+func secretVersionAttribute(of string) schema.Int64Attribute {
 	return schema.Int64Attribute{
-		Description: "Version of `" + of + "`. Change it to send the value again; the value is also sent when DSM needs it to turn its " +
-			"protocol on. A new version is saved only when DSM answered the write that carried the value without an error, since DSM " +
-			"never shows it; otherwise the next apply sends the value again.",
+		Description: "Version of `" + of + "`. Change it to send the value again; turning its protocol on may send it too. A new version is saved " +
+			"only when DSM answered the write that carried the value without an error, since the provider does not read secrets back; " +
+			"otherwise the next apply sends the value again.",
 		Optional: true,
 	}
 }
@@ -98,34 +98,40 @@ func version(of string) schema.Int64Attribute {
 func (r *snmpResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "DSM's SNMP agent (Control Panel > Terminal & SNMP > SNMP). Secrets are write-only: the v1/v2c community and " +
-			"the SNMPv3 passwords never reach state, and DSM's copy of the community is never read into it. DSM keeps the system " +
-			"name, location and contact only while SNMP is on, and the SNMPv3 settings only while SNMPv3 is on, so configuring them " +
-			"needs `enabled` (and `v3_enabled`) set to true. " + kit.SettingsDescription(group),
+			"the SNMPv3 passwords never reach state, and DSM's copy of the community is never read into it. DSM ignores the system " +
+			"name, location and contact while SNMP is off. The provider sends the community only while v1/v2c is on, and the SNMPv3 " +
+			"settings only while SNMPv3 is on. So changing a setting needs its switch on, in the configuration or already in DSM. " + kit.SettingsDescription(group),
 		Attributes: map[string]schema.Attribute{
 			"id":      kit.SettingsIDAttribute(group),
-			"enabled": setting("Whether the SNMP agent runs. While true, SNMP v1/v2c or SNMPv3 must be on too."),
-			"v1v2c_enabled": setting("Whether the agent answers SNMP v1 and v2c, authenticated by the community alone, sent in clear text. " +
+			"enabled": boolSetting("Whether the SNMP agent runs. While true, SNMP v1/v2c or SNMPv3 must be on too."),
+			"v1v2c_enabled": boolSetting("Whether the agent answers SNMP v1 and v2c, authenticated by the community alone, sent in clear text. " +
 				"DSM turns it off while SNMP is off, so true needs `enabled` true; " +
 				"with `enabled` unset while DSM has SNMP off, the apply refuses it before writing."),
-			"community_wo": secret("The v1/v2c read-only community, write-only: 1 to 64 letters, digits and the symbols " +
+			"community_wo": secretAttribute("The v1/v2c read-only community, write-only: letters, digits and the symbols " +
 				"``~`!@#$%^&*()_-+=|/{[}];:<>,.?``. Needed when v1/v2c is turned on while DSM holds no community; afterwards sent " +
 				"only when `community_wo_version` changes."),
-			"community_wo_version": version("community_wo"),
-			"v3_enabled": setting("Whether the agent answers SNMPv3. DSM turns it off while SNMP is off, so true needs `enabled` true; " +
+			"community_wo_version": secretVersionAttribute("community_wo"),
+			"v3_enabled": boolSetting("Whether the agent answers SNMPv3. DSM turns it off while SNMP is off, so true needs `enabled` true; " +
 				"with `enabled` unset while DSM has SNMP off, the apply refuses it before writing."),
-			"v3_username":      text("The SNMPv3 user name: 1 to 64 characters from the same set as the community."),
-			"v3_auth_protocol": text("The SNMPv3 authentication protocol: `MD5` or `SHA`."),
-			"v3_auth_password_wo": secret("The SNMPv3 authentication password, write-only: 8 to 127 characters from the same set. " +
-				"Needed when SNMPv3 is turned on; afterwards sent only when `v3_auth_password_wo_version` changes."),
-			"v3_auth_password_wo_version": version("v3_auth_password_wo"),
-			"v3_privacy_enabled":          setting("Whether SNMPv3 traffic is encrypted."),
-			"v3_privacy_protocol":         text("The SNMPv3 encryption protocol: `DES` or `AES`."),
-			"v3_privacy_password_wo": secret("The SNMPv3 encryption password, write-only: 8 to 127 characters from the same set. " +
-				"Needed when privacy is turned on; afterwards sent only when `v3_privacy_password_wo_version` changes."),
-			"v3_privacy_password_wo_version": version("v3_privacy_password_wo"),
-			"system_name":                    text("The system name the agent reports, at most 255 characters."),
-			"location":                       text("The location the agent reports, at most 255 characters."),
-			"contact":                        text("The contact the agent reports, at most 255 characters."),
+			"v3_username":      stringSetting("The SNMPv3 user name, from the same characters as the community."),
+			"v3_auth_protocol": stringSetting("The SNMPv3 authentication protocol: `MD5` or `SHA`."),
+			"v3_auth_password_wo": secretAttribute("The SNMPv3 authentication password, write-only: at least 8 characters from the same set. " +
+				"DSM accepts one longer than its own page allows, but nothing can read the password back, so the provider cannot " +
+				"confirm that DSM stored it whole. " +
+				"Needed when SNMPv3 is turned on while DSM holds no SNMPv3 user. Sent when SNMPv3 is turned on, and when " +
+				"`v3_auth_password_wo_version` changes."),
+			"v3_auth_password_wo_version": secretVersionAttribute("v3_auth_password_wo"),
+			"v3_privacy_enabled":          boolSetting("Whether SNMPv3 traffic is encrypted."),
+			"v3_privacy_protocol":         stringSetting("The SNMPv3 encryption protocol: `DES` or `AES`."),
+			"v3_privacy_password_wo": secretAttribute("The SNMPv3 encryption password, write-only: at least 8 characters from the same set. " +
+				"DSM accepts one longer than its own page allows, but nothing can read the password back, so the provider cannot " +
+				"confirm that DSM stored it whole. " +
+				"Needed when `v3_privacy_enabled` turns privacy on. Sent when privacy is turned on, and when " +
+				"`v3_privacy_password_wo_version` changes."),
+			"v3_privacy_password_wo_version": secretVersionAttribute("v3_privacy_password_wo"),
+			"system_name":                    stringSetting("The system name the agent reports."),
+			"location":                       stringSetting("The location the agent reports."),
+			"contact":                        stringSetting("The contact the agent reports."),
 		},
 	}
 }
@@ -146,17 +152,13 @@ type value interface {
 	IsUnknown() bool
 }
 
-func known(v value) bool { return !v.IsNull() && !v.IsUnknown() }
+func isFalse(v types.Bool) bool { return kit.Known(v) && !v.ValueBool() }
 
-func isFalse(v types.Bool) bool { return known(v) && !v.ValueBool() }
+func isTrue(v types.Bool) bool { return kit.Known(v) && v.ValueBool() }
 
-func notTrue(v types.Bool) bool { return !known(v) || !v.ValueBool() }
-
-func isTrue(v types.Bool) bool { return known(v) && v.ValueBool() }
-
-// ValidateConfig checks values, secrets with their versions, and that a
-// setting DSM keeps only while its protocol is on comes with that protocol
-// turned on.
+// ValidateConfig checks values, secrets with their versions, and that no
+// setting comes with its switch configured off. A switch left unset may be on
+// in DSM, so the apply checks it.
 func (r *snmpResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var m snmpModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
@@ -176,50 +178,34 @@ func (r *snmpResource) ValidateConfig(ctx context.Context, req resource.Validate
 		{m.V3PrivacyPasswordWO, m.V3PrivacyPasswordWOVersion, "v3_privacy_password_wo"},
 	}
 	for _, p := range pairs {
-		switch {
-		case !p.secret.IsNull() && p.version.IsNull():
-			d.AddAttributeError(path.Root(p.name+"_version"), "Missing "+p.name+"_version",
-				"Set "+p.name+"_version together with "+p.name+", and change it whenever the value should be sent again.")
-		case p.secret.IsNull() && known(p.version):
-			d.AddAttributeError(path.Root(p.name+"_version"), p.name+"_version without "+p.name,
-				p.name+"_version only means something together with "+p.name+".")
+		kit.CheckSecretVersion(p.name, p.secret, p.version, d)
+	}
+
+	checkText := func(v types.String, name string, minLen int) {
+		if kit.Known(v) && (len(v.ValueString()) < minLen || !charset.MatchString(v.ValueString())) {
+			d.AddAttributeError(path.Root(name), "Invalid "+name,
+				fmt.Sprintf("%s has at least %d of these: letters, digits and the symbols ~`!@#$%%^&*()_-+=|/{[}];:<>,.?", name, minLen))
 		}
 	}
 
-	checkText := func(v types.String, name string, minLen, maxLen int, set bool) {
-		if !known(v) {
-			return
-		}
+	checkText(m.CommunityWO, "community_wo", 1)
+	checkText(m.V3Username, "v3_username", 1)
 
-		s := v.ValueString()
-		if n := len([]rune(s)); n < minLen || n > maxLen || (set && !charset.MatchString(s)) {
-			what := fmt.Sprintf("%d to %d characters", minLen, maxLen)
-			if set {
-				what += " of letters, digits and the symbols DSM accepts (" + "~`!@#$%^&*()_-+=|/{[}];:<>,.?" + ")"
-			}
+	// DSM acknowledges a shorter password, but SNMPv3 itself has no key for
+	// one (RFC 3414).
+	checkText(m.V3AuthPasswordWO, "v3_auth_password_wo", 8)
+	checkText(m.V3PrivacyPasswordWO, "v3_privacy_password_wo", 8)
 
-			d.AddAttributeError(path.Root(name), "Invalid "+name, "DSM accepts "+what+".")
-		}
-	}
+	kit.CheckOneOf(d, path.Root("v3_auth_protocol"), kit.StringPtr(m.V3AuthProtocol), dsmsnmp.AuthProtocols...)
+	kit.CheckOneOf(d, path.Root("v3_privacy_protocol"), kit.StringPtr(m.V3PrivacyProtocol), dsmsnmp.PrivacyProtocols...)
 
-	checkText(m.CommunityWO, "community_wo", 1, 64, true)
-	checkText(m.V3Username, "v3_username", 1, 64, true)
-	checkText(m.V3AuthPasswordWO, "v3_auth_password_wo", 8, 127, true)
-	checkText(m.V3PrivacyPasswordWO, "v3_privacy_password_wo", 8, 127, true)
-	checkText(m.SystemName, "system_name", 0, 255, false)
-	checkText(m.Location, "location", 0, 255, false)
-	checkText(m.Contact, "contact", 0, 255, false)
+	checkSwitches(m, d)
+}
 
-	oneOf := func(v types.String, name string, values []string) {
-		if known(v) && !slices.Contains(values, v.ValueString()) {
-			d.AddAttributeError(path.Root(name), "Invalid "+name, "DSM accepts "+strings.Join(values, " or ")+".")
-		}
-	}
-
-	oneOf(m.V3AuthProtocol, "v3_auth_protocol", dsmsnmp.AuthProtocols)
-	oneOf(m.V3PrivacyProtocol, "v3_privacy_protocol", dsmsnmp.PrivacyProtocols)
-
-	if known(m.Enabled) && m.Enabled.ValueBool() && isFalse(m.V1V2CEnabled) && isFalse(m.V3Enabled) {
+// checkSwitches refuses a setting configured with the switch it needs
+// configured off, and SNMP on with every protocol off.
+func checkSwitches(m snmpModel, d *diag.Diagnostics) {
+	if isTrue(m.Enabled) && isFalse(m.V1V2CEnabled) && isFalse(m.V3Enabled) {
 		d.AddAttributeError(path.Root("enabled"), "SNMP needs a protocol", "With enabled = true, turn on v1v2c_enabled, v3_enabled or both.")
 	}
 
@@ -230,61 +216,83 @@ func (r *snmpResource) ValidateConfig(ctx context.Context, req resource.Validate
 			v    types.Bool
 			name string
 		}{{m.V1V2CEnabled, "v1v2c_enabled"}, {m.V3Enabled, "v3_enabled"}} {
-			if known(p.v) && p.v.ValueBool() {
+			if isTrue(p.v) {
 				d.AddAttributeError(path.Root(p.name), p.name+" needs enabled = true",
 					"DSM turns "+p.name+" off while SNMP is off, so configure enabled = true with it, or set it to false.")
 			}
 		}
 	}
 
-	needs := func(on types.Bool, onName string, attrs map[string]bool) {
-		if on.IsUnknown() || !notTrue(on) {
+	needs := func(on types.Bool, onName, why string, attrs map[string]bool) {
+		if !isFalse(on) {
 			return
 		}
 
 		for _, name := range slices.Sorted(maps.Keys(attrs)) {
 			if attrs[name] {
 				d.AddAttributeError(path.Root(name), name+" needs "+onName+" = true",
-					"DSM keeps "+name+" only while "+onName+" is true, so configure "+onName+" = true with it.")
+					why+", so configure "+onName+" = true with "+name+", or leave it unset.")
 			}
 		}
 	}
 
-	needs(m.Enabled, "enabled", map[string]bool{
+	needs(m.Enabled, "enabled", "DSM ignores the system name, location and contact while SNMP is off", map[string]bool{
 		"system_name": !m.SystemName.IsNull(), "location": !m.Location.IsNull(), "contact": !m.Contact.IsNull(),
 	})
-	needs(m.V1V2CEnabled, "v1v2c_enabled", map[string]bool{"community_wo": !m.CommunityWO.IsNull()})
-	needs(m.V3Enabled, "v3_enabled", map[string]bool{
+	needs(m.V1V2CEnabled, "v1v2c_enabled", "The provider sends the community only while v1/v2c is on",
+		map[string]bool{"community_wo": !m.CommunityWO.IsNull()})
+	needs(m.V3Enabled, "v3_enabled", "The provider sends the SNMPv3 settings only while SNMPv3 is on", map[string]bool{
 		"v3_username": !m.V3Username.IsNull(), "v3_auth_protocol": !m.V3AuthProtocol.IsNull(),
 		"v3_auth_password_wo": !m.V3AuthPasswordWO.IsNull(), "v3_privacy_enabled": !m.V3PrivacyEnabled.IsNull(),
 	})
-	needs(m.V3PrivacyEnabled, "v3_privacy_enabled", map[string]bool{
+	needs(m.V3PrivacyEnabled, "v3_privacy_enabled", "The provider sends the privacy settings only while privacy is on", map[string]bool{
 		"v3_privacy_protocol": !m.V3PrivacyProtocol.IsNull(), "v3_privacy_password_wo": !m.V3PrivacyPasswordWO.IsNull(),
 	})
 }
 
-// ModifyPlan plans what DSM does to the protocol switches the configuration
-// leaves unset: turning SNMP off turns v1/v2c and SNMPv3 off too.
+// ModifyPlan plans what DSM does to the settings the configuration leaves
+// unset when a switch changes: turning SNMP off turns v1/v2c and SNMPv3 off
+// too, and turning SNMPv3 on makes DSM show its protocol and privacy settings,
+// which it leaves out until SNMPv3 has been configured once.
 func (r *snmpResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
 
-	var config, plan snmpModel
+	var config, plan, state snmpModel
 
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || !isFalse(plan.Enabled) {
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if config.V1V2CEnabled.IsNull() {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("v1v2c_enabled"), types.BoolValue(false))...)
+	set := func(name string, configured value, planned any) {
+		if configured.IsNull() {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(name), planned)...)
+		}
 	}
 
-	if config.V3Enabled.IsNull() {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("v3_enabled"), types.BoolValue(false))...)
+	if isFalse(plan.Enabled) {
+		set("v1v2c_enabled", config.V1V2CEnabled, types.BoolValue(false))
+		set("v3_enabled", config.V3Enabled, types.BoolValue(false))
 	}
+
+	// A switch not known yet may turn SNMP off.
+	if plan.Enabled.IsUnknown() {
+		set("v1v2c_enabled", config.V1V2CEnabled, types.BoolUnknown())
+		set("v3_enabled", config.V3Enabled, types.BoolUnknown())
+	}
+
+	// A switch not known yet may turn SNMPv3 on.
+	if config.V3Enabled.IsNull() || isFalse(plan.V3Enabled) || isTrue(state.V3Enabled) {
+		return
+	}
+
+	set("v3_auth_protocol", config.V3AuthProtocol, types.StringUnknown())
+	set("v3_privacy_enabled", config.V3PrivacyEnabled, types.BoolUnknown())
+	set("v3_privacy_protocol", config.V3PrivacyProtocol, types.StringUnknown())
 }
 
 // toState writes what DSM shows into m, leaving the secrets' versions to the
@@ -306,173 +314,254 @@ func toState(m *snmpModel, s dsmsnmp.Settings) {
 	m.V3PrivacyPasswordWO = types.StringNull()
 }
 
+// boolOr is the configured value, or DSM's when the configuration leaves it
+// unset.
 func boolOr(v types.Bool, have *bool) bool {
-	if known(v) {
+	if kit.Known(v) {
 		return v.ValueBool()
 	}
 
 	return have != nil && *have
 }
 
-func strPtr(v types.String) *string {
-	if !known(v) {
+// savedVersion is the version of a secret state holds after an apply: the
+// configured one, except that a new version is kept out until DSM took the
+// secret, so the next apply sends it again.
+func savedVersion(config, prior types.Int64, taken bool) types.Int64 {
+	if kit.SecretRotates(config, prior) && !taken {
+		return prior
+	}
+
+	return config
+}
+
+// buildWrite builds the write that makes DSM show config, and reports false
+// when nothing differs and no secret is due. A configured setting is sent,
+// already what DSM shows, or refused with an error: none is left out silently.
+func buildWrite(config, prior snmpModel, cur dsmsnmp.Settings) (dsmsnmp.Write, bool, error) {
+	var w dsmsnmp.Write
+
+	for _, part := range []func(w *dsmsnmp.Write, config, prior snmpModel, cur dsmsnmp.Settings) error{
+		switchesWrite, descriptionWrite, communityWrite, v3Write, privacyWrite,
+	} {
+		if err := part(&w, config, prior, cur); err != nil {
+			return dsmsnmp.Write{}, false, err
+		}
+	}
+
+	return w, changes(w, cur), nil
+}
+
+// changes reports whether w carries a secret or a value DSM does not show.
+func changes(w dsmsnmp.Write, cur dsmsnmp.Settings) bool {
+	return carriesSecret(w) ||
+		kit.Differs(&w.Enabled, cur.Enabled) || kit.Differs(&w.V1V2CEnabled, cur.V1V2CEnabled) || kit.Differs(&w.V3Enabled, cur.V3Enabled) ||
+		kit.Differs(w.V3User, cur.V3User) || kit.Differs(w.V3AuthProtocol, cur.V3AuthProtocol) ||
+		kit.Differs(w.V3Privacy, cur.V3Privacy) || kit.Differs(w.V3PrivacyType, cur.V3PrivacyType) ||
+		kit.Differs(w.SystemName, cur.SystemName) || kit.Differs(w.Location, cur.Location) || kit.Differs(w.Contact, cur.Contact)
+}
+
+func carriesSecret(w dsmsnmp.Write) bool {
+	return !w.Community.IsZero() || !w.V3AuthPassword.IsZero() || !w.V3PrivacyPassword.IsZero()
+}
+
+// needsSwitch refuses the settings due to change while their switch is off
+// after the write, since the write leaves them out.
+func needsSwitch(name string, due map[string]bool) error {
+	for _, attribute := range slices.Sorted(maps.Keys(due)) {
+		if due[attribute] {
+			return kit.Problemf("%s needs %s = true: without it the switch is off, and the setting is not sent. "+
+				"Configure %s = true, or leave %s unset", attribute, name, name, attribute)
+		}
+	}
+
+	return nil
+}
+
+// switchesWrite sets the three switches, which every write carries. DSM turns
+// both protocols off with SNMP.
+func switchesWrite(w *dsmsnmp.Write, config, _ snmpModel, cur dsmsnmp.Settings) error {
+	w.Enabled = boolOr(config.Enabled, cur.Enabled)
+
+	if !w.Enabled {
+		if isTrue(config.V1V2CEnabled) || isTrue(config.V3Enabled) {
+			return kit.Problemf("SNMP is off in DSM, which turns v1/v2c and SNMPv3 off with it: configure enabled = true to turn a protocol on")
+		}
+
 		return nil
 	}
 
-	s := v.ValueString()
+	w.V1V2CEnabled = boolOr(config.V1V2CEnabled, cur.V1V2CEnabled)
+	w.V3Enabled = boolOr(config.V3Enabled, cur.V3Enabled)
 
-	return &s
+	if !w.V1V2CEnabled && !w.V3Enabled {
+		return kit.Problemf("SNMP cannot be on with neither v1/v2c nor SNMPv3: configure v1v2c_enabled or v3_enabled as true")
+	}
+
+	return nil
 }
 
-func boolPtr(v types.Bool) *bool {
-	if !known(v) {
+// descriptionWrite adds the system name, location and contact.
+func descriptionWrite(w *dsmsnmp.Write, config, _ snmpModel, cur dsmsnmp.Settings) error {
+	name, location, contact := config.SystemName.ValueStringPointer(), config.Location.ValueStringPointer(), config.Contact.ValueStringPointer()
+
+	if !w.Enabled {
+		if kit.Differs(name, cur.SystemName) || kit.Differs(location, cur.Location) || kit.Differs(contact, cur.Contact) {
+			return kit.Problemf("DSM keeps the SNMP system name, location and contact only while SNMP is on: configure enabled = true")
+		}
+
 		return nil
 	}
 
-	b := v.ValueBool()
+	w.SystemName, w.Location, w.Contact = name, location, contact
 
-	return &b
+	return nil
 }
 
-func differs(want, have *string) bool { return want != nil && (have == nil || *have != *want) }
+// communityWrite adds the community when its version changes, and when v1/v2c
+// turns on while DSM holds none.
+func communityWrite(w *dsmsnmp.Write, config, prior snmpModel, cur dsmsnmp.Settings) error {
+	due := kit.SecretRotates(config.CommunityWOVersion, prior.CommunityWOVersion)
 
-func differsBool(want, have *bool) bool { return want != nil && (have == nil || *have != *want) }
+	if !w.V1V2CEnabled {
+		return needsSwitch("v1v2c_enabled", map[string]bool{"community_wo": due})
+	}
 
-// versionChanged reports whether the configured version of a secret differs
-// from the one in state, so the secret is sent.
-func versionChanged(config, state types.Int64) bool {
-	return known(config) && (!known(state) || config.ValueInt64() != state.ValueInt64())
+	if !due && (cur.V1V2COn() || cur.HasCommunity) {
+		return nil
+	}
+
+	if config.CommunityWO.IsNull() {
+		return kit.Problemf("DSM holds no SNMP community: set community_wo and community_wo_version to turn v1/v2c on")
+	}
+
+	w.Community = client.NewSecret(config.CommunityWO.ValueString())
+
+	return nil
 }
 
-// plan builds the write that makes DSM show config, and false when nothing
-// differs. The SNMPv3 password and the privacy password are sent when their
-// versions change and when DSM needs them to turn SNMPv3 or privacy on; the
-// community when its version changes and when v1/v2c is turned on while DSM
-// holds none.
-func plan(config, prior snmpModel, cur dsmsnmp.Settings) (dsmsnmp.Write, bool, error) {
-	w := dsmsnmp.Write{
-		Enabled:      boolOr(config.Enabled, cur.Enabled),
-		V1V2CEnabled: boolOr(config.V1V2CEnabled, cur.V1V2CEnabled),
-		V3Enabled:    boolOr(config.V3Enabled, cur.V3Enabled),
+// v3Write adds the SNMPv3 user, protocol and password. The password is sent
+// when its version changes and, when configured, whenever SNMPv3 turns on. It
+// is asked for only while DSM holds no SNMPv3 user: DSM keeps the password with
+// the user, and answers CodeInvalid if it holds none.
+func v3Write(w *dsmsnmp.Write, config, prior snmpModel, cur dsmsnmp.Settings) error {
+	user, protocol := config.V3Username.ValueStringPointer(), config.V3AuthProtocol.ValueStringPointer()
+	due := kit.SecretRotates(config.V3AuthPasswordWOVersion, prior.V3AuthPasswordWOVersion)
+
+	if !w.V3Enabled {
+		return needsSwitch("v3_enabled", map[string]bool{
+			"v3_username": kit.Differs(user, cur.V3User), "v3_auth_protocol": kit.Differs(protocol, cur.V3AuthProtocol), "v3_auth_password_wo": due,
+			"v3_privacy_enabled":     kit.Differs(config.V3PrivacyEnabled.ValueBoolPointer(), cur.V3Privacy),
+			"v3_privacy_protocol":    kit.Differs(config.V3PrivacyProtocol.ValueStringPointer(), cur.V3PrivacyType),
+			"v3_privacy_password_wo": kit.SecretRotates(config.V3PrivacyPasswordWOVersion, prior.V3PrivacyPasswordWOVersion),
+		})
 	}
 
-	if w.Enabled && !w.V1V2CEnabled && !w.V3Enabled {
-		return w, false, kit.Problemf("SNMP cannot be on with neither v1/v2c nor SNMPv3: configure v1v2c_enabled or v3_enabled as true")
-	}
+	w.V3User, w.V3AuthProtocol = user, protocol
 
-	if !w.Enabled && (isTrue(config.V1V2CEnabled) || isTrue(config.V3Enabled)) {
-		return w, false, kit.Problemf("SNMP is off in DSM, which turns v1/v2c and SNMPv3 off with it: configure enabled = true to turn a protocol on")
-	}
-
-	if !w.Enabled && (differs(strPtr(config.SystemName), cur.SystemName) || differs(strPtr(config.Location), cur.Location) ||
-		differs(strPtr(config.Contact), cur.Contact)) {
-		return w, false, kit.Problemf("DSM keeps the SNMP system name, location and contact only while SNMP is on: configure enabled = true")
-	}
-
-	changed := w.Enabled != cur.On() || w.V1V2CEnabled != (cur.V1V2CEnabled != nil && *cur.V1V2CEnabled) ||
-		w.V3Enabled != (cur.V3Enabled != nil && *cur.V3Enabled)
-
-	v1v2On, v3On := w.Enabled && w.V1V2CEnabled, w.Enabled && w.V3Enabled
-
-	if versionChanged(config.CommunityWOVersion, prior.CommunityWOVersion) || (v1v2On && !cur.V1V2COn() && !cur.HasCommunity) {
-		if config.CommunityWO.IsNull() {
-			return w, false, kit.Problemf("DSM holds no SNMP community: set community_wo and community_wo_version to turn v1/v2c on")
+	if !cur.V3On() {
+		if config.V3AuthPasswordWO.IsNull() && (cur.V3User == nil || *cur.V3User == "") {
+			return kit.Problemf("turning SNMPv3 on needs its password: set v3_auth_password_wo and v3_auth_password_wo_version")
 		}
 
-		w.Community = client.NewSecret(config.CommunityWO.ValueString())
-		changed = true
-	}
-
-	if v3On {
-		w.V3User, w.V3AuthProtocol = strPtr(config.V3Username), strPtr(config.V3AuthProtocol)
-		changed = changed || differs(w.V3User, cur.V3User) || differs(w.V3AuthProtocol, cur.V3AuthProtocol)
-
-		turningOn := !cur.V3On()
-		if versionChanged(config.V3AuthPasswordWOVersion, prior.V3AuthPasswordWOVersion) || turningOn {
-			if config.V3AuthPasswordWO.IsNull() {
-				return w, false, kit.Problemf("turning SNMPv3 on needs its password: set v3_auth_password_wo and v3_auth_password_wo_version")
-			}
-
-			w.V3AuthPassword = client.NewSecret(config.V3AuthPasswordWO.ValueString())
-			changed = true
+		// DSM wants the user and protocol with the password.
+		if w.V3User == nil {
+			w.V3User = cur.V3User
 		}
 
-		if turningOn {
-			// DSM wants the user and protocol with the password.
-			if w.V3User == nil {
-				w.V3User = cur.V3User
-			}
-
-			if w.V3AuthProtocol == nil {
-				w.V3AuthProtocol = cur.V3AuthProtocol
-			}
-
-			if w.V3User == nil || *w.V3User == "" {
-				return w, false, kit.Problemf("turning SNMPv3 on needs its user name: set v3_username")
-			}
+		if w.V3AuthProtocol == nil {
+			w.V3AuthProtocol = cur.V3AuthProtocol
 		}
 
-		w.V3Privacy = boolPtr(config.V3PrivacyEnabled)
-		privacyOn := boolOr(config.V3PrivacyEnabled, cur.V3Privacy)
-		changed = changed || differsBool(w.V3Privacy, cur.V3Privacy)
-
-		if privacyOn {
-			w.V3PrivacyType = strPtr(config.V3PrivacyProtocol)
-			changed = changed || differs(w.V3PrivacyType, cur.V3PrivacyType)
-
-			if versionChanged(config.V3PrivacyPasswordWOVersion, prior.V3PrivacyPasswordWOVersion) || !cur.PrivacyOn() {
-				if config.V3PrivacyPasswordWO.IsNull() {
-					return w, false, kit.Problemf("turning SNMPv3 privacy on needs its password: set v3_privacy_password_wo and v3_privacy_password_wo_version")
-				}
-
-				w.V3PrivacyPassword = client.NewSecret(config.V3PrivacyPasswordWO.ValueString())
-				changed = true
-
-				if w.V3PrivacyType == nil {
-					w.V3PrivacyType = cur.V3PrivacyType
-				}
-
-				if w.V3PrivacyType == nil {
-					return w, false, kit.Problemf("turning SNMPv3 privacy on needs its protocol: set v3_privacy_protocol")
-				}
-			}
+		if w.V3User == nil || *w.V3User == "" {
+			return kit.Problemf("turning SNMPv3 on needs its user name: set v3_username")
 		}
+
+		due = !config.V3AuthPasswordWO.IsNull()
 	}
 
-	if w.Enabled {
-		w.SystemName, w.Location, w.Contact = strPtr(config.SystemName), strPtr(config.Location), strPtr(config.Contact)
-		changed = changed || differs(w.SystemName, cur.SystemName) || differs(w.Location, cur.Location) || differs(w.Contact, cur.Contact)
+	if due {
+		w.V3AuthPassword = client.NewSecret(config.V3AuthPasswordWO.ValueString())
 	}
 
-	return w, changed, nil
+	return nil
+}
+
+// privacyWrite adds the SNMPv3 encryption settings. The password is sent when
+// its version changes and, when configured, whenever privacy turns on. Only a
+// configuration that turns privacy on itself has to bring the password: with
+// v3_privacy_enabled unset, DSM may turn on privacy it still holds, password
+// included.
+func privacyWrite(w *dsmsnmp.Write, config, prior snmpModel, cur dsmsnmp.Settings) error {
+	if !w.V3Enabled {
+		return nil
+	}
+
+	protocol := config.V3PrivacyProtocol.ValueStringPointer()
+	due := kit.SecretRotates(config.V3PrivacyPasswordWOVersion, prior.V3PrivacyPasswordWOVersion)
+	w.V3Privacy = config.V3PrivacyEnabled.ValueBoolPointer()
+
+	if !boolOr(config.V3PrivacyEnabled, cur.V3Privacy) {
+		return needsSwitch("v3_privacy_enabled", map[string]bool{
+			"v3_privacy_protocol": kit.Differs(protocol, cur.V3PrivacyType), "v3_privacy_password_wo": due,
+		})
+	}
+
+	w.V3PrivacyType = protocol
+
+	if !cur.PrivacyOn() {
+		if config.V3PrivacyPasswordWO.IsNull() && isTrue(config.V3PrivacyEnabled) {
+			return kit.Problemf("turning SNMPv3 privacy on needs its password: set v3_privacy_password_wo and v3_privacy_password_wo_version")
+		}
+
+		due = !config.V3PrivacyPasswordWO.IsNull()
+	}
+
+	if !due {
+		return nil
+	}
+
+	w.V3PrivacyPassword = client.NewSecret(config.V3PrivacyPasswordWO.ValueString())
+
+	if w.V3PrivacyType == nil {
+		w.V3PrivacyType = cur.V3PrivacyType
+	}
+
+	if w.V3PrivacyType == nil {
+		return kit.Problemf("turning SNMPv3 privacy on needs its protocol: set v3_privacy_protocol")
+	}
+
+	return nil
 }
 
 // shows reports whether DSM shows every configured setting.
 func shows(config snmpModel, s dsmsnmp.Settings) bool {
-	switch {
-	case differsBool(boolPtr(config.Enabled), s.Enabled), differsBool(boolPtr(config.V1V2CEnabled), s.V1V2CEnabled),
-		differsBool(boolPtr(config.V3Enabled), s.V3Enabled):
-		return false
+	return !kit.Differs(config.Enabled.ValueBoolPointer(), s.Enabled) &&
+		!kit.Differs(config.V1V2CEnabled.ValueBoolPointer(), s.V1V2CEnabled) &&
+		!kit.Differs(config.V3Enabled.ValueBoolPointer(), s.V3Enabled) &&
+		!kit.Differs(config.V3Username.ValueStringPointer(), s.V3User) &&
+		!kit.Differs(config.V3AuthProtocol.ValueStringPointer(), s.V3AuthProtocol) &&
+		!kit.Differs(config.V3PrivacyEnabled.ValueBoolPointer(), s.V3Privacy) &&
+		!kit.Differs(config.V3PrivacyProtocol.ValueStringPointer(), s.V3PrivacyType) &&
+		!kit.Differs(config.SystemName.ValueStringPointer(), s.SystemName) &&
+		!kit.Differs(config.Location.ValueStringPointer(), s.Location) &&
+		!kit.Differs(config.Contact.ValueStringPointer(), s.Contact)
+}
+
+// addUnconfirmed reports secrets whose new version is not saved, because the
+// write that carried them failed with err.
+func addUnconfirmed(diags *diag.Diagnostics, names string, err error) {
+	if client.OutcomeUnknown(err) {
+		diags.AddError("SNMP secret not confirmed",
+			"The write that carried "+names+" ended with an error that does not say whether DSM acted on it, and the provider does not "+
+				"read secrets back, so it cannot tell whether DSM took the new value. The new version was not saved: the next apply sends it again.")
+
+		return
 	}
 
-	if s.On() {
-		if differs(strPtr(config.SystemName), s.SystemName) || differs(strPtr(config.Location), s.Location) || differs(strPtr(config.Contact), s.Contact) {
-			return false
-		}
-	}
-
-	if s.V3On() {
-		if differs(strPtr(config.V3Username), s.V3User) || differs(strPtr(config.V3AuthProtocol), s.V3AuthProtocol) ||
-			differsBool(boolPtr(config.V3PrivacyEnabled), s.V3Privacy) {
-			return false
-		}
-
-		if s.PrivacyOn() && differs(strPtr(config.V3PrivacyProtocol), s.V3PrivacyType) {
-			return false
-		}
-	}
-
-	return true
+	diags.AddError("SNMP secret not changed",
+		"DSM did not act on the write that carried "+names+", so it keeps the value it had. The new version was not saved: "+
+			"the next apply sends it again.")
 }
 
 func (r *snmpResource) apply(ctx context.Context, config, prior snmpModel, state *tfsdk.State, identity *tfsdk.ResourceIdentity, diags *diag.Diagnostics) {
@@ -480,7 +569,6 @@ func (r *snmpResource) apply(ctx context.Context, config, prior snmpModel, state
 
 	var (
 		sent     dsmsnmp.Write
-		wrote    bool
 		writeErr error
 	)
 
@@ -490,22 +578,24 @@ func (r *snmpResource) apply(ctx context.Context, config, prior snmpModel, state
 		Lock:   func() func() { return dsm.Serialize(c, group) },
 		Read:   func(ctx context.Context) (dsmsnmp.Settings, error) { return dsmsnmp.Get(ctx, c) },
 		Write: func(ctx context.Context, cur dsmsnmp.Settings) (bool, error) {
-			w, changed, err := plan(config, prior, cur)
-			if err != nil {
-				kit.AddError(diags, "Planning the DSM SNMP settings", err)
-				return false, nil
+			w, changed, err := buildWrite(config, prior, cur)
+			if err != nil || !changed {
+				return false, err
 			}
 
-			if !changed {
-				return false, nil
-			}
-
-			sent, wrote = w, true
-			writeErr = dsmsnmp.Set(ctx, c, w)
+			sent, writeErr = w, dsmsnmp.Set(ctx, c, w)
 
 			return true, writeErr
 		},
-		Shows: func(s dsmsnmp.Settings) bool { return shows(config, s) },
+		Shows: func(s dsmsnmp.Settings) bool {
+			// Reading back cannot show a secret, so a write that carried one
+			// and that DSM did not act on never took effect.
+			if writeErr != nil && carriesSecret(sent) && !client.OutcomeUnknown(writeErr) {
+				return false
+			}
+
+			return shows(config, s)
+		},
 	})
 	if !ok {
 		return
@@ -514,36 +604,33 @@ func (r *snmpResource) apply(ctx context.Context, config, prior snmpModel, state
 	m := prior
 	toState(&m, s)
 
-	// A secret's new version enters state only when the write that carried
-	// it returned no error: DSM never shows a secret, so reading DSM back
-	// cannot confirm it, and the read-back may have turned a failed write into
-	// a warning. Otherwise the prior version stays, so the next apply sends
-	// the secret again.
+	// The provider does not read secrets back, and the read-back may have
+	// turned a failed write into a warning, so only a write that returned no
+	// error confirms the secrets it carried.
 	secrets := []struct {
-		carried       bool
 		name          string
-		state, config *types.Int64
+		carried       client.Secret
+		config, prior types.Int64
+		saved         *types.Int64
 	}{
-		{!sent.Community.IsZero(), "community_wo", &m.CommunityWOVersion, &config.CommunityWOVersion},
-		{!sent.V3AuthPassword.IsZero(), "v3_auth_password_wo", &m.V3AuthPasswordWOVersion, &config.V3AuthPasswordWOVersion},
-		{!sent.V3PrivacyPassword.IsZero(), "v3_privacy_password_wo", &m.V3PrivacyPasswordWOVersion, &config.V3PrivacyPasswordWOVersion},
+		{"community_wo", sent.Community, config.CommunityWOVersion, prior.CommunityWOVersion, &m.CommunityWOVersion},
+		{"v3_auth_password_wo", sent.V3AuthPassword, config.V3AuthPasswordWOVersion, prior.V3AuthPasswordWOVersion, &m.V3AuthPasswordWOVersion},
+		{"v3_privacy_password_wo", sent.V3PrivacyPassword, config.V3PrivacyPasswordWOVersion, prior.V3PrivacyPasswordWOVersion, &m.V3PrivacyPasswordWOVersion},
 	}
 
 	var unconfirmed []string
 
 	for _, sec := range secrets {
-		switch {
-		case wrote && sec.carried && writeErr != nil:
+		taken := !sec.carried.IsZero() && writeErr == nil
+		*sec.saved = savedVersion(sec.config, sec.prior, taken)
+
+		if kit.SecretRotates(sec.config, sec.prior) && !taken {
 			unconfirmed = append(unconfirmed, sec.name)
-		case wrote && sec.carried, !diags.HasError():
-			*sec.state = *sec.config
 		}
 	}
 
 	if len(unconfirmed) > 0 {
-		diags.AddError("SNMP secret not confirmed",
-			"DSM answered the write that carried "+strings.Join(unconfirmed, " and ")+" with an error, and DSM never shows a secret, so "+
-				"the provider cannot tell whether DSM took it. Its new version was not saved: the next apply sends it again.")
+		addUnconfirmed(diags, strings.Join(unconfirmed, " and "), writeErr)
 	}
 
 	diags.Append(state.Set(ctx, &m)...)

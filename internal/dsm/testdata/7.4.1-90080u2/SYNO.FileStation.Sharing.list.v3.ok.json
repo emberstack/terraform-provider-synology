@@ -34,7 +34,9 @@
             "string"
           ],
           "protect_type": "string",
-          "protect_users": [],
+          "protect_users": [
+            "string"
+          ],
           "qrcode": "string",
           "request_info": "string",
           "request_name": "string",

@@ -3,12 +3,12 @@
 page_title: "synology_container_network Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A Docker bridge network of Container Manager (Container Manager > Network), for compose projects to use as an external network. Only containers changes in place; every other change replaces the network. Creating refuses a network that already exists, compose-made ones included (import it instead). Deleting, and so replacing, refuses while containers the resource does not manage are connected (those attached_containers lists and containers does not): stop or delete their projects first. Macvlan networks are not offered, because Container Manager cannot create them or read their parent interface back; declare them in a compose project instead. A subnet that overlaps the network of one of DSM's own interfaces captures the replies to it and cuts access to DSM, so creating refuses one, at plan time when the subnet is known; the provider cannot see the networks you reach DSM from through a router or VPN, so keep the subnet clear of those too.
+  A Docker bridge network of Container Manager (Container Manager > Network), for compose projects to use as an external network. Only containers changes in place; every other change replaces the network. Creating refuses a network that already exists, compose-made ones included (import it instead). Deleting, and so replacing, refuses while containers the resource does not manage are connected (those attached_containers lists and containers does not): stop or delete their projects first. Macvlan networks are not offered, because Container Manager cannot create them or read their parent interface back; declare them in a compose project instead. Docker routes the network's subnet into the bridge on DSM, so keep it clear of the networks you reach DSM from: DSM's replies to an overlapping one no longer arrive.
 ---
 
 # synology_container_network (Resource)
 
-A Docker bridge network of Container Manager (Container Manager > Network), for compose projects to use as an `external` network. Only `containers` changes in place; every other change replaces the network. Creating refuses a network that already exists, compose-made ones included (import it instead). Deleting, and so replacing, refuses while containers the resource does not manage are connected (those `attached_containers` lists and `containers` does not): stop or delete their projects first. Macvlan networks are not offered, because Container Manager cannot create them or read their parent interface back; declare them in a compose project instead. A subnet that overlaps the network of one of DSM's own interfaces captures the replies to it and cuts access to DSM, so creating refuses one, at plan time when the subnet is known; the provider cannot see the networks you reach DSM from through a router or VPN, so keep the subnet clear of those too.
+A Docker bridge network of Container Manager (Container Manager > Network), for compose projects to use as an `external` network. Only `containers` changes in place; every other change replaces the network. Creating refuses a network that already exists, compose-made ones included (import it instead). Deleting, and so replacing, refuses while containers the resource does not manage are connected (those `attached_containers` lists and `containers` does not): stop or delete their projects first. Macvlan networks are not offered, because Container Manager cannot create them or read their parent interface back; declare them in a compose project instead. Docker routes the network's subnet into the bridge on DSM, so keep it clear of the networks you reach DSM from: DSM's replies to an overlapping one no longer arrive.
 
 ## Example Usage
 
@@ -57,15 +57,15 @@ resource "synology_container_network" "monitoring" {
 
 ### Required
 
-- `name` (String) Network name: letters, digits, `_`, `.` and `-`, starting with a letter or digit. `bridge`, `host` and `none` are Docker's own. Changing it replaces the network.
+- `name` (String) Network name: letters, digits, `_`, `.` and `-`, starting with a letter or digit. Changing it replaces the network.
 
 ### Optional
 
 - `containers` (Set of String) Names of the containers the resource connects to the network. Set, it is the complete list: the provider connects and disconnects containers to match. A container connected elsewhere, such as by a compose project that uses the network, is never added to it: the plan shows it leaving `attached_containers`, and only the apply of that plan disconnects it. Unset, membership is not managed: leave it unset for a network compose projects use as `external`. The containers must exist.
-- `enable_ipv6` (Boolean) Whether the network has IPv6; then set `ipv6_subnet` and `ipv6_gateway`. Defaults to false. Changing it replaces the network.
+- `enable_ipv6` (Boolean) Whether the network has IPv6; then set `ipv6_subnet`. Defaults to false. Changing it replaces the network.
 - `gateway` (String) IPv4 gateway inside `subnet`, such as `198.51.100.1`; set it together with `subnet`. Changing it replaces the network.
 - `ip_range` (String) The part of `subnet` Docker hands addresses out of, in CIDR notation, such as `198.51.100.128/25`. Unset, the whole subnet. Changing it replaces the network.
-- `ipv6_gateway` (String) IPv6 gateway inside `ipv6_subnet`, such as `2001:db8:1::1`. Required with `enable_ipv6`. Changing it replaces the network.
+- `ipv6_gateway` (String) IPv6 gateway inside `ipv6_subnet`, such as `2001:db8:1::1`. Unset, DSM lists none. Changing it replaces the network.
 - `ipv6_ip_range` (String) The part of `ipv6_subnet` Docker hands addresses out of. Unset, the whole subnet. Changing it replaces the network.
 - `ipv6_subnet` (String) IPv6 subnet in CIDR notation, such as `2001:db8:1::/64`. Required with `enable_ipv6`. Changing it replaces the network.
 - `subnet` (String) IPv4 subnet in CIDR notation, such as `198.51.100.0/24`; set it together with `gateway`. Unset, Docker picks a free subnet, shown here after create. Changing it replaces the network.

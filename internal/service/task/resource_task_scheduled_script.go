@@ -18,17 +18,24 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/emberstack/terraform-provider-synology/internal/client"
+	"github.com/emberstack/terraform-provider-synology/internal/dsm"
 	dsmtask "github.com/emberstack/terraform-provider-synology/internal/dsm/task"
 	"github.com/emberstack/terraform-provider-synology/internal/kit"
 )
 
 const scheduledKind = "scheduled task"
 
+// scheduledCreateLock is the dsm.Serialize key held from the list before a
+// create to its outcome. DSM makes a second task of a taken name, so only that
+// list refuses the name, and Terraform creates resources in parallel: without
+// the lock, two resources of one name could both pass the check, and a create
+// whose answer was lost could take the other one's task for its own.
+const scheduledCreateLock = "scheduled-task-create"
+
 var (
 	_ resource.ResourceWithConfigure      = (*taskScheduledScriptResource)(nil)
 	_ resource.ResourceWithImportState    = (*taskScheduledScriptResource)(nil)
 	_ resource.ResourceWithIdentity       = (*taskScheduledScriptResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*taskScheduledScriptResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*taskScheduledScriptResource)(nil)
 )
 
@@ -87,15 +94,13 @@ func (r *taskScheduledScriptResource) Schema(_ context.Context, _ resource.Schem
 		"schedule":     scheduleAttribute(),
 		"notification": notificationAttribute(),
 	}
-	scriptAttributes(attrs)
-	attrs["script"] = withNote(attrs["script"], " DSM stores a `%` in it unchanged. The 8192-byte limit is there because DSM "+
-		"acknowledged a 20000-character script and then lost the task.")
+	scriptAttributes(attrs, "DSM stores a `%` in it unchanged. At most 8192 bytes: DSM acknowledges a longer script and then "+
+		"loses it, or the whole task.")
 
 	resp.Schema = schema.Schema{
 		Description: "A scheduled task that runs a user-defined script (Control Panel > Task Scheduler > Create > Scheduled Task > " +
-			"User-defined script). Creating, changing and running such a task needs `allow_script_tasks` in the provider " +
-			"configuration, and a task owned by `root` also `allow_root_tasks`. The task is bound to DSM's id: a task deleted in DSM " +
-			"is created again. DSM gives a new task the id of a deleted one, so a task under the id with another name or of another " +
+			"User-defined script). The task is bound to DSM's id: a task deleted in DSM is created again. DSM gives a new " +
+			"task the id of a deleted one, so a task under the id with another name or of another " +
 			"kind, a task renamed in DSM included, is refused as replaced outside Terraform and never changed or deleted: a task " +
 			"renamed in DSM must be renamed back. After a rename by Terraform that DSM did not confirm, the next refresh takes the " +
 			"name DSM shows. Destroying deletes the task; it holds no data.",
@@ -128,35 +133,13 @@ func (r *taskScheduledScriptResource) ValidateConfig(ctx context.Context, req re
 	}
 
 	resp.Diagnostics.Append(checkScript(config.Script, config.ScriptWO, config.ScriptWOVersion)...)
+	resp.Diagnostics.Append(checkScriptLength(config.Script, config.ScriptWO)...)
 	resp.Diagnostics.Append(checkSchedule(ctx, config.Schedule)...)
 	resp.Diagnostics.Append(checkNotification(ctx, config.Notification)...)
 	resp.Diagnostics.Append(checkOwner(config.Owner)...)
 
-	if !config.Name.IsNull() && !config.Name.IsUnknown() && strings.TrimSpace(config.Name.ValueString()) == "" {
+	if kit.Known(config.Name) && strings.TrimSpace(config.Name.ValueString()) == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid task name", "A task name must not be empty.")
-	}
-}
-
-func (r *taskScheduledScriptResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
-		return
-	}
-
-	var plan, state taskScheduledScriptResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if !req.State.Raw.IsNull() {
-		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	}
-
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	root := dsmtask.IsRoot(plan.Owner.ValueString()) || dsmtask.IsRoot(state.Owner.ValueString())
-	resp.Diagnostics.Append(gate(r.data, "This scheduled task", root)...)
-
-	if dsmtask.IsRoot(plan.Owner.ValueString()) {
-		rootWarning(&resp.Diagnostics, plan.Name.ValueString())
 	}
 }
 
@@ -179,42 +162,127 @@ func (r *taskScheduledScriptResource) spec(ctx context.Context, plan taskSchedul
 	}, diags
 }
 
-// shows reports whether DSM's task is what spec wrote.
-func shows(got dsmtask.Scheduled, spec dsmtask.ScheduledSpec) bool {
-	if got.Name != spec.Name || got.Owner != spec.Owner || got.Enabled != spec.Enabled || got.Type != dsmtask.TypeScript ||
-		got.Schedule == nil || !got.Schedule.Equal(spec.Schedule) || got.Script == nil || *got.Script != spec.Script {
-		return false
-	}
-
-	notify := got.Notify != nil && *got.Notify
-	if notify != spec.Notify {
-		return false
-	}
-
-	return !notify || (got.NotifyMail != nil && *got.NotifyMail == strings.Join(spec.NotifyMail, ",") &&
-		got.NotifyOnError != nil && *got.NotifyOnError == spec.NotifyOnError)
+// scheduledMatches reports whether DSM's task is what spec wrote.
+func scheduledMatches(got dsmtask.Scheduled, spec dsmtask.ScheduledSpec) bool {
+	return got.Name == spec.Name && got.Owner == spec.Owner && got.Enabled == spec.Enabled && got.Type == dsmtask.TypeScript &&
+		got.Schedule != nil && got.Schedule.Equal(spec.Schedule) && got.Script != nil && *got.Script == spec.Script &&
+		notificationMatches(got.Notify, got.NotifyMail, got.NotifyOnError,
+			notification{On: spec.Notify, Emails: spec.NotifyMail, OnlyOnError: spec.NotifyOnError})
 }
 
-// observed is a scheduled task read from DSM: its list entry and get.
-type observed struct {
+// observedScheduled is a scheduled task read from DSM: its list entry and get.
+type observedScheduled struct {
 	listed dsmtask.Listed
 	task   dsmtask.Scheduled
 }
 
-// read finds the task id and reads it. found is false when the complete list
-// does not hold it.
-func readScheduled(ctx context.Context, c *client.Client, id int64) (observed, bool, error) {
+// readScheduled finds the task id and reads it. It returns false when the
+// complete list does not hold it.
+func readScheduled(ctx context.Context, c *client.Client, id int64) (observedScheduled, bool, error) {
 	l, found, err := dsmtask.FindScheduled(ctx, c, id)
 	if err != nil || !found {
-		return observed{}, found, err
+		return observedScheduled{}, found, err
 	}
 
 	t, err := dsmtask.GetScheduled(ctx, c, id, dsmtask.RealOwnerOf(l))
 	if err != nil {
-		return observed{}, false, err
+		return observedScheduled{}, false, err
 	}
 
-	return observed{listed: l, task: t}, true, nil
+	return observedScheduled{listed: l, task: t}, true, nil
+}
+
+// createScheduled creates the task spec describes and returns its id. It
+// reports an error in diags; when DSM's answer was lost but the task is there,
+// it returns that task too.
+//
+// It refuses a name a scheduled task already has. DSM would make a second one,
+// so an apply after lost state would leave two tasks running the same script.
+//
+// It holds scheduledCreateLock throughout, so the task of a lost create is the
+// one of its name that was not listed before.
+func createScheduled(ctx context.Context, c *client.Client, spec dsmtask.ScheduledSpec, diags *diag.Diagnostics) (id int64, lost *observedScheduled) {
+	defer dsm.Serialize(c, scheduledCreateLock)()
+
+	before, err := dsmtask.List(ctx, c)
+	if err != nil {
+		kit.AddError(diags, "Reading DSM tasks before create", err)
+		return 0, nil
+	}
+
+	for _, t := range before {
+		if t.Name == spec.Name && !t.Triggered() && t.ID != nil {
+			diags.AddAttributeError(path.Root("name"), "Scheduled task already exists",
+				fmt.Sprintf("DSM already has a scheduled task named %q (id %d). The provider never adopts an existing task; import it with "+
+					"an import block (id = %q) instead.", spec.Name, *t.ID, strconv.FormatInt(*t.ID, 10)))
+
+			return 0, nil
+		}
+	}
+
+	id, err = dsmtask.CreateScheduled(ctx, c, spec)
+	if err == nil {
+		return id, nil
+	}
+
+	kit.AddError(diags, "Creating DSM scheduled task", err)
+
+	if !client.OutcomeUnknown(err) {
+		return 0, nil
+	}
+
+	// The outcome is unknown: read instead of sending the create again.
+	if o, found := lostCreate(ctx, c, before, spec); found {
+		return o.task.ID, &o
+	}
+
+	diags.AddError("DSM scheduled task may have been created",
+		fmt.Sprintf("DSM did not confirm the create of the scheduled task %q, and the provider could not tell which task it made, if "+
+			"any, so nothing is in state. Check Control Panel > Task Scheduler for a task this create made, and delete or import it: "+
+			"the next apply refuses the name while a task has it.", spec.Name))
+
+	return 0, nil
+}
+
+// lostCreate returns the task a create of spec made whose answer was lost: the
+// only one that is not among before, the tasks listed ahead of the create, and
+// is exactly what spec wrote.
+func lostCreate(ctx context.Context, c *client.Client, before []dsmtask.Listed, spec dsmtask.ScheduledSpec) (observedScheduled, bool) {
+	known := map[int64]bool{}
+
+	for _, t := range before {
+		if t.ID != nil && !t.Triggered() {
+			known[*t.ID] = true
+		}
+	}
+
+	named, err := dsmtask.ScheduledNamed(ctx, c, spec.Name)
+	if err != nil {
+		return observedScheduled{}, false
+	}
+
+	var made []observedScheduled
+
+	for _, t := range named {
+		if known[*t.ID] {
+			continue
+		}
+
+		o, found, err := readScheduled(ctx, c, *t.ID)
+		if err != nil {
+			return observedScheduled{}, false
+		}
+
+		if found && scheduledMatches(o.task, spec) {
+			made = append(made, o)
+		}
+	}
+
+	if len(made) != 1 {
+		return observedScheduled{}, false
+	}
+
+	return made[0], true
 }
 
 func (r *taskScheduledScriptResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -226,10 +294,6 @@ func (r *taskScheduledScriptResource) Create(ctx context.Context, req resource.C
 
 	name := plan.Name.ValueString()
 
-	if resp.Diagnostics.Append(gate(r.data, "This scheduled task", dsmtask.IsRoot(plan.Owner.ValueString()))...); resp.Diagnostics.HasError() {
-		return
-	}
-
 	script, diags := scriptToSend(ctx, req.Config, plan.Script, plan.ScriptWOVersion, types.Int64Null(), "", true)
 	resp.Diagnostics.Append(diags...)
 
@@ -240,73 +304,31 @@ func (r *taskScheduledScriptResource) Create(ctx context.Context, req resource.C
 
 	c := r.data.Client
 
-	before, err := dsmtask.List(ctx, c)
-	if err != nil {
-		kit.AddError(&resp.Diagnostics, "Reading DSM tasks before create", err)
+	planned := scriptMode{Keep: !plan.Script.IsNull(), Version: plan.ScriptWOVersion}
+
+	id, lost := createScheduled(ctx, c, spec, &resp.Diagnostics)
+	if lost != nil {
+		r.setState(ctx, &resp.State, resp.Identity, *lost, planned, &resp.Diagnostics)
+		kit.LostReply(&resp.Diagnostics, scheduledKind, name, false)
+	}
+
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	known := map[int64]bool{}
-
-	for _, t := range before {
-		if t.ID != nil {
-			known[*t.ID] = true
-		}
-
-		if t.Name == name && !t.Event() && t.ID != nil {
-			resp.Diagnostics.AddAttributeError(path.Root("name"), "Scheduled task already exists",
-				fmt.Sprintf("DSM already has a scheduled task named %q (id %d). The provider never adopts an existing task; import it with "+
-					"an import block (id = %q) instead.", name, *t.ID, strconv.FormatInt(*t.ID, 10)))
-
-			return
-		}
-	}
-
-	id, err := dsmtask.CreateScheduled(ctx, c, spec)
-	if err != nil {
-		if !client.OutcomeUnknown(err) {
-			kit.AddError(&resp.Diagnostics, "Creating DSM scheduled task", err)
-			return
-		}
-
-		// The outcome is unknown: read instead of sending the create again.
-		// Only a task that did not exist before, under this name, can be the
-		// one this create made.
-		if named, readErr := dsmtask.ScheduledNamed(ctx, c, name); readErr == nil {
-			var fresh []dsmtask.Listed
-
-			for _, t := range named {
-				if !known[*t.ID] {
-					fresh = append(fresh, t)
-				}
-			}
-
-			if len(fresh) == 1 {
-				if o, found, readErr := readScheduled(ctx, c, *fresh[0].ID); readErr == nil && found {
-					r.setState(ctx, &resp.State, resp.Identity, o, !plan.Script.IsNull(), plan.ScriptWOVersion, &resp.Diagnostics)
-					kit.LostReply(&resp.Diagnostics, scheduledKind, name, false)
-				}
-			}
-		}
-
-		kit.AddError(&resp.Diagnostics, "Creating DSM scheduled task", err)
-
-		return
-	}
-
-	var created observed
+	var created *observedScheduled
 
 	converged, err := kit.Converge(ctx, r.data.Budget(readBackBudget), func(ctx context.Context) (bool, error) {
 		o, found, err := readScheduled(ctx, c, id)
 		if found {
-			created = o
+			created = &o
 		}
 
-		return found && shows(o.task, spec), err
+		return found && scheduledMatches(o.task, spec), err
 	})
 
 	switch {
-	case err != nil && created.task.Name == "":
+	case err != nil && created == nil:
 		kit.AddError(&resp.Diagnostics, "Reading DSM scheduled task after create", err)
 		createdUnsaved(&resp.Diagnostics, name, id)
 
@@ -315,14 +337,14 @@ func (r *taskScheduledScriptResource) Create(ctx context.Context, req resource.C
 		// A read showed the task before reading failed: it is saved as
 		// tainted, with the error.
 		kit.AddError(&resp.Diagnostics, "Reading DSM scheduled task after create", err)
-	case created.task.Name == "":
+	case created == nil:
 		resp.Diagnostics.AddError("DSM accepted the create, but the task did not appear",
 			fmt.Sprintf("DSM answered the create of %q with id %d, but does not list it. Check Control Panel > Task Scheduler.", name, id))
 
 		return
 	}
 
-	if !r.setState(ctx, &resp.State, resp.Identity, created, !plan.Script.IsNull(), plan.ScriptWOVersion, &resp.Diagnostics) {
+	if !r.setState(ctx, &resp.State, resp.Identity, *created, planned, &resp.Diagnostics) {
 		createdUnsaved(&resp.Diagnostics, name, id)
 		return
 	}
@@ -366,12 +388,23 @@ func (r *taskScheduledScriptResource) Read(ctx context.Context, req resource.Rea
 		return
 	}
 
+	// Right after an import state has no name yet, and no task was managed
+	// that could have been replaced.
+	if state.Name.IsNull() && o.listed.Type != dsmtask.TypeScript {
+		resp.Diagnostics.AddError("Scheduled task is not a user-defined script",
+			fmt.Sprintf("DSM's task with id %d, %q, is of type %q. This resource manages user-defined scripts only.",
+				state.ID.ValueInt64(), o.listed.Name, o.listed.Type))
+
+		return
+	}
+
 	if detail := replacedDetail(state, o.listed, markers.RenamePending); detail != "" {
 		resp.Diagnostics.AddError("Scheduled task was replaced outside Terraform", detail)
 		return
 	}
 
-	if r.setState(ctx, &resp.State, resp.Identity, o, showsScript(state), state.ScriptWOVersion, &resp.Diagnostics) && markers.RenamePending {
+	mode := scriptMode{Keep: keepsScheduledScript(state), Version: state.ScriptWOVersion}
+	if r.setState(ctx, &resp.State, resp.Identity, o, mode, &resp.Diagnostics) && markers.RenamePending {
 		resp.Diagnostics.Append(kit.WriteMarkers(ctx, resp.Private, kit.Markers{})...)
 	}
 }
@@ -389,11 +422,6 @@ func (r *taskScheduledScriptResource) Update(ctx context.Context, req resource.U
 
 	markers, diags := kit.ReadMarkers(ctx, req.Private)
 	resp.Diagnostics.Append(diags...)
-
-	root := dsmtask.IsRoot(plan.Owner.ValueString()) || dsmtask.IsRoot(state.Owner.ValueString())
-	if resp.Diagnostics.Append(gate(r.data, "This scheduled task", root)...); resp.Diagnostics.HasError() {
-		return
-	}
 
 	c := r.data.Client
 	id := state.ID.ValueInt64()
@@ -416,13 +444,7 @@ func (r *taskScheduledScriptResource) Update(ctx context.Context, req resource.U
 		return
 	}
 
-	// DSM's owner counts too: the gate above saw only the names in state and
-	// plan.
-	if resp.Diagnostics.Append(gate(r.data, "This scheduled task", dsmtask.IsRoot(current.task.Owner))...); resp.Diagnostics.HasError() {
-		return
-	}
-
-	script, diags := scriptToSend(ctx, req.Config, plan.Script, plan.ScriptWOVersion, state.ScriptWOVersion, deref(current.task.Script), false)
+	script, diags := scriptToSend(ctx, req.Config, plan.Script, plan.ScriptWOVersion, state.ScriptWOVersion, dsm.Deref(current.task.Script), false)
 	resp.Diagnostics.Append(diags...)
 
 	spec, diags := r.spec(ctx, plan, script)
@@ -430,7 +452,7 @@ func (r *taskScheduledScriptResource) Update(ctx context.Context, req resource.U
 		return
 	}
 
-	var updated observed
+	var updated *observedScheduled
 
 	writeErr := dsmtask.SetScheduled(ctx, c, id, dsmtask.RealOwnerOf(current.listed), spec)
 
@@ -441,34 +463,30 @@ func (r *taskScheduledScriptResource) Update(ctx context.Context, req resource.U
 		Done: func(ctx context.Context) (bool, error) {
 			o, found, err := readScheduled(ctx, c, id)
 			if found {
-				updated = o
+				updated = &o
 			}
 
-			return found && shows(o.task, spec), err
+			return found && scheduledMatches(o.task, spec), err
 		},
 		NotStored: "The task reads back differently from the configuration.",
 	})
 
 	saved := state.Name.ValueString()
 
-	// A write-only script DSM did not show may still be applied later, so
-	// until DSM shows it state keeps no script: a read never copies a
-	// write-only script into state.
-	pendingWriteOnly := plan.Script.IsNull() && mayHaveApplied(writeErr)
+	var shown *string
+	if updated != nil {
+		shown = updated.task.Script
+	}
+
+	mode := scriptModeAfter(scriptMode{Keep: !plan.Script.IsNull(), Version: plan.ScriptWOVersion},
+		scriptMode{Keep: keepsScheduledScript(state), Version: state.ScriptWOVersion}, script, shown, writeErr)
 
 	switch {
-	case updated.task.Name != "":
-		// State takes the plan's script mode and version once DSM shows the
-		// script sent; until then it keeps the prior version.
-		show, version := showsScript(state) && !pendingWriteOnly, state.ScriptWOVersion
-		if deref(updated.task.Script) == script {
-			show, version = !plan.Script.IsNull(), plan.ScriptWOVersion
-		}
-
-		if r.setState(ctx, &resp.State, resp.Identity, updated, show, version, &resp.Diagnostics) {
+	case updated != nil:
+		if r.setState(ctx, &resp.State, resp.Identity, *updated, mode, &resp.Diagnostics) {
 			saved = updated.task.Name
 		}
-	case pendingWriteOnly && !state.Script.IsNull():
+	case !mode.Keep && !state.Script.IsNull():
 		state.Script = types.StringNull()
 		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 	}
@@ -477,12 +495,6 @@ func (r *taskScheduledScriptResource) Update(ctx context.Context, req resource.U
 	// shows under the id.
 	markers.RenamePending = spec.Name != saved && (markers.RenamePending || mayHaveApplied(writeErr))
 	resp.Diagnostics.Append(kit.WriteMarkers(ctx, resp.Private, markers)...)
-}
-
-// mayHaveApplied reports whether DSM may have acted on a write that answered
-// err.
-func mayHaveApplied(err error) bool {
-	return err == nil || client.OutcomeUnknown(err)
 }
 
 func (r *taskScheduledScriptResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -560,7 +572,7 @@ func (r *taskScheduledScriptResource) ImportState(ctx context.Context, req resou
 // another task under the id.
 func replacedDetail(state taskScheduledScriptResourceModel, l dsmtask.Listed, bind bool) string {
 	id := state.ID.ValueInt64()
-	exits := "Rename it back in DSM if it is the task Terraform manages; otherwise forget the old one with a removed block " +
+	remedy := "Rename it back in DSM if it is the task Terraform manages; otherwise forget the old one with a removed block " +
 		"(lifecycle { destroy = false }) and import or create the task again."
 
 	switch {
@@ -568,9 +580,9 @@ func replacedDetail(state taskScheduledScriptResourceModel, l dsmtask.Listed, bi
 		return fmt.Sprintf("DSM's task with id %d is a task of type %q, not a user-defined script, so it is not the task Terraform "+
 			"manages, and the provider will not change or delete it. Forget it with a removed block (lifecycle { destroy = false }) "+
 			"to create the task again.", id, l.Type)
-	case !bind && !state.Name.IsNull() && !state.Name.IsUnknown() && l.Name != state.Name.ValueString():
+	case !bind && kit.Known(state.Name) && l.Name != state.Name.ValueString():
 		return fmt.Sprintf("DSM's task with id %d is named %q, but state has %q. DSM gives a new task the id of a deleted one, so the "+
-			"provider cannot tell a task renamed in DSM from another task, and will not change or delete it. %s", id, l.Name, state.Name.ValueString(), exits)
+			"provider cannot tell a task renamed in DSM from another task, and will not change or delete it. %s", id, l.Name, state.Name.ValueString(), remedy)
 	}
 
 	return ""
@@ -588,12 +600,11 @@ func renameHint(m kit.Markers) string {
 }
 
 // setState writes an observed task to state and identity, and reports
-// whether it did. show keeps DSM's script in state; without it the script
-// stays null, as it does while managed write-only. Only its own errors stop
-// it: the caller's diagnostics may already hold the error of a write DSM
-// applied, and state must follow DSM all the same.
-func (r *taskScheduledScriptResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, o observed,
-	show bool, version types.Int64, diags *diag.Diagnostics,
+// whether it did. Only its own errors stop it: the caller's diagnostics may
+// already hold the error of a write DSM applied, and state must follow DSM all
+// the same.
+func (r *taskScheduledScriptResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, o observedScheduled,
+	mode scriptMode, diags *diag.Diagnostics,
 ) bool {
 	var own diag.Diagnostics
 	defer func() { diags.Append(own...) }()
@@ -608,12 +619,12 @@ func (r *taskScheduledScriptResource) setState(ctx context.Context, state *tfsdk
 	schedule, d := scheduleValue(*t.Schedule)
 	own.Append(d...)
 
-	notify, d := notificationValue(t.Notify != nil && *t.Notify, deref(t.NotifyMail), t.NotifyOnError != nil && *t.NotifyOnError)
+	notify, d := notificationValue(t.Notify != nil && *t.Notify, dsm.Deref(t.NotifyMail), t.NotifyOnError != nil && *t.NotifyOnError)
 	own.Append(d...)
 
 	script := types.StringNull()
-	if show {
-		script = types.StringValue(deref(t.Script))
+	if mode.Keep {
+		script = types.StringValue(dsm.Deref(t.Script))
 	}
 
 	if own.HasError() {
@@ -627,7 +638,7 @@ func (r *taskScheduledScriptResource) setState(ctx context.Context, state *tfsdk
 		Enabled:         types.BoolValue(t.Enabled),
 		Script:          script,
 		ScriptWO:        types.StringNull(),
-		ScriptWOVersion: version,
+		ScriptWOVersion: mode.Version,
 		Schedule:        schedule,
 		Notification:    notify,
 	})...)
@@ -639,64 +650,9 @@ func (r *taskScheduledScriptResource) setState(ctx context.Context, state *tfsdk
 	return !own.HasError()
 }
 
-// showsScript reports whether a read keeps DSM's script in state: state holds
-// the script already, or the task was just imported (state has no name yet).
-// A script managed write-only, or being switched to it, stays null.
-func showsScript(state taskScheduledScriptResourceModel) bool {
+// keepsScheduledScript reports whether a read keeps DSM's script in state:
+// state holds the script already, or the task was just imported (state has no
+// name yet). A script managed write-only, or being switched to it, stays null.
+func keepsScheduledScript(state taskScheduledScriptResourceModel) bool {
 	return !state.Script.IsNull() || state.Name.IsNull()
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-
-	return *p
-}
-
-// checkTaskName checks a triggered task's name: not empty, at most 128
-// characters, as DSM's UI allows, and without brackets, which DSM uses to
-// list dependencies.
-func checkTaskName(name types.String) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	if name.IsNull() || name.IsUnknown() {
-		return diags
-	}
-
-	n := name.ValueString()
-
-	switch {
-	case strings.TrimSpace(n) == "":
-		diags.AddAttributeError(path.Root("name"), "Invalid task name", "A task name must not be empty.")
-	case len([]rune(n)) > 128:
-		diags.AddAttributeError(path.Root("name"), "Invalid task name", "A task name is at most 128 characters long.")
-	case strings.ContainsAny(n, "[]"):
-		diags.AddAttributeError(path.Root("name"), "Invalid task name", "A task name must not contain [ or ], which DSM uses to list dependencies.")
-	}
-
-	return diags
-}
-
-// checkOwner checks an owner name is not empty, has no surrounding spaces and
-// spells root in lower case: DSM may match account names whatever their case
-// and spaces, so another spelling would run as root without the root opt-in
-// seeing it, and would never read back as configured.
-func checkOwner(owner types.String) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	if owner.IsNull() || owner.IsUnknown() {
-		return diags
-	}
-
-	switch o := owner.ValueString(); {
-	case strings.TrimSpace(o) == "":
-		diags.AddAttributeError(path.Root("owner"), "Invalid owner", "Set owner to a local user name or root.")
-	case strings.TrimSpace(o) != o:
-		diags.AddAttributeError(path.Root("owner"), "Invalid owner", "Write the owner without surrounding spaces.")
-	case dsmtask.IsRoot(o) && o != dsmtask.RootOwner:
-		diags.AddAttributeError(path.Root("owner"), "Invalid owner", "Write root in lower case: "+strconv.Quote(dsmtask.RootOwner)+".")
-	}
-
-	return diags
 }

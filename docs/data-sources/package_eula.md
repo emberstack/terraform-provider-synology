@@ -3,12 +3,12 @@
 page_title: "synology_package_eula Data Source - Synology DSM"
 subcategory: ""
 description: |-
-  Reads the licence agreement Package Center shows before it installs a catalogue package. synology_package does not install a package that has one: install it in Package Center, which records the acceptance, then import it.
+  Reads the licence agreement Package Center shows before it installs a catalogue package. synology_package neither shows the agreement nor tells DSM it was accepted: read it here before you install the package.
 ---
 
 # synology_package_eula (Data Source)
 
-Reads the licence agreement Package Center shows before it installs a catalogue package. `synology_package` does not install a package that has one: install it in Package Center, which records the acceptance, then import it.
+Reads the licence agreement Package Center shows before it installs a catalogue package. `synology_package` neither shows the agreement nor tells DSM it was accepted: read it here before you install the package.
 
 ## Example Usage
 

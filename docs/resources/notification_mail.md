@@ -49,12 +49,12 @@ resource "synology_notification_mail" "this" {
 - `sender_email` (String) The sender's e-mail address.
 - `sender_name` (String) The sender's name.
 - `smtp_auth_enabled` (Boolean) Whether DSM signs in to the SMTP server.
-- `smtp_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The password of `smtp_username` on the SMTP server; DSM keeps the stored one when it is not sent. A change of `smtp_username` or `smtp_auth_enabled` is refused unless the password is sent with it, with a new `smtp_password_wo_version`. Write-only: never stored in state or plans, and never read from DSM. Sent when the resource is created and whenever `smtp_password_wo_version` changes.
+- `smtp_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The password of `smtp_username` on the SMTP server; DSM keeps the stored one when it is not sent. A change of `smtp_username` or `smtp_auth_enabled` alone does not send it: when the new account has another password, change `smtp_password_wo_version` too. Write-only: never stored in state or plans, and never read from DSM. Sent when the resource is created and whenever `smtp_password_wo_version` changes.
 - `smtp_password_wo_version` (Number) Any number; change it to send `smtp_password_wo` again. Set it together with `smtp_password_wo`.
-- `smtp_port` (Number) The SMTP server's port, 1-65535, such as 25, 465 or 587.
+- `smtp_port` (Number) The SMTP server's port, 1-65535, such as 25, 465 or 587. DSM stores it only while mail is enabled, so a change to it is refused while `enabled` is false.
 - `smtp_server` (String) The SMTP server's host name or address.
 - `smtp_tls` (Boolean) Whether DSM connects to the SMTP server over SSL/TLS.
-- `smtp_username` (String) The account DSM signs in to the SMTP server with.
+- `smtp_username` (String) The account DSM signs in to the SMTP server with. DSM keeps none while `smtp_auth_enabled` is false.
 - `subject_prefix` (String) Text DSM puts before every subject, such as `[NAS]`.
 - `verify_certificate` (Boolean) Whether DSM verifies the SMTP server's certificate.
 

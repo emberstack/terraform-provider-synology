@@ -3,7 +3,6 @@ package client_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,13 +148,13 @@ func TestConfirmPasswordRefusalIsLatched(t *testing.T) {
 		t.Fatalf("after lost sessions, the next confirmation failed: %v", err)
 	}
 
-	f.FailOnce("SYNO.Core.User.PasswordConfirm.auth", 400)
+	f.FailOnce("SYNO.Core.User.PasswordConfirm.auth", 3121)
 
 	_, first := c.ConfirmPassword(ctx)
 	_, second := c.ConfirmPassword(ctx)
 
-	if client.ErrorCode(first) != 400 || client.ErrorCode(second) != 400 {
-		t.Errorf("refusal answered %v, then %v; want 400 both times", first, second)
+	if client.ErrorCode(first) != 3121 || client.ErrorCode(second) != 3121 {
+		t.Errorf("refusal answered %v, then %v; want 3121 both times", first, second)
 	}
 
 	if n := f.Calls("SYNO.Core.User.PasswordConfirm.auth"); n != 4 {
@@ -168,6 +167,7 @@ func TestConfirmPasswordRefusalIsLatched(t *testing.T) {
 	}
 }
 
+// DSM answers a wrong password with 3121. The latch is what this tests.
 func TestConfirmPasswordWrongPassword(t *testing.T) {
 	t.Parallel()
 
@@ -183,11 +183,11 @@ func TestConfirmPasswordWrongPassword(t *testing.T) {
 
 	f.Password = "changed"
 
-	if _, err := c.ConfirmPassword(ctx); client.ErrorCode(err) != 400 {
+	if _, err := c.ConfirmPassword(ctx); client.ErrorCode(err) != 3121 {
 		t.Errorf("a wrong password answered %v", err)
 	}
 
-	if _, err := c.ConfirmPassword(ctx); client.ErrorCode(err) != 400 || f.Calls("SYNO.Core.User.PasswordConfirm.auth") != 1 {
+	if _, err := c.ConfirmPassword(ctx); client.ErrorCode(err) != 3121 || f.Calls("SYNO.Core.User.PasswordConfirm.auth") != 1 {
 		t.Errorf("the refusal was not latched: %v", err)
 	}
 }
@@ -200,166 +200,6 @@ func TestConfirmPasswordWithoutCredentials(t *testing.T) {
 
 	if _, err := c.ConfirmPassword(context.Background()); err == nil || !strings.Contains(err.Error(), "credentials are not set") {
 		t.Errorf("without credentials: %v", err)
-	}
-}
-
-const uploadAPI = "SYNO.Test.Upload"
-
-// uploadFake serves uploadAPI and keeps what each upload carried.
-func uploadFake(t *testing.T) (*dsmfake.Fake, *[]dsmfake.Request) {
-	t.Helper()
-
-	var got []dsmfake.Request
-
-	f := dsmfake.New(t)
-	f.AddAPI(uploadAPI, dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
-		func(_ *dsmfake.Fake, r dsmfake.Request) (any, int) {
-			got = append(got, r)
-			return map[string]any{"ok": true}, 0
-		})
-
-	return f, &got
-}
-
-var (
-	uploadFilesFirst = client.Method{
-		API: uploadAPI, Name: "import", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite,
-		FieldsAfterFiles: true, Checks: []client.Check{{Param: "desc", Is: client.IsName}},
-	}
-	uploadFieldsFirst = client.Method{
-		API: uploadAPI, Name: "upload", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite,
-		Checks: []client.Check{{Param: "desc", Is: client.IsName}},
-	}
-)
-
-// Several named file parts go in the caller's order, with plain-text fields
-// before them or, for a method marked FieldsAfterFiles, after them.
-func TestUploadFiles(t *testing.T) {
-	t.Parallel()
-
-	f, got := uploadFake(t)
-	c := guardedClient(t, f)
-	ctx := context.Background()
-
-	files := []client.FilePart{
-		{Field: "key", Name: "key.pem", Content: []byte("KEY")},
-		{Field: "cert", Name: "cert.pem", Content: []byte("CERT")},
-		{Field: "inter_cert", Name: "chain.pem", Content: []byte("CHAIN")},
-	}
-	p := client.Params{"desc": "tfacc-cert", "as_default": false, "id": "", "secret": client.NewSecret("s3")}
-
-	var out struct {
-		OK bool `json:"ok"`
-	}
-
-	if err := c.CallUploadFiles(ctx, uploadFilesFirst, p, files, &out); err != nil || !out.OK {
-		t.Fatalf("files-first upload: %v, %+v", err, out)
-	}
-
-	if err := c.CallUploadFiles(ctx, uploadFieldsFirst, p, files, nil); err != nil {
-		t.Fatalf("fields-first upload: %v", err)
-	}
-
-	if len(*got) != 2 {
-		t.Fatalf("%d uploads arrived, want 2", len(*got))
-	}
-
-	first, second := (*got)[0], (*got)[1]
-
-	if want := []string{"key", "cert", "inter_cert", "as_default", "desc", "id", "secret"}; !slices.Equal(first.Order, want) {
-		t.Errorf("files-first parts %v, want %v", first.Order, want)
-	}
-
-	if want := []string{"as_default", "desc", "id", "secret", "key", "cert", "inter_cert"}; !slices.Equal(second.Order, want) {
-		t.Errorf("fields-first parts %v, want %v", second.Order, want)
-	}
-
-	for i, file := range first.Files {
-		if file.Field != files[i].Field || file.Name != files[i].Name || string(file.Content) != string(files[i].Content) {
-			t.Errorf("file part %d is %s %s %q", i, file.Field, file.Name, file.Content)
-		}
-	}
-
-	// Plain text, also for a Secret and a boolean.
-	if first.Form.Get("desc") != "tfacc-cert" || first.Form.Get("as_default") != "false" || first.Form.Get("secret") != "s3" {
-		t.Errorf("fields arrived as desc=%q as_default=%q secret=%q", first.Form.Get("desc"), first.Form.Get("as_default"), first.Form.Get("secret"))
-	}
-}
-
-func TestUploadFilesRefusals(t *testing.T) {
-	t.Parallel()
-
-	f, got := uploadFake(t)
-	c := guardedClient(t, f)
-	ctx := context.Background()
-
-	one := func(field, name string) []client.FilePart {
-		return []client.FilePart{{Field: field, Name: name, Content: []byte("x")}}
-	}
-	big := []client.FilePart{
-		{Field: "a", Name: "a", Content: make([]byte, client.MaxTransferBytes)},
-		{Field: "b", Name: "b", Content: []byte("x")},
-	}
-
-	cases := map[string]struct {
-		m     client.Method
-		p     client.Params
-		files []client.FilePart
-	}{
-		"no file":              {uploadFieldsFirst, client.Params{"desc": "tfacc-a"}, nil},
-		"reserved field":       {uploadFieldsFirst, client.Params{"desc": "tfacc-a"}, one("_sid", "a")},
-		"empty field":          {uploadFieldsFirst, client.Params{"desc": "tfacc-a"}, one("", "a")},
-		"field used twice":     {uploadFieldsFirst, client.Params{"desc": "tfacc-a"}, append(one("a", "a"), one("a", "b")...)},
-		"field is a parameter": {uploadFieldsFirst, client.Params{"desc": "tfacc-a", "key": "x"}, one("key", "a")},
-		"file name with path":  {uploadFieldsFirst, client.Params{"desc": "tfacc-a"}, one("key", "../a")},
-		"too large in all":     {uploadFieldsFirst, client.Params{"desc": "tfacc-a"}, big},
-		"guard":                {uploadFieldsFirst, client.Params{"desc": "production"}, one("key", "a")},
-		"nested value":         {uploadFieldsFirst, client.Params{"desc": "tfacc-a", "x": []string{"a"}}, one("key", "a")},
-		"a read":               {client.Method{API: uploadAPI, Name: "upload", Versions: []int{1}, Kind: client.KindRead}, client.Params{}, one("key", "a")},
-	}
-
-	for label, tc := range cases {
-		if err := c.CallUploadFiles(ctx, tc.m, tc.p, tc.files, nil); err == nil {
-			t.Errorf("%s: not refused", label)
-		}
-	}
-
-	if len(*got) != 0 {
-		t.Errorf("%d refused uploads arrived", len(*got))
-	}
-}
-
-// ReloadAPIs makes the next call fetch DSM's API list again, so an API a
-// package added in the same run becomes usable.
-func TestReloadAPIs(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	c := fakeClient(t, f)
-	ctx := context.Background()
-
-	m := client.Method{API: "SYNO.Test.Late", Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
-
-	var unsupported *client.UnsupportedAPIError
-	if err := c.Call(ctx, m, client.Params{}, nil); !errors.As(err, &unsupported) {
-		t.Fatalf("before the API exists: %v", err)
-	}
-
-	f.AddAPI("SYNO.Test.Late", dsmfake.API{Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
-		func(*dsmfake.Fake, dsmfake.Request) (any, int) { return nil, 0 })
-
-	if err := c.Call(ctx, m, client.Params{}, nil); err == nil {
-		t.Fatal("the cached API list already had the new API")
-	}
-
-	c.ReloadAPIs(ctx)
-
-	if err := c.Call(ctx, m, client.Params{}, nil); err != nil {
-		t.Fatalf("after ReloadAPIs: %v", err)
-	}
-
-	if n := f.Calls("SYNO.API.Info.query"); n != 2 {
-		t.Errorf("the API list was fetched %d times, want 2", n)
 	}
 }
 
@@ -419,7 +259,7 @@ func TestConfirmPasswordBusySignInIsNotLatched(t *testing.T) {
 				sent = 1
 			}
 
-			f.LoginCode = 117
+			f.SetLoginCode(117)
 
 			if _, err := c.ConfirmPassword(ctx); client.ErrorCode(err) != 117 {
 				t.Fatalf("the busy sign-in answered %v, want code 117", err)
@@ -429,7 +269,7 @@ func TestConfirmPasswordBusySignInIsNotLatched(t *testing.T) {
 				t.Fatalf("%d confirmations reached DSM, want %d", n, sent)
 			}
 
-			f.LoginCode = 0
+			f.SetLoginCode(0)
 
 			if _, err := c.ConfirmPassword(ctx); err != nil {
 				t.Fatalf("the confirmation after a busy sign-in failed: %v", err)
@@ -453,7 +293,7 @@ func TestConfirmPasswordBusySignInIsNotLatched(t *testing.T) {
 		info := f.APIs["SYNO.API.Info"]
 		broken := info
 		broken.MaxVersion = 0
-		f.APIs["SYNO.API.Info"] = broken
+		f.SetAPI("SYNO.API.Info", broken)
 
 		if _, err := c.ConfirmPassword(ctx); client.ErrorCode(err) != 104 {
 			t.Fatalf("the failed API list answered %v, want code 104", err)
@@ -463,7 +303,7 @@ func TestConfirmPasswordBusySignInIsNotLatched(t *testing.T) {
 			t.Fatalf("%d confirmations reached DSM, want 0", n)
 		}
 
-		f.APIs["SYNO.API.Info"] = info
+		f.SetAPI("SYNO.API.Info", info)
 
 		if _, err := c.ConfirmPassword(ctx); err != nil {
 			t.Fatalf("the confirmation after an API list error failed: %v", err)

@@ -25,12 +25,16 @@ func TestAccTime(t *testing.T) {
 	c, _ := acctest.Setup(t)
 	read := func(ctx context.Context) (zoneServer, error) {
 		tm, err := dsmregion.GetTime(ctx, c)
-		if err != nil || tm.Timezone == nil || tm.Server == nil || tm.Mode == nil {
+		if err != nil {
 			return zoneServer{}, fmt.Errorf("reading time: %w", err)
 		}
 
-		if *tm.Mode != dsmregion.ModeNTP {
+		if tm.Mode != nil && *tm.Mode != dsmregion.ModeNTP {
 			return zoneServer{}, fmt.Errorf("DSM keeps time manually; the test runs only on a DSM in NTP mode")
+		}
+
+		if err := tm.Check(); err != nil {
+			return zoneServer{}, fmt.Errorf("reading time: %w", err)
 		}
 
 		return zoneServer{*tm.Timezone, *tm.Server}, nil
@@ -76,7 +80,9 @@ func restoreTime(ctx context.Context, c *client.Client, z zoneServer) error {
 		return err
 	}
 
-	return dsmregion.SetTime(ctx, c, z.zone, z.server, *tm.DateFormat, *tm.TimeFormat)
+	tm.Timezone, tm.Server = &z.zone, &z.server
+
+	return dsmregion.SetTime(ctx, c, tm)
 }
 
 // TestAccRegion changes the date format and puts it back.
@@ -86,7 +92,11 @@ func TestAccRegion(t *testing.T) {
 	c, _ := acctest.Setup(t)
 	read := func(ctx context.Context) (string, error) {
 		f, err := dsmregion.GetFormat(ctx, c)
-		if err != nil || f.Date == nil {
+		if err != nil {
+			return "", fmt.Errorf("reading formats: %w", err)
+		}
+
+		if err := f.Check(); err != nil {
 			return "", fmt.Errorf("reading formats: %w", err)
 		}
 
@@ -99,7 +109,9 @@ func TestAccRegion(t *testing.T) {
 			return err
 		}
 
-		return dsmregion.SetFormat(ctx, c, dsmregion.Format{Date: &date}, now)
+		now.Date = &date
+
+		return dsmregion.SetFormat(ctx, c, now)
 	})
 
 	before, err := read(context.Background())

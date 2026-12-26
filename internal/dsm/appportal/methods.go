@@ -100,8 +100,9 @@ var (
 var (
 	MethodRuleList = client.Method{API: rpAPI, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: ruleCodes}
 	// Rule writes carry the rule's description and source host, both named
-	// with the write prefix in tests; an update's UUID must have been read on
-	// such a rule.
+	// with the write prefix in tests, so a test never writes a rule for every
+	// host, which could answer in DSM's place; an update's UUID must have been
+	// read on such a rule.
 	MethodRuleCreate = client.Method{
 		API: rpAPI, Name: "create", Versions: []int{1}, Format: client.FormatJSON, Codes: ruleCodes,
 		Checks: []client.Check{

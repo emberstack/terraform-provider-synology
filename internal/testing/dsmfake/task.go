@@ -23,6 +23,19 @@ import (
 // nothing. A run ends at once with exit code N for a script "exit N" (and
 // exit type by_signal for N other than 0), or 0; a script starting with
 // "sleep" shows as running on the first history read after the run.
+//
+// Stricter or looser than DSM is known to be: owner names match exactly (what
+// DSM answers to root in another case was never recorded); a triggered script
+// with a %, which DSM answers with HTTP 502, and a script of any length, which
+// DSM may lose, are stored. Never recorded on DSM, and here only for tests to
+// seed: a triggered task of another operation type (SetTriggeredOperation), a
+// set that keeps the old owner's uid (KeepTriggeredOwnerUID), and an owner
+// whose uid and name do not belong together (SetTriggeredOwner). The faults of
+// taskFaults stand for a DSM that is busy or late; they are not recordings.
+//
+// A monthly schedule that names no week is answered in a plain set only: a
+// create or a .Root write that sends one fails the test, as no recording of
+// DSM's answer to it is pinned.
 
 // Codes DSM answers the Task Scheduler APIs with.
 const (
@@ -175,7 +188,7 @@ func (f *Fake) scheduledTask(w http.ResponseWriter, root bool, method string, fo
 	}
 
 	if (method == "list" || method == "get") && s.busyRead() {
-		replyFail(w, codeEventFailed)
+		replyFault(w, codeEventFailed)
 		return
 	}
 
@@ -374,6 +387,24 @@ func (f *Fake) writeScheduledTask(w http.ResponseWriter, s *taskState, root bool
 	schedule, okSchedule := jsonValue[map[string]any](form, "schedule")
 	extra, okExtra := jsonValue[map[string]any](form, "extra")
 
+	// DSM refuses a monthly schedule that names no week.
+	if weeks, _ := schedule["monthly_week"].([]any); schedule["repeat_date"] == float64(1003) && len(weeks) == 0 {
+		if root || method != "set" {
+			api := "SYNO.Core.TaskScheduler"
+			if root {
+				api += ".Root"
+			}
+
+			f.t.Errorf("dsmfake: %s.%s of a monthly schedule without a week; no recording of DSM's answer to that is pinned", api, method)
+			replyFail(w, 101)
+
+			return
+		}
+
+		replyFail(w, codeEventFailed)
+		return
+	}
+
 	if !okName || !okOwner || !okEnable || !okSchedule || !okExtra {
 		replyFail(w, codeTaskFailed)
 		return
@@ -415,6 +446,14 @@ func (f *Fake) writeScheduledTask(w http.ResponseWriter, s *taskState, root bool
 		}
 
 		s.scheduled[t.id] = t
+	}
+
+	// DSM raises the last hour of a repeat to the first hour.
+	repeats := schedule["repeat_min"] != float64(0) || schedule["repeat_hour"] != float64(0)
+	hour, okHour := schedule["hour"].(float64)
+
+	if last, okLast := schedule["last_work_hour"].(float64); repeats && okHour && okLast && last < hour {
+		schedule["last_work_hour"] = hour
 	}
 
 	t.name, t.owner, t.enable, t.schedule, t.extra = name, owner, enable, schedule, extra
@@ -508,7 +547,7 @@ func (f *Fake) triggeredTask(w http.ResponseWriter, root bool, method string, fo
 
 	if method == "list" {
 		if s.busyRead() {
-			replyFail(w, codeEventFailed)
+			replyFault(w, codeEventFailed)
 			return
 		}
 

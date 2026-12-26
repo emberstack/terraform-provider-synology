@@ -13,7 +13,7 @@ import (
 
 const autoBlockAPI = "SYNO.Core.Security.AutoBlock"
 
-func TestAutoBlockLifecycle(t *testing.T) {
+func TestSecurityAutoBlockLifecycle(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -76,7 +76,7 @@ func TestAutoBlockLifecycle(t *testing.T) {
 	})
 }
 
-func TestAutoBlockRefusals(t *testing.T) {
+func TestSecurityAutoBlockRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := dsmfake.New(t)
@@ -84,8 +84,8 @@ func TestAutoBlockRefusals(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: acctest.FakeFactories(f),
 		Steps: []resource.TestStep{
-			{Config: config(f, "synology_security_autoblock", "  attempts = 0\n"), ExpectError: regexp.MustCompile(`attempts\s+must\s+be\s+1\s+to`)},
-			{Config: config(f, "synology_security_autoblock", "  expire_days = 1000\n"), ExpectError: regexp.MustCompile(`expire_days\s+must\s+be\s+0\s+to\s+999`)},
+			{Config: config(f, "synology_security_autoblock", "  attempts = 0\n"), ExpectError: regexp.MustCompile(`attempts\s+must\s+be\s+between\s+1\s+and`)},
+			{Config: config(f, "synology_security_autoblock", "  expire_days = 1000\n"), ExpectError: regexp.MustCompile(`expire_days\s+must\s+be\s+between\s+0\s+and\s+999`)},
 			{
 				Config:      config(f, "synology_security_autoblock", "  enabled = false\n  attempts = 3\n"),
 				ExpectError: regexp.MustCompile(`attempts\s+needs\s+enabled\s+=\s+true`),
@@ -96,20 +96,5 @@ func TestAutoBlockRefusals(t *testing.T) {
 				ExpectError: regexp.MustCompile(`only\s+while\s+Auto\s+Block\s+is\s+on`),
 			},
 		},
-	})
-}
-
-// With the write guard on, Auto Block writes need settings writes allowed.
-func TestAutoBlockWriteGuard(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-
-	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, "SYNOLOGY_ACC_WRITE_PREFIX", acctest.Prefix)),
-		Steps: []resource.TestStep{{
-			Config:      config(f, "synology_security_autoblock", "  enabled = true\n  attempts = 50\n"),
-			ExpectError: regexp.MustCompile(`settings\s+writes\s+are\s+not\s+allowed`),
-		}},
 	})
 }

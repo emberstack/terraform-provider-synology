@@ -377,20 +377,22 @@ func (f *Fake) fileStationUpload(w http.ResponseWriter, up *Upload) {
 		f.t.Errorf("dsmfake: File Station upload with parts %v; the file must come last", up.Order)
 	}
 
+	in := f.takeInjected("SYNO.FileStation.Upload.upload", up.sid)
+
+	applyInjected(w, in, uploadReply(up.Files[0].Name, false), func(w http.ResponseWriter) {
+		f.answerRecorded(w, "SYNO.FileStation.Upload", "upload", up.Fields.Get("version"), func(w http.ResponseWriter) { f.storeUpload(w, up) })
+	})
+}
+
+// uploadReply is the data DSM answers an upload with.
+func uploadReply(filename string, skipped bool) map[string]any {
+	return map[string]any{"blSkip": skipped, "file": filename, "pid": 1, "progress": 1}
+}
+
+// storeUpload stores up's file and answers as DSM does.
+func (f *Fake) storeUpload(w http.ResponseWriter, up *Upload) {
 	fields := up.Fields
 	filename, content := up.Files[0].Name, up.Files[0].Content
-	key := "SYNO.FileStation.Upload.upload"
-
-	f.mu.Lock()
-	code := f.popFailure(key)
-	after := f.failAfter[key]
-	delete(f.failAfter, key)
-	f.mu.Unlock()
-
-	if code != 0 {
-		replyFail(w, code)
-		return
-	}
 
 	dest := fields.Get("path")
 	if strings.HasPrefix(dest, `"`) {
@@ -400,15 +402,6 @@ func (f *Fake) fileStationUpload(w http.ResponseWriter, up *Upload) {
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-
-	reply := func(skipped bool) {
-		if after != 0 {
-			replyFail(w, after)
-			return
-		}
-
-		replyOK(w, map[string]any{"blSkip": skipped, "file": filename, "pid": 1, "progress": 1})
-	}
 
 	if n, ok := f.node(dest); !ok || !n.dir {
 		if fields.Get("create_parents") != "true" || !f.mkdirAll(dest) {
@@ -424,7 +417,7 @@ func (f *Fake) fileStationUpload(w http.ResponseWriter, up *Upload) {
 			replyFail(w, codeFileExists)
 			return
 		case fields.Get("overwrite") == "false":
-			reply(true)
+			replyOK(w, uploadReply(filename, true))
 			return
 		case fields.Get("overwrite") != "true":
 			replyFail(w, codeFileExists)
@@ -434,7 +427,7 @@ func (f *Fake) fileStationUpload(w http.ResponseWriter, up *Upload) {
 
 	// DSM replaces an overwritten file: it gets a new crtime.
 	f.fs[target] = &fsNode{data: append([]byte(nil), content...), crtime: f.fsNow()}
-	reply(false)
+	replyOK(w, uploadReply(filename, false))
 }
 
 // AddFile puts a file at p, creating missing folders, as an edit outside

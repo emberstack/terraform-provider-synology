@@ -25,8 +25,8 @@ resource "synology_resource_monitor_alarm" "cpu" {
 
 ### Required
 
-- `metric` (String) The system resource watched, with the thresholds DSM accepts for it: `cpu` (60-99), `load_1` (1-1000), `load_5` (1-1000), `load_15` (1-1000), `memory` (1-99), `gpu` (60-99). `cpu`, `memory` and `gpu` are percentages; `load_1`, `load_5` and `load_15` the load average over 1, 5 and 15 minutes. `gpu` needs a model with an NVIDIA GPU. Changing it replaces the rule.
-- `threshold` (Number) The value above which DSM alarms, within the metric's range.
+- `metric` (String) The system resource watched: `cpu`, `load_1`, `load_5`, `load_15`, `memory`, `gpu`. `cpu`, `memory` and `gpu` are percentages; `load_1`, `load_5` and `load_15` the load average over 1, 5 and 15 minutes. `gpu` needs a model with an NVIDIA GPU, and is untested. Changing it replaces the rule.
+- `threshold` (Number) The value above which DSM alarms. Resource Monitor offers 60 to 99 for `cpu` and `gpu`, 1 to 99 for `memory` and 1 to 1000 for a load average; DSM stores others too.
 
 ### Optional
 
