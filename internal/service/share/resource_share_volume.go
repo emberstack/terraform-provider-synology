@@ -3,7 +3,6 @@ package share
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -64,16 +63,16 @@ func (r *shareResource) checkVolume(ctx context.Context, config, state shareReso
 	checkSettingsFit(v, volume, config, state, diags)
 }
 
-// unwritable returns why a shared folder cannot be written on v, or "". A volume
-// whose status DSM does not report is taken as writable.
+// unwritable returns why a shared folder cannot be written on v, or "": only a
+// read-only or crashed volume. Any other status, such as the background
+// optimizing a new pool runs or a degraded array, is left for DSM to accept
+// or refuse.
 func unwritable(v dsmstorage.Volume) string {
 	switch {
 	case v.ReadOnly != nil && *v.ReadOnly:
 		return "is read-only"
 	case v.Crashed != nil && *v.Crashed:
 		return "has crashed"
-	case v.Status != nil && *v.Status != "normal":
-		return "is not in the normal state (status " + strconv.Quote(*v.Status) + ")"
 	}
 
 	return ""

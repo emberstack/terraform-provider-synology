@@ -36,4 +36,4 @@ changes do not release; they ride out with the next one. Pick one:
 
 ## Anything reviewers should look at twice
 
-<!-- The NAS binding, `deletion_protection`, the write guard, plan modifiers, private state, deliberately unmanaged settings. Delete if none. -->
+<!-- `deletion_protection`, the write guard, plan modifiers, private state, deliberately unmanaged settings. Delete if none. -->

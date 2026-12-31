@@ -17,16 +17,6 @@ type ProviderData struct {
 	// ReadBackBudget, when set, replaces every resource's own read-back
 	// budget. Tests shorten it so a write DSM never shows fails fast.
 	ReadBackBudget time.Duration
-
-	// Identify reads which NAS the client reaches, for the NAS binding
-	// (BindToNAS). Nil turns the binding off.
-	Identify NASIdentity
-	// AllowNASRebind is the provider's opt-in to bind resources that are
-	// bound to another NAS to the one the client reaches, instead of refusing
-	// them (allow_nas_rebind).
-	AllowNASRebind bool
-
-	nasCache nasCache
 }
 
 // Budget returns the read-back budget for a resource whose own is d.

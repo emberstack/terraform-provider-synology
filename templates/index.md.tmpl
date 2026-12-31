@@ -71,26 +71,10 @@ Check the result against the certificate in DSM before trusting it: the command 
 - **Deletion protection.** Where a resource has `deletion_protection`, it is true by default and after import, and Terraform refuses to delete the object. Set it to false and apply first, or stop managing the object with a `removed` block.
 - **Destroy.** Destroying a resource deletes its object unless its page says otherwise: a settings resource, for example, leaves DSM as it is.
 - **The configuration decides.** The provider applies what the configuration says and leaves it to DSM to refuse it. That includes changes to DSM's built-in users and groups, and changes that weaken DSM, lock out the account the provider signs in with, or change that account's password. A type's page names the changes that type refuses itself.
+- **The endpoint decides which NAS.** Nothing in state names the NAS a resource was made on, so a Synology High Availability failover or a hardware replacement behind the same endpoint needs no change. Through an endpoint that reaches another NAS, a run acts on what has the same names there: an object whose DSM ID differs from the one in state is refused as replaced, while a settings resource, and an object DSM gives no such ID, is changed.
 - **Held while unavailable.** A shared folder can disappear from DSM while its volume is degraded or unmounted. A protected `synology_share` that DSM no longer lists stays in state with a warning, and plans fail until it is back or the configuration says what to do. What lives in a shared folder DSM does not list, such as its permissions, folders and files, stays in state unchanged, with a warning.
 - **Write-only secrets.** Attributes whose names end in `_wo` never reach state or a plan. Importing a file, a container project or a script task, however, copies the content DSM holds into state, also when the configuration uses a write-only form. Each description says when the value is sent: usually on create, whenever its `*_wo_version` changes, and when DSM needs it for a change. When DSM does not acknowledge a write that carried a secret, the previous version stays in state, so the next apply sends the secret again.
 - **Diagnostics** never contain a secret, a URL or a DSM reply body, except where a page says so.
-
-## NAS binding
-
-Every resource is bound to the NAS it was created on or imported from: its private state records a digest of the model and serial number DSM reports (Control Panel > Info Center). A read, a plan of a resource that exists, an update and a delete through an endpoint that reaches another NAS are refused with "Resource belongs to another NAS" before the resource reads or writes anything. Data sources and actions are not bound: they read or act on whatever NAS the endpoint reaches.
-
-When a resource is refused as bound to another NAS:
-
-1. If the endpoint reaches the wrong NAS, point it at the NAS the resource belongs to.
-2. If this NAS replaced that one (a migration, a hardware replacement, or a Synology High Availability failover that changed the serial number DSM reports), set `allow_nas_rebind` for one `terraform apply` that refreshes. Each bound resource is then rebound to this NAS with a warning. A run with `-refresh=false` does not save the new binding of a resource whose configuration did not change, and its plan warns so. Remove the setting once every resource is rebound.
-3. Otherwise, remove the resource from state (a `removed` block, or `terraform state rm`) and import it from the NAS the endpoint reaches.
-
-The binding has limits:
-
-- A DSM that reports no serial number cannot be managed: every resource operation fails with "Cannot tell which NAS the provider reaches".
-- A saved plan that only creates is not bound: the create binds each new object to the NAS the endpoint reaches when the plan is applied.
-- `terraform apply -refresh=false` that replaces a tainted object is bound only by that plan, since Terraform does not show the provider the tainted object's own binding. The resource's own checks still apply. Plan with a refresh when the endpoint may have changed.
-- The binding is an unkeyed SHA-256 digest. It tells NASes apart; it does not protect the serial number, which is printed on the NAS.
 
 ## Settings resources
 

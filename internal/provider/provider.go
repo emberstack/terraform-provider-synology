@@ -78,8 +78,6 @@ type synologyProvider struct {
 	// families are the API families the provider serves: families, plus
 	// any a test adds.
 	families []kit.Family
-	// identify makes the NAS lookup for the NAS binding.
-	identify func(*client.Client) kit.NASIdentity
 }
 
 type synologyProviderModel struct {
@@ -89,7 +87,6 @@ type synologyProviderModel struct {
 	InsecureSkipVerify types.Bool   `tfsdk:"insecure_skip_verify"`
 	Timeout            types.String `tfsdk:"timeout"`
 	TLSSPKISHA256      types.Set    `tfsdk:"tls_spki_sha256"`
-	AllowNASRebind     types.Bool   `tfsdk:"allow_nas_rebind"`
 }
 
 // Option changes how New builds the provider.
@@ -110,7 +107,7 @@ func WithReadBackBudget(d time.Duration) Option {
 // New returns a constructor for the provider at the given version.
 func New(version string, opts ...Option) func() provider.Provider {
 	return func() provider.Provider {
-		p := &synologyProvider{version: version, env: os.LookupEnv, families: families, identify: identify}
+		p := &synologyProvider{version: version, env: os.LookupEnv, families: families}
 		for _, opt := range opts {
 			opt(p)
 		}
@@ -156,15 +153,6 @@ func (p *synologyProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 					"Conflicts with `insecure_skip_verify`. Falls back to `" + EnvTLSSPKISHA256 + "`, a comma-separated list.",
 				ElementType: types.StringType,
 				Optional:    true,
-			},
-			"allow_nas_rebind": schema.BoolAttribute{
-				Description: "Every resource is bound to the NAS it was created on or imported from, by DSM's model and serial number, " +
-					"and refused when the endpoint reaches another NAS. With `allow_nas_rebind`, such a resource is bound to the NAS " +
-					"the endpoint reaches now, with a warning, instead. Set it for one run that refreshes (not `-refresh=false`, which " +
-					"saves the new binding only for resources the run changes) after this NAS replaced the old one (a migration, a " +
-					"hardware replacement, or a Synology High Availability failover to a node that reports another serial number), then " +
-					"remove it. Defaults to `false`. Falls back to `" + EnvAllowNASRebind + "`.",
-				Optional: true,
 			},
 		},
 	}
@@ -225,16 +213,7 @@ func (p *synologyProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 
-	rebind, err := boolOrEnv(config.AllowNASRebind, p.env, EnvAllowNASRebind)
-	if err != nil {
-		kit.AddError(&resp.Diagnostics, "Invalid DSM provider configuration", err)
-		return
-	}
-
-	data := &kit.ProviderData{
-		Client: c, ReadBackBudget: p.readBackBudget,
-		Identify: p.identify(c), AllowNASRebind: rebind,
-	}
+	data := &kit.ProviderData{Client: c, ReadBackBudget: p.readBackBudget}
 	resp.DataSourceData = data
 	resp.ResourceData = data
 	resp.ActionData = data
@@ -310,9 +289,7 @@ func (p *synologyProvider) DataSources(_ context.Context) []func() datasource.Da
 func (p *synologyProvider) Resources(_ context.Context) []func() resource.Resource {
 	var out []func() resource.Resource
 	for _, f := range p.families {
-		for _, r := range f.Resources {
-			out = append(out, kit.BindToNAS(r))
-		}
+		out = append(out, f.Resources...)
 	}
 
 	return out

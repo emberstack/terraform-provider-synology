@@ -26,17 +26,19 @@ func TestValidVolumePath(t *testing.T) {
 func TestUnwritable(t *testing.T) {
 	t.Parallel()
 
-	yes, normal, degraded := true, "normal", "degrade"
+	yes, normal, degraded, optimizing := true, "normal", "degrade", "background_optimizing"
 
 	for name, c := range map[string]struct {
 		volume dsmstorage.Volume
 		want   string
 	}{
-		"healthy":             {dsmstorage.Volume{Status: &normal}, ""},
-		"status not reported": {dsmstorage.Volume{}, ""},
-		"read-only":           {dsmstorage.Volume{Status: &normal, ReadOnly: &yes}, "is read-only"},
-		"crashed":             {dsmstorage.Volume{Status: &normal, Crashed: &yes}, "has crashed"},
-		"another status":      {dsmstorage.Volume{Status: &degraded}, `is not in the normal state (status "degrade")`},
+		"healthy":                {dsmstorage.Volume{Status: &normal}, ""},
+		"status not reported":    {dsmstorage.Volume{}, ""},
+		"read-only":              {dsmstorage.Volume{Status: &normal, ReadOnly: &yes}, "is read-only"},
+		"crashed":                {dsmstorage.Volume{Status: &normal, Crashed: &yes}, "has crashed"},
+		"background optimizing":  {dsmstorage.Volume{Status: &optimizing}, ""},
+		"degraded":               {dsmstorage.Volume{Status: &degraded}, ""},
+		"degraded and read-only": {dsmstorage.Volume{Status: &degraded, ReadOnly: &yes}, "is read-only"},
 	} {
 		if got := unwritable(c.volume); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)

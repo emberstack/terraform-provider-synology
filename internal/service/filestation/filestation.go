@@ -154,8 +154,8 @@ func existsDetail(p string, isDir bool) string {
 // refuseAnotherObject reports, and returns false for, an entry at a path
 // state holds whose creation time is not the one state recorded: another
 // object took the path since state last read it, as state that was not
-// refreshed (terraform apply -refresh=false, or a tainted object's
-// replacement on another NAS) shows. Such an object is never deleted.
+// refreshed (terraform apply -refresh=false) shows. Such an object is never
+// deleted.
 func refuseAnotherObject(e dsmfilestation.Entry, recorded types.String, kind string, diags *diag.Diagnostics) bool {
 	if !kit.Known(recorded) || e.CrTime == nil || unixTime(*e.CrTime) == recorded.ValueString() {
 		return true

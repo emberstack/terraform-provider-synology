@@ -254,8 +254,8 @@ jobs:
           SYNOLOGY_TEST_PROVIDER_DIR="$dir" go test ./... -count=1 -timeout 30m
 
       # Terraform runs resources in parallel on one client. These packages hold
-      # what they share: the session, the locks and the NAS binding. The same
-      # list as `task test-race`.
+      # what they share: the session and the locks. The same list as
+      # `task test-race`.
       - name: Test for data races
         id: race
         if: ${{ !cancelled() }}

@@ -181,18 +181,17 @@ map the test passes (`provider.WithEnv`, through `acctest.Factories`), so tests 
 process environment, and `SYNOLOGY_*` variables in your shell do not reach them. The whole suite
 takes about two minutes.
 
-A few tests run the real Terraform CLI instead, in a fresh folder, against the fake DSM and a built
-provider loaded through `dev_overrides`: the NAS-binding tests in `internal/provider`
-(`TestNASBinding…CLI`) and `TestFileStationSharingLinkIDInCLIOutput`. `task test` runs
-them; a plain `go test` skips them unless `SYNOLOGY_TEST_PROVIDER_DIR` names a folder holding a build
+One test runs the real Terraform CLI instead, in a fresh folder, against the fake DSM and a built
+provider loaded through `dev_overrides`: `TestFileStationSharingLinkIDInCLIOutput`. `task test` runs
+it; a plain `go test` skips it unless `SYNOLOGY_TEST_PROVIDER_DIR` names a folder holding a build
 of this copy (`task build` puts one in `bin/`):
 
 ```sh
 task build
-SYNOLOGY_TEST_PROVIDER_DIR="$PWD/bin" go test ./internal/provider ./internal/service/filestation -count=1 -run CLI
+SYNOLOGY_TEST_PROVIDER_DIR="$PWD/bin" go test ./internal/service/filestation -count=1 -run CLI
 ```
 
-CI builds the provider and sets `SYNOLOGY_TEST_PROVIDER_DIR`, so they run there on every change. A
+CI builds the provider and sets `SYNOLOGY_TEST_PROVIDER_DIR`, so it runs there on every change. A
 test starts the CLI with `acctest.TerraformCLI`.
 
 Run one package, or one test:
@@ -708,7 +707,7 @@ Each fact has one home, so that adding a type never means editing a list somewhe
 | What | Where |
 |---|---|
 | What one type manages, refuses, leaves alone and does on destroy | Its schema descriptions, and so its page in `docs/` |
-| What every resource shares: credentials, TLS, sign-in, the NAS binding, settings resources, write-only secrets | `templates/index.md.tmpl`, the provider page |
+| What every resource shares: credentials, TLS, sign-in, settings resources, write-only secrets | `templates/index.md.tmpl`, the provider page |
 | What the provider is, how to start, how versions work | `README.md`, which links to `docs/` for everything else |
 | How and why it is built, with the family table | `design/architecture.md` |
 

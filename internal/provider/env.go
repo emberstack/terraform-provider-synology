@@ -30,10 +30,6 @@ const (
 	// EnvTLSSPKISHA256 holds certificate pins, comma-separated.
 	EnvTLSSPKISHA256 = "SYNOLOGY_TLS_SPKI_SHA256"
 
-	// EnvAllowNASRebind binds resources bound to another NAS to the one the
-	// endpoint reaches, instead of refusing them.
-	EnvAllowNASRebind = "SYNOLOGY_ALLOW_NAS_REBIND"
-
 	// EnvAccWritePrefix makes the client refuse, before sending, every write
 	// to an object whose name lacks this prefix. Acceptance tests set it.
 	EnvAccWritePrefix = "SYNOLOGY_ACC_WRITE_PREFIX"

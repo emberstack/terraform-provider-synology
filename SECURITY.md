@@ -19,8 +19,7 @@ that make sense here are:
   plan, a log, a diagnostic or a URL where the documentation says it does not;
 - the provider accepting a DSM certificate that `ca_file` or `tls_spki_sha256` should have refused,
   following a redirect, or sending a request over plain HTTP to an `https://` endpoint;
-- a write landing on an object the configuration does not name, or on another NAS than the one a
-  resource is bound to;
+- a write landing on an object the configuration does not name;
 - a supply-chain problem in the build or release: a compromised or mutable workflow action, an
   over-scoped token, a release whose checksums or signature do not verify.
 

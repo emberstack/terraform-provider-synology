@@ -134,6 +134,10 @@ func TestSchemas(t *testing.T) {
 			}
 		}
 
+		if _, ok := r.(fwresource.ResourceWithConfigure); !ok {
+			t.Errorf("%s cannot be configured", meta.TypeName)
+		}
+
 		if _, ok := r.(fwresource.ResourceWithIdentity); !ok {
 			t.Errorf("%s has no resource identity", meta.TypeName)
 		}
@@ -370,45 +374,14 @@ func TestBooleanVariableMustParse(t *testing.T) {
 
 	f := dsmfake.New(t)
 
+	// The block leaves insecure_skip_verify out, so its variable is read.
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, provider.EnvAllowNASRebind, "maybe")),
+		ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, provider.EnvInsecureSkipVerify, "maybe")),
 		Steps: []resource.TestStep{{
-			Config:      acctest.FakeConfig(f, `data "synology_groups" "all" {}`),
-			ExpectError: regexp.MustCompile(`SYNOLOGY_ALLOW_NAS_REBIND="maybe"\s+is\s+not\s+a\s+boolean`),
+			Config:      "provider \"synology\" {\n  endpoint = \"" + f.URL() + "\"\n}\n" + `data "synology_groups" "all" {}`,
+			ExpectError: regexp.MustCompile(`SYNOLOGY_INSECURE_SKIP_VERIFY="maybe"\s+is\s+not\s+a\s+boolean`),
 		}},
 	})
-}
-
-// allow_nas_rebind in the provider block wins over its variable, which is not
-// even read.
-func TestRebindInTheBlockWins(t *testing.T) {
-	t.Parallel()
-
-	f := dsmfake.New(t)
-	config := func(rebind bool) string {
-		return strings.Replace(nasConfig(f, true, nasGroup), "= true\n}", "= "+strconv.FormatBool(rebind)+"\n}", 1)
-	}
-
-	run := func(variable string, steps ...resource.TestStep) {
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: acctest.Factories(acctest.FakeEnv(f, provider.EnvAllowNASRebind, variable)),
-			Steps:                    steps,
-		})
-	}
-
-	run("maybe", resource.TestStep{Config: config(false)})
-
-	run("true",
-		resource.TestStep{Config: config(false)},
-		// Another NAS behind the endpoint: the variable would rebind.
-		resource.TestStep{PreConfig: serial(f, otherSerial), Config: config(false), PlanOnly: true, ExpectError: anotherNAS},
-		resource.TestStep{PreConfig: serial(f, fakeSerial), Config: config(false), PlanOnly: true},
-	)
-
-	run("false",
-		resource.TestStep{Config: config(false)},
-		resource.TestStep{PreConfig: serial(f, otherSerial), Config: config(true)},
-	)
 }
 
 func TestMissingCredentials(t *testing.T) {
@@ -474,7 +447,8 @@ func TestReplyLostOnTheNetwork(t *testing.T) {
 
 	f := dsmfake.New(t)
 	group := func(description string) string {
-		return nasConfig(f, false, strings.Replace(nasGroup, `"tfacc-nas"`, `"tfacc-nas"`+"\n  description = "+strconv.Quote(description), 1))
+		return acctest.FakeConfig(f, "resource \"synology_group\" \"test\" {\n  name                = \"tfacc-lost\"\n  description         = "+
+			strconv.Quote(description)+"\n  deletion_protection = false\n}\n")
 	}
 
 	resource.UnitTest(t, resource.TestCase{

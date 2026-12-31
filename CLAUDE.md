@@ -41,8 +41,7 @@ is safe.
    and a major only comes from `+semver: major`. Mark every break: unmarked, it ships as a patch to
    consumers pinned `~> 0.N.0`. ([why](DEVELOPMENT.md#versions))
 9. **What users' state holds is a contract once released**: schemas, resource identities, import IDs
-   and private state (the NAS binding's digest included). Change one only with a state upgrade or a
-   marked break.
+   and private state. Change one only with a state upgrade or a marked break.
 10. **Never create, move or delete a `v*` tag, or edit a published release, by hand.** The pipeline
     tags; a published version's checksums sit in consumers' lock files. Fix a bad release with the
     next one.

@@ -12,7 +12,7 @@ The reference is generated from the provider's schema and examples into [`docs/`
 Terraform Registry shows the same pages for each release:
 
 - [The provider page](docs/index.md): configuration, credentials and TLS, how the provider treats
-  DSM's objects, the NAS binding, settings resources and the limitations that apply to all of them.
+  DSM's objects, settings resources and the limitations that apply to all of them.
 - [Resources](docs/resources/), [data sources](docs/data-sources/) and [actions](docs/actions/): one
   page per type, with what it manages, an example and every attribute.
 
@@ -73,8 +73,6 @@ The [provider page](docs/index.md#how-the-provider-behaves) has the details; in 
 - Passwords, keys and other secrets are write-only attributes (names ending in `_wo`): they never
   reach state or a plan. Importing a file, a container project or a script task does copy its
   content into state.
-- Every resource is bound to the NAS it was created on or imported from, so an endpoint that now
-  reaches another NAS cannot read, change or delete what is there.
 
 ## Versions
 

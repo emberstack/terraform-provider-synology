@@ -624,8 +624,8 @@ func TestFileStationFileDigestBoundary(t *testing.T) {
 }
 
 // A file that another file replaced at its path after state last read it is
-// not deleted: a plan without refresh (terraform apply -refresh=false, as
-// with a tainted object's replacement on another NAS) carries stale state.
+// not deleted: a plan without refresh (terraform apply -refresh=false)
+// carries stale state.
 func TestFileStationFileDeleteRefusesAnotherFile(t *testing.T) {
 	t.Parallel()
 
