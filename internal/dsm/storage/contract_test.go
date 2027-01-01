@@ -239,7 +239,7 @@ func TestStorageContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dsmtest.CheckShapes(t, recordings, "SYNO.Core.Storage.", "SYNO.Storage.CGI.")
+	dsmtest.CheckShapes(t, recordings, "SYNO.Core.Storage.", "SYNO.Storage.CGI.Storage.", "SYNO.Storage.CGI.BtrfsDedupe.")
 }
 
 // TestAccStorageContract reads only, so it needs no write opt-in.
@@ -265,6 +265,185 @@ func TestAccStorageScheduleContract(t *testing.T) {
 		func(ctx context.Context, r storage.Reclaim) error { return storage.SetReclaim(ctx, c, r) })
 
 	contract(t, c, acctest.ShareVolume(t, c), true)
+}
+
+// smartTestContract is how the test scheduler answers the calls the provider
+// makes. Its one task is off whenever its schedule could be due, on only while
+// it is set for a date far ahead, and never run.
+func smartTestContract(t *testing.T, c *client.Client, token string) {
+	t.Helper()
+
+	ctx := context.Background()
+	name := func(suffix string) string { return dsmtest.Prefix + token + "-" + suffix }
+	far := storage.SmartTestSchedule{Frequency: storage.SmartTestDate, Date: "2028-06-15", DateRepeat: "none", Hour: 3, Minute: 30}
+
+	kept, err := storage.SmartTestDefaults(ctx, c)
+	if err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+
+	if kept.Owner != "root" || kept.AdvRange == "" || kept.Date == "" || kept.Days == "" || kept.Repeat == nil {
+		t.Errorf("defaults = %+v; want the owner root, a range of IronWolf tests, a date, days and a repeat", kept)
+	}
+
+	before, err := storage.SmartTests(ctx, c)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	// A create answers without an id; the list names the task.
+	spec := storage.SmartTestSpec{Name: name("a"), Enabled: false, Style: storage.SmartTestStyleQuick, Schedule: far}
+	if err := storage.CreateSmartTest(ctx, c, spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	made, err := storage.SmartTestsNamed(ctx, c, spec.Name)
+	if err != nil || len(made) != 1 {
+		t.Fatalf("tasks named %s after create = %+v, %v; want one", spec.Name, made, err)
+	}
+
+	id := made[0].ID
+
+	for _, l := range before {
+		if l.ID == id {
+			t.Errorf("the new task has id %d, which a task had before the create", id)
+		}
+	}
+
+	read := func(what string, want storage.SmartTestSpec) storage.SmartTest {
+		t.Helper()
+
+		l, found, err := storage.FindSmartTest(ctx, c, id)
+		if err != nil || !found {
+			t.Fatalf("%s: find = %v, %v", what, found, err)
+		}
+
+		got, err := storage.GetSmartTest(ctx, c, id)
+		if err != nil {
+			t.Fatalf("%s: get: %v", what, err)
+		}
+
+		if l.Name != want.Name || l.Enabled == nil || *l.Enabled != want.Enabled {
+			t.Errorf("%s: listed %+v; want name %s and enabled %v", what, l, want.Name, want.Enabled)
+		}
+
+		if got.Name != want.Name || got.Enabled != want.Enabled || got.Style != want.Style ||
+			got.TestType != storage.SmartTestTypeSmart || got.Range != storage.SmartTestRangeAll {
+			t.Errorf("%s: task %+v; want %+v, a S.M.A.R.T. test of every drive", what, got, want)
+		}
+
+		if got.Schedule == nil || !got.Schedule.Equal(want.Schedule) {
+			t.Errorf("%s: schedule %+v (%v); want %+v", what, got.Schedule, got.ScheduleErr, want.Schedule)
+		}
+
+		return got
+	}
+
+	current := read("after create", spec)
+
+	// The names of test tasks are unique: a second create is refused and
+	// makes nothing.
+	if err := storage.CreateSmartTest(ctx, c, spec); client.ErrorCode(err) != storage.CodeSmartTestFailed {
+		t.Errorf("create of a taken name: %v; want code %d", err, storage.CodeSmartTestFailed)
+	}
+
+	if same, err := storage.SmartTestsNamed(ctx, c, spec.Name); err != nil || len(same) != 1 {
+		t.Errorf("tasks named %s after a second create = %+v, %v; want one", spec.Name, same, err)
+	}
+
+	// set writes the whole task: it turns it on and off, renames it in
+	// place and changes the test and the schedule.
+	spec.Enabled = true
+	if err := storage.SetSmartTest(ctx, c, current, spec); err != nil {
+		t.Fatalf("set on: %v", err)
+	}
+
+	current = read("after set on", spec)
+
+	spec = storage.SmartTestSpec{
+		Name: name("b"), Enabled: false, Style: storage.SmartTestStyleExtended,
+		Schedule: storage.SmartTestSchedule{
+			Frequency: storage.SmartTestDate, Date: "2028-06-15", DateRepeat: "every_3_months", Hour: 1, Minute: 5, RepeatHours: 2, RepeatUntilHour: 21,
+		},
+	}
+	if err := storage.SetSmartTest(ctx, c, current, spec); err != nil {
+		t.Fatalf("set renamed, extended, off: %v", err)
+	}
+
+	current = read("after set renamed", spec)
+
+	if gone, err := storage.SmartTestsNamed(ctx, c, name("a")); err != nil || len(gone) != 0 {
+		t.Errorf("tasks of the old name after a rename = %+v, %v; want none", gone, err)
+	}
+
+	// On days of the week DSM stores no repeat, whatever it was sent.
+	spec.Schedule = storage.SmartTestSchedule{Frequency: storage.SmartTestWeekly, DaysOfWeek: []string{"friday", "monday"}, DateRepeat: "none", Hour: 4}
+	if err := storage.SetSmartTest(ctx, c, current, spec); err != nil {
+		t.Fatalf("set weekly: %v", err)
+	}
+
+	current = read("after set weekly", spec)
+
+	if current.Kept.Repeat == nil || *current.Kept.Repeat != 0 || current.Kept.Days != "1,5" || current.Kept.Date == "" {
+		t.Errorf("a weekly schedule keeps %+v; want repeat 0, days 1,5 and a date", current.Kept)
+	}
+
+	spec.Schedule = far
+	if err := storage.SetSmartTest(ctx, c, current, spec); err != nil {
+		t.Fatalf("set back to a date: %v", err)
+	}
+
+	current = read("after set back to a date", spec)
+
+	// Delete, then every call that names the id is refused and makes
+	// nothing.
+	if err := storage.DeleteSmartTest(ctx, c, id); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	if _, found, err := storage.FindSmartTest(ctx, c, id); err != nil || found {
+		t.Errorf("find after delete = %v, %v; want not found", found, err)
+	}
+
+	for what, err := range map[string]error{
+		"delete again":     storage.DeleteSmartTest(ctx, c, id),
+		"set of a deleted": storage.SetSmartTest(ctx, c, current, spec),
+	} {
+		if client.ErrorCode(err) != storage.CodeSmartTestFailed {
+			t.Errorf("%s task: %v; want code %d", what, err, storage.CodeSmartTestFailed)
+		}
+	}
+
+	if _, err := storage.GetSmartTest(ctx, c, id); client.ErrorCode(err) != storage.CodeSmartTestFailed {
+		t.Errorf("get of a deleted task: %v; want code %d", err, storage.CodeSmartTestFailed)
+	}
+
+	if left, err := storage.SmartTestsNamed(ctx, c, spec.Name); err != nil || len(left) != 0 {
+		t.Errorf("tasks named %s after a set of a deleted one = %+v, %v; want none", spec.Name, left, err)
+	}
+}
+
+func TestStorageSmartTestContract(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	c, recordings := dsmtest.FakeClient(t, f)
+
+	smartTestContract(t, c, "fake")
+
+	if err := c.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	dsmtest.CheckShapes(t, recordings, "SYNO.Storage.CGI.Smart.")
+}
+
+// TestAccStorageSmartTestContract creates, changes and deletes one tfacc-
+// test task. It is a plain write test: it changes no setting.
+func TestAccStorageSmartTestContract(t *testing.T) {
+	c, token := acctest.Setup(t, acctest.SmartTestTasks)
+
+	smartTestContract(t, c, token)
 }
 
 func TestWeek(t *testing.T) {

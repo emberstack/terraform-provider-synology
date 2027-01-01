@@ -1,0 +1,34 @@
+{
+  "api": "SYNO.Storage.CGI.Smart.Scheduler",
+  "http_status": 200,
+  "method": "list",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "items": [
+        {
+          "action": "string",
+          "app": "string",
+          "app_args": "string",
+          "app_name": "string",
+          "can_run": "bool",
+          "edit_app": "string",
+          "edit_form": "string",
+          "enabled": "bool",
+          "id": "number",
+          "next_trigger_time": "string",
+          "simple_edit_form": "bool",
+          "task_name": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

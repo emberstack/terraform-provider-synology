@@ -240,3 +240,121 @@ func TestAccStorageSpaceReclamationSchedule(t *testing.T) {
 		},
 	})
 }
+
+// TestAccStorageSmartTestTask creates, imports, changes and deletes one tfacc-
+// test task through Terraform. The task is off whenever its schedule could be
+// due, and on only while it is set for a date far ahead.
+func TestAccStorageSmartTestTask(t *testing.T) {
+	c, token := acctest.Setup(t, acctest.SmartTestTasks)
+	name, renamed := acctest.Prefix+token+"-a", acctest.Prefix+token+"-a2"
+
+	const addr = "synology_storage_smart_test_task.test"
+
+	config := func(body string) string {
+		return acctest.LiveConfig("\nresource \"synology_storage_smart_test_task\" \"test\" {\n" + body + "\n}\n")
+	}
+
+	far := `  schedule = {
+    frequency = "date"
+    date      = "2028-06-15"
+    hour      = 3
+    minute    = 30
+  }`
+
+	var id int64
+
+	live := func(n string, check func(dsmstorage.SmartTest) error) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			tasks, err := dsmstorage.SmartTestsNamed(context.Background(), c, n)
+			if err != nil || len(tasks) != 1 {
+				return fmt.Errorf("test tasks named %s: %d, %v", n, len(tasks), err)
+			}
+
+			if id == 0 {
+				id = tasks[0].ID
+			}
+
+			if tasks[0].ID != id {
+				return fmt.Errorf("the task named %s has id %d, not %d: it was replaced, not changed in place", n, tasks[0].ID, id)
+			}
+
+			got, err := dsmstorage.GetSmartTest(context.Background(), c, id)
+			if err != nil {
+				return err
+			}
+
+			return check(got)
+		}
+	}
+
+	is := func(enabled bool, style string, schedule dsmstorage.SmartTestSchedule) func(dsmstorage.SmartTest) error {
+		return func(got dsmstorage.SmartTest) error {
+			if got.Enabled != enabled || got.Style != style || got.TestType != dsmstorage.SmartTestTypeSmart ||
+				got.Range != dsmstorage.SmartTestRangeAll || got.Schedule == nil || !got.Schedule.Equal(schedule) {
+				return fmt.Errorf("DSM's task = %+v with schedule %+v (%v)", got, got.Schedule, got.ScheduleErr)
+			}
+
+			return nil
+		}
+	}
+
+	onDate := dsmstorage.SmartTestSchedule{Frequency: "date", Date: "2028-06-15", DateRepeat: "none", Hour: 3, Minute: 30}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.LiveFactories(),
+		CheckDestroy:             acctest.CheckGone(c, acctest.SmartTestTasks, name, renamed),
+		Steps: []resource.TestStep{
+			{
+				Config: config("  name    = \"" + name + "\"\n  enabled = false\n  type    = \"quick\"\n" + far),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					live(name, is(false, dsmstorage.SmartTestStyleQuick, onDate)),
+					resource.TestCheckResourceAttr(addr, "schedule.date_repeat", "none"),
+					resource.TestCheckNoResourceAttr(addr, "schedule.days_of_week"),
+				),
+			},
+			{
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateIdFunc: func(*terraform.State) (string, error) { return fmt.Sprint(id), nil },
+				ImportStateVerify: true,
+			},
+			{
+				ResourceName:    addr,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithResourceIdentity,
+			},
+			{
+				// On, while the date is far ahead.
+				Config: config("  name = \"" + name + "\"\n  type = \"quick\"\n" + far),
+				Check:  live(name, is(true, dsmstorage.SmartTestStyleQuick, onDate)),
+			},
+			{
+				// Renamed in place, off, extended, weekly with an hourly repeat.
+				Config: config("  name    = \"" + renamed + "\"\n  enabled = false\n  type    = \"extended\"\n" + `  schedule = {
+    frequency          = "weekly"
+    days_of_week       = ["monday", "friday"]
+    hour               = 1
+    repeat_every_hours = 2
+    repeat_until_hour  = 21
+  }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					live(renamed, is(false, dsmstorage.SmartTestStyleExtended, dsmstorage.SmartTestSchedule{
+						Frequency: "weekly", DaysOfWeek: []string{"monday", "friday"}, DateRepeat: "none", Hour: 1, RepeatHours: 2, RepeatUntilHour: 21,
+					})),
+					resource.TestCheckResourceAttr(addr, "schedule.repeat_until_hour", "21"),
+					resource.TestCheckNoResourceAttr(addr, "schedule.date"),
+				),
+			},
+			{
+				Config: config("  name    = \"" + renamed + "\"\n  enabled = false\n  type    = \"extended\"\n" + `  schedule = {
+    frequency   = "date"
+    date        = "2028-06-15"
+    date_repeat = "every_6_months"
+    hour        = 5
+  }`),
+				Check: live(renamed, is(false, dsmstorage.SmartTestStyleExtended,
+					dsmstorage.SmartTestSchedule{Frequency: "date", Date: "2028-06-15", DateRepeat: "every_6_months", Hour: 5})),
+			},
+		},
+	})
+}

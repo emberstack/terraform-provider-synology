@@ -73,6 +73,7 @@ func init() {
 		"SYNO.Core.Storage.Disk":       {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 		"SYNO.Storage.CGI.Storage":     {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 		"SYNO.Storage.CGI.BtrfsDedupe": {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
+		smartSchedulerAPI:              {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 	}, func(f *Fake, w http.ResponseWriter, key, _ string, form url.Values) bool {
 		if !strings.HasPrefix(key, "SYNO.Core.Storage.") && !strings.HasPrefix(key, "SYNO.Storage.CGI.") {
 			return false
@@ -84,6 +85,12 @@ func init() {
 
 		f.mu.Lock()
 		defer f.mu.Unlock()
+
+		if method, ok := strings.CutPrefix(key, smartSchedulerAPI+"."); ok {
+			f.smartTest(w, method, form)
+			return true
+		}
+
 		f.storage(w, key, form)
 
 		return true

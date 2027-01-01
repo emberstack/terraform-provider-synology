@@ -51,7 +51,7 @@ The provider's types are grouped in families. Each family is a service package, 
 | `support` | `synology_support_access` | | |
 | `upgrade` | `synology_dsm_update` | | |
 | `configbackup` | | `synology_config_backup` | |
-| `storage` | `synology_storage_scrubbing_schedule`, `synology_storage_space_reclamation_schedule`, `synology_storage_dedupe_schedule` | `synology_storage_volumes`, `synology_storage_volume`, `synology_storage_pools`, `synology_storage_disks` | |
+| `storage` | `synology_storage_scrubbing_schedule`, `synology_storage_space_reclamation_schedule`, `synology_storage_dedupe_schedule`, `synology_storage_smart_test_task` | `synology_storage_volumes`, `synology_storage_volume`, `synology_storage_pools`, `synology_storage_disks` | |
 | `iscsi` | `synology_iscsi_lun`, `synology_iscsi_target` | `synology_iscsi_luns`, `synology_iscsi_targets` | |
 | `systeminfo` | | `synology_system_info` | |
 | `apiinfo` | | `synology_api_info` | |
@@ -673,6 +673,23 @@ Three settings resources: `synology_storage_scrubbing_schedule` (ID `scrubbing`)
 
 A schedule plan is 168 characters of `0`/`1`, index `24 * day + hour`, day 0 = Sunday (Storage Manager reads `charAt(24*getDay()+hour)`; DSM's default dedupe plan, weekends whole and weekday nights only, reads that way). Scrubbing `interval` is an enum, not months: 1 = monthly, 2 = every 3 months, 3 = every 6 months, 4 = yearly; 0 on a DSM that never had a schedule. Both scrubbing writes are sent in Storage Manager's order, spaces first, and read back together. An apply reads `load_info`, which lists the spaces DSM can scrub, once. The configured spaces are checked against it only when their order would change, and an order changed in DSM after the plan stops the apply only when it would be overwritten. Every write to `SYNO.Storage.CGI.Storage` (scrubbing and space reclamation, which live in one Storage Manager configuration) holds one in-process lock, `dsmstorage.Lock`, from the read before it to the read that confirms it. `available_spaces` lists the storage pools `load_info` offers, and the volumes only on a DSM without pools, as Storage Manager's form does. Turning the schedule off sends `set_new_schedule` false, as Storage Manager does.
 
+### S.M.A.R.T. test tasks: `SYNO.Storage.CGI.Smart.Scheduler`
+
+`synology_storage_smart_test_task` manages the tasks of Storage Manager > HDD/SSD > Settings > Test Scheduler through `SYNO.Storage.CGI.Smart.Scheduler` (1, JSON), as Storage Manager's own page calls it. The tasks are Task Scheduler tasks: they share its ids, and `SYNO.Core.TaskScheduler` lists them with type `custom`, so `synology_tasks` shows them. The API names its schedule keys differently from Task Scheduler's v4 (`min`, `repeat`, `week_name`), and offers less: days of the week, or a date with a repeat, and an hourly repeat. The family has its own codec for it, `SmartTestSchedule`.
+
+| Method | Parameters | Answer | Guard |
+|---|---|---|---|
+| `list` | none | `{items, total}`: every test task, each with `id`, `task_name`, `enabled`, `next_trigger_time` and the text DSM shows | |
+| `get` | `id`; `-1` for the values of a new task | `{task: [{basic, app, schedule}]}`: `basic` with `id`, `task_name`, `owner`, `enabled` (`on` when it is); `app` with `test_type` (`smart`, or `adv` and `all` for IronWolf tests), `test_style` (`quick`, `extend`), `test_range` (`all`, or `sel` with `selected_disks`), `adv_test_range`; `schedule` with `date_type`, `week_name`, `date`, `repeat`, `hour`, `min`, `repeat_hour`, `repeat_min`, `last_work_hour` | |
+| `set` | `basic` and `app`, the same object: `id` as text (`"-1"` creates), `test_type`, `task_name`, `owner`, `enabled` (`"true"`/`"false"`), `test_style`, `test_range`, `adv_test_range`; and `schedule` | No data | `task_name` in both; for a write of an existing task, `id` a seen id in both |
+| `delete` | `tasks`: a list of ids | No data | `tasks[]` seen ids |
+
+| Code | Meaning | Provider |
+|---|---|---|
+| 117 | `get`, `set` and `delete` of an id DSM does not have; a `set` whose name another test task has (`errors` `{reason}`). DSM did not act. It is also DSM's code for a busy system | The client treats 117 as an unknown outcome: the list decides absence, a create refuses a taken name from the list read before it, and every write is read back |
+
+A write sends back what DSM holds and the provider does not manage (`SmartTestKept`), as Storage Manager's form does: the owner, the range of IronWolf tests, and the half of the schedule the frequency does not use. A create reads those from `get` of `-1` first; a failure of that read is a create that was never sent (`NotSentError`).
+
 ### iSCSI: `SYNO.Core.ISCSI.LUN`, `SYNO.Core.ISCSI.Target`
 
 | Method | Parameters | Answer | Guard |
@@ -1233,6 +1250,14 @@ Both script resources keep a write-only script out of state (`scriptModeAfter`):
 
 `synology_tasks` leaves `action` null for scheduled scripts, whose summary quotes the script. DSM 7.4.1 summarises a triggered script task with a fixed 19-byte label that does not quote the script (checked on the test DSM), so `action` stays as DSM shows it there. `synology_task_run` binds a literal `scheduled_task_id`; since DSM gives a new task the id of a deleted one, the resource's `id` is the reference to use.
 
+### Test tasks
+
+| Resource | Identity and import ID | Notes |
+|---|---|---|
+| `synology_storage_smart_test_task` | `id` (Int64); import ID the decimal id | A S.M.A.R.T. test of every supported drive: `type` `quick` or `extended`; `schedule` single nested object (`frequency` weekly or date; `days_of_week`, `date`, `date_repeat`, `hour`, `minute`, `repeat_every_hours`, `repeat_until_hour`); no deletion protection, a task holds no data. The id is bound and the name checked on every read, update and delete, as for a scheduled script; create and a rename refuse a name another test task has from the list, before sending: DSM refuses it too, with its code for a busy system |
+
+A create holds the `smart-test-create` lock from the list before it to the read that names the new task: DSM's answer names none, so the task is the one of its name that was not listed before. A create whose outcome is unknown is read once, and saved, tainted, only when that task is exactly what was sent. A task that tests selected drives, an IronWolf Health test and a schedule of another shape are refused on every read, an import included: state has no form for them. Plan-time validation runs the codec's rules: the frequency, the days, the date and its repeat, and the hours and minutes of a time of day. The `RenamePending` marker works as for scheduled scripts ([Script tasks](#script-tasks)).
+
 ### Packages
 
 `synology_package` is bound to the package id, which is DSM's id for it; there is no other id to bind, so a package uninstalled and installed again outside Terraform is the same package.
@@ -1703,6 +1728,10 @@ These are the DSM 7.4.1-90080 Update 2 behaviours the code relies on, and what t
 | `set_data_scrubbing_schedule` with a space DSM cannot schedule answers 117, a code the client treats as an unknown outcome. With no space scheduled it applies the empty order, and answers 117 too while the plan has no interval | Spaces are checked against `load_info` when a new order would be sent; the read-back decides whether an empty order was applied |
 | `set_space_reclaim_schedule` takes `run_all_time` and an all-zero `schedule_table`; Storage Manager itself sends only `run_setting_time` and refuses an empty table | `run_all_time` restores DSM's default; an empty window with `limit_run_time` is taken |
 | `BtrfsDedupe` `set_schedule_plan` takes an all-zero plan | Allowed (deduplication then never runs on its schedule) |
+| Test scheduler `set` answers without data, also for a create; the names of test tasks are unique | The new task is found in the list by its name, under a lock; create refuses a taken name before sending |
+| Test scheduler `set` writes the whole task: it honours `enabled`, renames in place, and keeps the `app` object as sent, so a task it created holds `id` `"-1"` there | One `set` per create and per update; the read-back never compares `app.id` |
+| On days of the week DSM stores the day of the write as `date` and `repeat` 0, whatever it is sent; on a date it keeps the `week_name` it is sent | Read ignores the half of a schedule its frequency does not use, and a write sends it back as DSM has it |
+| Test scheduler `get`, `set` and `delete` of an id DSM does not have answer 117, and none makes a task; `get` of `-1` answers the values of a new task | Absence is decided from the list; a delete is confirmed by the list |
 
 ### iSCSI
 

@@ -13,6 +13,7 @@ var Family = kit.Family{
 	Resources: []func() resource.Resource{
 		NewStorageDedupeScheduleResource,
 		NewStorageScrubbingScheduleResource,
+		NewStorageSmartTestTaskResource,
 		NewStorageSpaceReclamationScheduleResource,
 	},
 	DataSources: []func() datasource.DataSource{

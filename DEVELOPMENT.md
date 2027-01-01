@@ -441,7 +441,7 @@ Write tests touch only objects they create:
   `ContainerNetworks`, `ContainerRegistries`, `Certificates`, `ReverseProxyRules`,
   `AccessControlProfiles`, `ISCSILUNs`, `ISCSITargets`, `ScheduledTasks`, `TriggeredTasks`,
   `RsyncAccounts`, `SharingLinks`, `ISOMounts`, `NotificationWebhooks`, `NotificationTemplates`,
-  `UniversalSearchFolders` and `ResourceMonitorAlarms`. A kind's `Before` kinds are swept first,
+  `UniversalSearchFolders`, `ResourceMonitorAlarms` and `SmartTestTasks`. A kind's `Before` kinds are swept first,
   whatever the test asked for: container projects before shared folders and Docker networks (a
   network sweep disconnects only `tfacc-` containers, and reports a network that has others),
   reverse proxy rules before certificates and access control profiles (the

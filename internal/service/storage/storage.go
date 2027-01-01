@@ -1,8 +1,9 @@
 // Package storage holds the storage data sources (synology_storage_volumes,
-// synology_storage_volume, synology_storage_pools, synology_storage_disks)
-// and the maintenance schedules (synology_storage_scrubbing_schedule,
+// synology_storage_volume, synology_storage_pools, synology_storage_disks),
+// the maintenance schedules (synology_storage_scrubbing_schedule,
 // synology_storage_space_reclamation_schedule,
-// synology_storage_dedupe_schedule).
+// synology_storage_dedupe_schedule) and the scheduled S.M.A.R.T. tests
+// (synology_storage_smart_test_task).
 package storage
 
 import (

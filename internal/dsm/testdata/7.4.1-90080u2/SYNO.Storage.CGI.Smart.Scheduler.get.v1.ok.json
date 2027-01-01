@@ -1,0 +1,64 @@
+{
+  "api": "SYNO.Storage.CGI.Smart.Scheduler",
+  "http_status": 200,
+  "method": "get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "task": [
+        {
+          "app": {
+            "adv_test_range": "string",
+            "enabled": "string",
+            "id": "string",
+            "owner": "string",
+            "task_name": "string",
+            "test_range": "string",
+            "test_style": "string",
+            "test_type": "string"
+          },
+          "basic": {
+            "action": "string",
+            "app": "string",
+            "app_args": "string",
+            "app_name": "string",
+            "can_edit_name": "bool",
+            "can_edit_owner": "bool",
+            "enabled": "string",
+            "id": "number",
+            "owner": "string",
+            "owner_store": [
+              {
+                "display": "string"
+              }
+            ],
+            "task_name": "string"
+          },
+          "schedule": {
+            "date": "string",
+            "date_type": "number",
+            "hour": "number",
+            "last_work_hour": "number",
+            "min": "number",
+            "monthly_week": [],
+            "next_trigger_time": "string",
+            "repeat": "number",
+            "repeat_hour": "number",
+            "repeat_hour_store_config": "null",
+            "repeat_min": "number",
+            "repeat_min_store_config": "null",
+            "week_name": "string"
+          }
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,7 +1,8 @@
 // Package storage is SYNO.Core.Storage.Volume, .Pool and .Disk, read only,
-// and the maintenance schedules of SYNO.Storage.CGI.Storage and
+// the maintenance schedules of SYNO.Storage.CGI.Storage and
 // SYNO.Storage.CGI.BtrfsDedupe: data scrubbing, space reclamation and
-// deduplication hours.
+// deduplication hours, and the S.M.A.R.T. test tasks of
+// SYNO.Storage.CGI.Smart.Scheduler.
 package storage
 
 import (
@@ -16,7 +17,22 @@ const (
 	diskAPI    = "SYNO.Core.Storage.Disk"
 	storageAPI = "SYNO.Storage.CGI.Storage"
 	dedupeAPI  = "SYNO.Storage.CGI.BtrfsDedupe"
+
+	smartSchedulerAPI = "SYNO.Storage.CGI.Smart.Scheduler"
 )
+
+// Codes DSM answers on SYNO.Storage.CGI.Smart.Scheduler.
+const (
+	// CodeSmartTestFailed answers a get, set or delete of an id DSM does not
+	// have, and a set whose name another test task has. DSM did not act. It
+	// is also DSM's code for a busy system, so the client treats it as an
+	// unknown outcome: the list decides what DSM holds.
+	CodeSmartTestFailed = 117
+)
+
+var smartTestCodes = map[int]string{
+	CodeSmartTestFailed: "DSM refused the test task, such as for a name another test task has or an id it does not have, or the system is busy",
+}
 
 // Lock is the key of the in-process lock every write to
 // SYNO.Storage.CGI.Storage holds, from the read before it to the read that
@@ -86,9 +102,68 @@ var (
 	}
 )
 
+// Guard checks of the test tasks. A task is keyed by id; every id read is
+// registered with the guard under the task's name. set carries the task twice,
+// as basic and as app.
+var (
+	smartTestCreateChecks = []client.Check{
+		{Param: "basic", At: "task_name", Is: client.IsName},
+		{Param: "app", At: "task_name", Is: client.IsName},
+	}
+	smartTestSetChecks = []client.Check{
+		{Param: "basic", At: "task_name", Is: client.IsName},
+		{Param: "app", At: "task_name", Is: client.IsName},
+		{Param: "basic", At: "id", Is: client.IsSeenID},
+		{Param: "app", At: "id", Is: client.IsSeenID},
+	}
+)
+
+// The drive test tasks of Storage Manager (HDD/SSD > Settings > Test
+// Scheduler), all v1 with JSON parameters, as Storage Manager's own page
+// calls them. They are Task Scheduler tasks: they share its ids, and
+// SYNO.Core.TaskScheduler lists them with type "custom". list answers
+// {items, total}, each item with id, task_name, enabled and the text DSM
+// shows. get takes an id and answers {task: [{basic, app, schedule}]}: basic
+// holds id, task_name, owner and enabled ("on" when it is), app the test
+// (test_type "smart" for a S.M.A.R.T. test, test_style "quick" or "extend",
+// test_range "all" or "sel" with selected_disks, and the same for IronWolf
+// tests as adv_test_range and selected_adv_disks), and schedule the keys of
+// SmartTestSchedule. Id -1 answers the values of a new task, which Storage
+// Manager's form starts from. set takes basic and app, which Storage Manager
+// sends as the same object (id as text, "-1" to create; test_type, task_name,
+// owner, enabled as "true" or "false", test_style, test_range,
+// adv_test_range), and schedule, and answers without data, so a create names
+// no task. It writes the whole task, honours enabled and renames in place.
+// DSM keeps the app object as it was sent, its id included, so a task made by
+// set holds "-1" there. On days of the week DSM stores the day the write was
+// made as the date and repeat 0, whatever it was sent. delete takes tasks, a
+// list of ids, and answers without data. The names of test tasks are unique:
+// a set with a taken name answers 117, and so do get, set and delete of an id
+// DSM does not have, none of which makes a task.
+var (
+	MethodSmartTestList = client.Method{API: smartSchedulerAPI, Name: "list", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
+	MethodSmartTestGet  = client.Method{
+		API: smartSchedulerAPI, Name: "get", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: smartTestCodes,
+	}
+
+	MethodSmartTestCreate = client.Method{
+		API: smartSchedulerAPI, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: smartTestCodes,
+		Checks: smartTestCreateChecks,
+	}
+	MethodSmartTestSet = client.Method{
+		API: smartSchedulerAPI, Name: "set", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: smartTestCodes,
+		Checks: smartTestSetChecks,
+	}
+	MethodSmartTestDelete = client.Method{
+		API: smartSchedulerAPI, Name: "delete", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: smartTestCodes,
+		Checks: []client.Check{{Param: "tasks", At: "[]", Is: client.IsSeenID}},
+	}
+)
+
 // Methods lists every method the family calls.
 var Methods = []client.Method{
 	MethodVolumeList, MethodPoolList, MethodDiskList,
 	MethodLoadInfo, MethodScrubbingGet, MethodScrubbingSet, MethodScrubbingSpacesSet, MethodReclaimGet, MethodReclaimSet,
 	MethodDedupeGet, MethodDedupeSet,
+	MethodSmartTestList, MethodSmartTestGet, MethodSmartTestCreate, MethodSmartTestSet, MethodSmartTestDelete,
 }
