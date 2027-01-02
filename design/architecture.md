@@ -52,6 +52,7 @@ The provider's types are grouped in families. Each family is a service package, 
 | `upgrade` | `synology_dsm_update` | | |
 | `configbackup` | | `synology_config_backup` | |
 | `storage` | `synology_storage_scrubbing_schedule`, `synology_storage_space_reclamation_schedule`, `synology_storage_dedupe_schedule`, `synology_storage_smart_test_task` | `synology_storage_volumes`, `synology_storage_volume`, `synology_storage_pools`, `synology_storage_disks` | |
+| `surveillancestation` | `synology_surveillancestation_camera`, `synology_surveillancestation_time_lapse_task`, `synology_surveillancestation_notification_filters` | | |
 | `iscsi` | `synology_iscsi_lun`, `synology_iscsi_target` | `synology_iscsi_luns`, `synology_iscsi_targets` | |
 | `systeminfo` | | `synology_system_info` | |
 | `apiinfo` | | `synology_api_info` | |
@@ -291,7 +292,7 @@ A download is a read, so it is sent once more after a new sign-in.
 
 When `ShapeDir` is set (`SYNOLOGY_RECORD_SHAPES`), the client writes the structure of every exchange to a file: the request's parameter names, the HTTP status, and the reply with every value replaced by its JSON type. The only values kept are the HTTP status and DSM's numeric error code. For a download it adds the reply's media type and whether it was an attachment, and records a file's length type only, never its content.
 
-A method's `KeyedShapes` names objects in its reply whose keys are ids or names rather than fields, such as `SYNO.Docker.Project` `list`, keyed by project id: each is recorded as one key, `*`, holding the merge of its values, so recordings compare across runs and keep no ids.
+A method's `KeyedShapes` names objects in its reply whose keys are ids or names rather than fields, such as `SYNO.Docker.Project` `list`, keyed by project id: each is recorded as one key, `*`, holding the merge of its values, so recordings compare across runs and keep no ids. A method's `KeyedParams` says the same of its request: its parameter names are ids, such as one filter per event type in `SYNO.SurveillanceStation.Notification.Filter` `Set`, and are recorded as the one name `*`.
 
 Files are named `<api>.<method>.v<version>.<outcome>.json`, where the outcome is `ok`, `err-<code>`, `err` (no code), `file` (a downloaded file) or `http-<status>`, so a failed call never overwrites the recording of a successful one. A later exchange with the same outcome is merged in: object keys from both, an object that is null in another reply marked with the key `?`, differing types joined as `number|string`, and any other mix recorded as `mixed`. The directory is created owner-only and files are written owner-read-write. Object keys are kept, and some DSM replies use names as keys, so recordings are reviewed before they are shared.
 
@@ -352,6 +353,10 @@ Each family package has three parts:
 | `SYNO.FileStation.Mount`, `.Mount.List` | `entry.cgi` | 1 | JSON | 1 |
 | `SYNO.Docker.Project`, `.Network`, `.Container`, `.Image` | `entry.cgi` | 1 | JSON | 1 |
 | `SYNO.Docker.Registry` | `entry.cgi` | 1-2 | JSON | 1 (`get` v2 answers 103) |
+| `SYNO.SurveillanceStation.Camera` | `entry.cgi` | 1-9 | JSON | 9; 8 for `GetInfo` |
+| `SYNO.SurveillanceStation.Info` | `entry.cgi` | 1-8 | JSON | 8 |
+| `SYNO.SurveillanceStation.TimeLapse` | `entry.cgi` | 1 | JSON | 1 |
+| `SYNO.SurveillanceStation.Notification.Filter` | `entry.cgi` | 1-2 | JSON | 1 |
 | `SYNO.Entry.Request.Polling` | `entry.cgi` | 1 | JSON | 1 (`list` only, for image pull tasks) |
 | `SYNO.Core.TaskScheduler`, `.TaskScheduler.Root` | `entry.cgi` | 1-4 | JSON | `list` 3; `get`, `create`, `set` 4; `delete`, `run` 2; `get_history_status_list` 1 |
 | `SYNO.Core.EventScheduler`, `.EventScheduler.Root` | `entry.cgi` | 1 | JSON | 1 |
@@ -392,7 +397,7 @@ Each family package has three parts:
 | `SYNO.Core.User.PasswordConfirm` | `entry.cgi` | 1-2 | JSON | 2 |
 | `SYNO.Core.System` | `entry.cgi` | 1-3 | JSON | 1 |
 
-The DSM 7.4.1 versions are the range DSM advertises. The `SYNO.Docker.*` and `SYNO.Finder.*` APIs are advertised only while Container Manager and Universal Search are installed.
+The DSM 7.4.1 versions are the range DSM advertises. The `SYNO.Docker.*`, `SYNO.Finder.*` and `SYNO.SurveillanceStation.*` APIs are advertised only while Container Manager, Universal Search and Surveillance Station are installed.
 
 ### Group: `SYNO.Core.Group`
 
@@ -689,6 +694,58 @@ A schedule plan is 168 characters of `0`/`1`, index `24 * day + hour`, day 0 = S
 | 117 | `get`, `set` and `delete` of an id DSM does not have; a `set` whose name another test task has (`errors` `{reason}`). DSM did not act. It is also DSM's code for a busy system | The client treats 117 as an unknown outcome: the list decides absence, a create refuses a taken name from the list read before it, and every write is read back |
 
 A write sends back what DSM holds and the provider does not manage (`SmartTestKept`), as Storage Manager's form does: the owner, the range of IronWolf tests, and the half of the schedule the frequency does not use. A create reads those from `get` of `-1` first; a failure of that read is a create that was never sent (`NotSentError`).
+
+### Surveillance Station cameras: `SYNO.SurveillanceStation.Camera`
+
+`synology_surveillancestation_camera` manages the cameras of Surveillance Station (IP Camera) through `SYNO.SurveillanceStation.Camera` (JSON), a package API that is there only while Surveillance Station is installed. The calls are those of the published Web API and of Surveillance Station's own pages, recorded on Surveillance Station 9.3.0. The provider's DSM session reaches it without a session of its own.
+
+| Method | Parameters | Answer | Guard |
+|---|---|---|---|
+| `List` (9) | `blIncludeDeletedCam`, `privCamType` 1, `basic` | `{cameras}`, without a total: every camera, those deleted with their recordings kept included, each with `id`, `newName`, `enabled`, `deleted`, `status` | |
+| `GetInfo` (8) | `cameraIds` (ids joined by commas), `privCamType` 1, `blIncludeDeletedCam`, `basic`, `camAppInfo` | `{cameras}`, empty for an id Surveillance Station does not have; `camAppInfo` adds `detailInfo`, what the Edit dialog shows: `camName`, `camIP`, `camPort`, `camVendor`, `camModel`, `camUserName`, `connectionOverSSL`, `camChannel`, `camRtspProtocol`, `camFov`, the recording stream (`camResolution`, `camFps`, `camRecBitrateCtrl`, `camQuality` as text, `camRecCbrBitrate`), `camRecTime`, `camPreRecTime`, `camPostRecTime`, the rotation (`camIsRotByDate`, `camRotByDate`, `camIsRotBySpace`, `camRotBySpace`), `camSchedule` (seven lists of 48 numbers), the custom triggers (`custom1DetectArr`, `custom1DIDetect`, and the same for 2) and the password, masked | |
+| `Save` (9), no `id` | `newName`, `ip`, `port`, `vendor`, `model`, `userName`, `password`, `connectionOverSSL`, `recordTime`, `preRecordTime`, `postRecordTime`, `enableRecordingKeepDays`, `recordingKeepDays`, `enableRecordingKeepSize`, `recordingKeepSize`, `recordSchedule`, and where the configuration names them `channel`, `rtspProtocol`, `fov` and the custom triggers | `{cameras: [the new camera]}`, with its `id`. `userName` and `password` must be there, and may be empty: without either, 401 | `newName` a prefixed name, `ip` a documentation address |
+| `Save` (9), with `id` | `id` and only what changes, of the parameters above and `stream1` `{resolution, fps, bitrateCtrl, constantBitrate, quality}` | The camera | `id` a seen id; `newName` and `ip` as above when sent |
+| `Enable`, `Disable` (9) | `idList` | No data | `idList` a seen id |
+| `Delete` (9) | `idList`, `keepRecording`, `blIncludeDeletedCam` | No data | `idList` a seen id |
+
+| Code | Meaning | Provider |
+|---|---|---|
+| 400 | `Enable`, `Disable` and `Delete` of an id Surveillance Station does not have; a `Save` with a field of view the model does not have, and a create of a model the device pack does not have when a field of view is sent with it | Reads decide absence first; the rest is reported |
+| 105 | The shared code for a missing privilege. `GetInfo` was seen to answer it, now and then and to one read only, for a camera it has and an account that may read it; the cause is not known | `GetCamera` sends the read again three times, six seconds in all, before it reports the code |
+| 403 | A create while no camera licence is free | Reported; a virtual DSM has no licence |
+| 418 | `Save` of an id Surveillance Station does not have | Reads decide absence first |
+| 420 | `Save` of a name another camera has, a deleted camera that kept its recordings included. Nothing is created or changed | A create and a rename refuse a taken name from the list, before sending |
+| 508 | A create whose vendor or model the device pack does not have | Reported |
+| 510 | `Save` with a channel the model does not have | Reported |
+| 515 | `Save` with a resolution, frame rate or quality the model does not offer. Nothing of that `Save` is stored | Reported |
+
+Surveillance Station stores a camera it cannot reach, and answers a create or a change of model only when it has tried to reach it: at once for most models, after more than half a minute for some vendors. The two `Save` descriptors therefore have a timeout of five minutes, and a create whose reply is lost is resolved by the name ([Cameras](#cameras)). `Save` with an `id` is a partial write, so the family sends only what differs from the camera it read (`CameraSpec.changes`). A change of vendor or model puts the field of view, the stream, the protocol and the custom triggers back to the new model's defaults, so it is sent alone, the camera is read again, and the rest is written against that read. A model that offers a choice of field of view (`fov`, such as `4:3` and `16:9`) offers other resolutions and frame rates in each, and a change of it puts the stream back to the defaults of the new one: it is sent alone too, after the model. `stream1` is always sent whole, with `constantBitrate` as a number: sent as text, Surveillance Station stores 0. It takes any number as `rtspProtocol`; the provider sends only the ones it has names for.
+
+`recordSchedule` is 336 characters, one per half hour from Sunday 00:00: 0 none, 1 continuous, 2 motion detection, 3 and 4 the two custom modes, whose triggers are bit sets in two words (`custom1DetectArr`; the family's `events` table names the bits) and a mask of digital inputs (`custom1DIDetect`). The provider writes one mode for the whole week. `SYNO.SurveillanceStation.Info` `GetInfo` (8) answers `cameraNumber` and `liscenseNumber`, which the tests read to skip on a DSM without a free licence.
+
+### Surveillance Station time lapse tasks: `SYNO.SurveillanceStation.TimeLapse`
+
+`synology_surveillancestation_time_lapse_task` manages the tasks of Surveillance Station's Time Lapse through `SYNO.SurveillanceStation.TimeLapse` (1, JSON), as that application's own page calls it.
+
+| Method | Parameters | Answer | Guard |
+|---|---|---|---|
+| `ListTask` | none | `{task, total}`: every task, those deleted with their videos kept included, each with `id`, `name`, `cameraId`, `enabled`, `deleted`, `type` (1 once over a time range, 2 on a schedule), `schedule` (336 characters, `1` for a half hour the task runs in), `streamProfType`, `compressFactor`, `videoSmooth`, `trucateMinute` (as Surveillance Station spells it), `blReduceTimeFactor` with `reducedCompType`, `reducedCompressFactor` and `detectMode` (event ids joined by commas), and the rotation (`blLimitByDate`, `dayLimit`, `blLimitBySize`, `sizeLimitGB`, `blRotateFile`) | |
+| `SaveTask`, no `id` | Everything the form sends: `name`, `cameraId`, `cameraName`, `type`, `enabled`, `schedule`, `recStartTime`, the settings above, `blCustomFolder`, `customFolder` | `{success}`, which names no task | `name` a prefixed name, `cameraId` a seen camera id |
+| `SaveTask`, with `id` | `id` and the provider's settings, never `cameraId` or `type` | `{success}` | `id` a seen id, `name` a prefixed name |
+| `DeleteTask` | `id` (text), `keepRec` (0 or 1) | No data | `id` a seen id |
+
+| Code | Meaning | Provider |
+|---|---|---|
+| 105 | A create for a camera Surveillance Station does not have: its code for a missing privilege | The camera is read first |
+| 400 | `SaveTask` of an id Surveillance Station does not have | Reads decide absence first |
+| 401 | `DeleteTask` of an id Surveillance Station does not have; a `SaveTask` of an existing task that names a camera | Reads decide absence first; the camera is never sent for an existing task |
+| 419 | `SaveTask` of a name another task has, a deleted task that kept its videos included. Nothing is created or changed | A create and a rename refuse a taken name from the list, before sending |
+
+A create that lacks a setting stores a zero for it, so the family sends everything Surveillance Station's form sends. A `SaveTask` that names `type`, as a create must, keeps the limit by days on whatever `blLimitByDate` it is sent: a task without that limit is created with it and written once more, without the type. With an `id`, `SaveTask` changes what it is sent and leaves the rest; the family sends all the settings it manages every time, so that none is left to what another implies. A task's camera cannot change. Deleting a camera deletes none of its tasks, so the camera sweep of the tests sweeps the tasks first. `detectMode` holds the ids of the events a task slows down for (`timeLapseEvents` names them), at the speed of the recording (`reducedCompType` 1) or at a rate of its own (0, with `reducedCompressFactor`).
+
+### Surveillance Station notification filters: `SYNO.SurveillanceStation.Notification.Filter`
+
+`synology_surveillancestation_notification_filters` manages Notification > Rules through `SYNO.SurveillanceStation.Notification.Filter` (1, JSON), on the shared settings engine. `Get` answers `{list}`, one entry for every event this install lists, each with `eventGroupType`, `eventType` and `filter`: a bit for each way it notifies, 1 by e-mail, 2 by SMS, 4 by a push to its mobile applications and 32 by a webhook. `Set` takes filters by event type, each type a parameter of its own (`KeyedParams`), changes those and leaves the others, and answers without data; it is a settings write. It takes any bits, and ignores a type it does not list: an install lists only the events of what it runs, so the resource refuses, before the write, an event the list does not have. The family names the event types after Surveillance Station's own page (`notificationEvents`, by type from 1). The resource holds one set of events for each way of notifying; a set is the whole of its way, and a write sends only the events whose filter changes, with the bits of the ways the configuration leaves unset as they are. The version 2 of `Get`, which adds the page's titles, is not used.
 
 ### iSCSI: `SYNO.Core.ISCSI.LUN`, `SYNO.Core.ISCSI.Target`
 
@@ -1257,6 +1314,22 @@ Both script resources keep a write-only script out of state (`scriptModeAfter`):
 | `synology_storage_smart_test_task` | `id` (Int64); import ID the decimal id | A S.M.A.R.T. test of every supported drive: `type` `quick` or `extended`; `schedule` single nested object (`frequency` weekly or date; `days_of_week`, `date`, `date_repeat`, `hour`, `minute`, `repeat_every_hours`, `repeat_until_hour`); no deletion protection, a task holds no data. The id is bound and the name checked on every read, update and delete, as for a scheduled script; create and a rename refuse a name another test task has from the list, before sending: DSM refuses it too, with its code for a busy system |
 
 A create holds the `smart-test-create` lock from the list before it to the read that names the new task: DSM's answer names none, so the task is the one of its name that was not listed before. A create whose outcome is unknown is read once, and saved, tainted, only when that task is exactly what was sent. A task that tests selected drives, an IronWolf Health test and a schedule of another shape are refused on every read, an import included: state has no form for them. Plan-time validation runs the codec's rules: the frequency, the days, the date and its repeat, and the hours and minutes of a time of day. The `RenamePending` marker works as for scheduled scripts ([Script tasks](#script-tasks)).
+
+### Cameras
+
+| Resource | Identity and import ID | Notes |
+|---|---|---|
+| `synology_surveillancestation_camera` | `id` (Int64); import ID the decimal id | Connection (`name`, `host`, `port`, `vendor`, `model`, `username`, write-only `password_wo` with `password_wo_version`, `https_enabled`), `field_of_view`, the recording stream (`resolution`, `frame_rate`, `bitrate_control`, `quality`, `constant_bitrate`), `channel`, `rtsp_protocol`, recording (`recording_file_minutes`, `pre_record_seconds`, `post_record_seconds`, `keep_days`, `keep_size_gb`, `recording_mode`, `custom_1_events`, `custom_2_events`), `enabled`, and `keep_recordings_on_destroy` |
+
+Every write holds the `surveillancestation-camera` lock from the read before it to the read that confirms it: whether Surveillance Station keeps camera writes that overlap is not known. Surveillance Station never gives an id again, so the id alone binds the resource: a camera renamed there is the same camera, and the next apply renames it back. A camera deleted with its recordings kept (`deleted`, status 2) is gone for the resource: a read removes it from state, and a create or rename that wants its name is refused with what to do, because it still holds the name.
+
+The settings a model's defaults fill (`channel`, `rtsp_protocol`, `field_of_view`, the stream and the custom events) are optional and computed: a create sends the ones the configuration names and reads the rest. A stream cannot be sent on create in part, so a create is followed by one write of what still differs; when Surveillance Station refuses that write, such as for a resolution the model does not offer, the camera is saved, tainted, with the error. On a change of `vendor` or `model`, `ModifyPlan` marks the unset ones unknown, since the new model's defaults are not known until they are read; on a change of `field_of_view`, the unset ones of the stream. A create whose outcome is unknown is read once: the one camera of the name that was not listed before is saved, tainted. A camera whose schedule differs by time of day or uses advanced continuous recording, or whose protocol, bitrate control or custom triggers the provider has no name for, is refused on every read, an import included: state has no form for it. Destroy deletes the camera with its recordings, or, with `keep_recordings_on_destroy`, keeps it as a deleted camera.
+
+| Resource | Identity and import ID | Notes |
+|---|---|---|
+| `synology_surveillancestation_time_lapse_task` | `id` (Int64); import ID the decimal id | A scheduled task that runs all week: `name`, `camera_id` (replaces the task when it changes), `enabled`, `compression_rate`, `frame_rate`, `file_minutes`, `event_rate` with `events`, `keep_days`, `keep_size_gb`, and `keep_recordings_on_destroy` |
+
+A time lapse create holds the `surveillancestation-time-lapse` lock from the list before it to the read that names the new task: Surveillance Station's answer names none, so the task is the one of its name that was not listed before. The create is followed by one write of what still differs, which is how a task gets no limit by days. A create whose outcome is unknown is read once, and the task of the name that was not listed before is saved, tainted. A task deleted with its videos kept is gone for the resource, and still holds its name, as a deleted camera does. A task that makes one video of a time range, one that runs only part of the week, and one whose frame rate or events the provider has no name for are refused on every read, an import included.
 
 ### Packages
 

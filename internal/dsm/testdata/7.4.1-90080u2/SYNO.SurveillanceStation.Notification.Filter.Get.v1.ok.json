@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.SurveillanceStation.Notification.Filter",
+  "http_status": 200,
+  "method": "Get",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "list": [
+        {
+          "eventGroupType": "number",
+          "eventType": "number",
+          "filter": "number"
+        }
+      ]
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

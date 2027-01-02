@@ -1,0 +1,24 @@
+{
+  "api": "SYNO.SurveillanceStation.Camera",
+  "error_code": 400,
+  "http_status": 200,
+  "method": "Disable",
+  "request_keys": [
+    "_sid",
+    "api",
+    "idList",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "param1": "string",
+        "param2": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 9
+}

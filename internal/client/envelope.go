@@ -43,11 +43,20 @@ func envelopeForm(m Method, version int, sid Secret, form url.Values) url.Values
 }
 
 // requestKeys lists the parameter names a request carries, envelope fields
-// included.
+// included. The parameters of a method with KeyedParams are ids or names:
+// they are listed as one name, "*".
 func requestKeys(m Method, form url.Values, extra ...string) []string {
 	keys := []string{"api", "version", "method"}
 	if !m.NoSession {
 		keys = append(keys, "_sid")
+	}
+
+	if m.KeyedParams {
+		if len(form) > 0 {
+			keys = append(keys, "*")
+		}
+
+		return append(keys, extra...)
 	}
 
 	for k := range form {

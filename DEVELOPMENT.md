@@ -27,7 +27,7 @@ without one on `PATH`.
 | `main.go` | The entry point. It serves the provider at its source address and handles `-debug`. |
 | `internal/client` | The wire protocol: TLS, sign-in and session, password confirmation, the API list, request encoding, the error model, the write guard, upload and download, and the reply-shape recorder. It knows no API family. |
 | `internal/dsm` | What the families share: lenient reading of reply objects (`Object`), checked reading of list replies (`DecodeList`, `DecodeArray`, `DecodeKeyed`), in-process write locks (`Serialize`), and locks that also hold across provider processes (`SerializeAcross`, `LockFile`). |
-| `internal/dsm/<family>` | One package per DSM API family: `accountpolicy`, `acl`, `appportal`, `apppriv`, `certificate`, `configbackup`, `container`, `ddns`, `delegation`, `fileservice`, `filestation`, `group`, `indexing`, `iscsi`, `network`, `nfsprivilege`, `notification`, `pkgcenter`, `power`, `quota`, `region`, `resourcemonitor`, `security`, `share`, `snmp`, `speedlimit`, `storage`, `support`, `systeminfo`, `task`, `terminal`, `universalsearch`, `upgrade`, `user`, `webdsm`. [design/architecture.md](design/architecture.md#overview) maps each to its types. |
+| `internal/dsm/<family>` | One package per DSM API family: `accountpolicy`, `acl`, `appportal`, `apppriv`, `certificate`, `configbackup`, `container`, `ddns`, `delegation`, `fileservice`, `filestation`, `group`, `indexing`, `iscsi`, `network`, `nfsprivilege`, `notification`, `pkgcenter`, `power`, `quota`, `region`, `resourcemonitor`, `security`, `share`, `snmp`, `speedlimit`, `storage`, `support`, `surveillancestation`, `systeminfo`, `task`, `terminal`, `universalsearch`, `upgrade`, `user`, `webdsm`. [design/architecture.md](design/architecture.md#overview) maps each to its types. |
 | `internal/dsm/dsmtest` | Contract-test support: `FakeClient`, `CheckShapes` and the pinned DSM `Version`. |
 | `internal/dsm/testdata/7.4.1-90080u2` | Reply shapes recorded from DSM 7.4.1-90080 Update 2 and pinned. |
 | `internal/iso` | Builds deterministic ISO 9660 images with a Joliet volume, in memory, for the File Station image resources. |
@@ -304,7 +304,13 @@ Container Manager must be installed for the container tests (`internal/dsm/conta
 tests need the Universal Search package. The iSCSI tests need SAN Manager's iSCSI service, present
 on DSM 7.4.1 by default; they create thin LUNs of 1 GiB, one of which grows to 2 GiB, on
 `SYNOLOGY_ACC_SHARE_VOLUME`, and targets that listen on TCP 3260 while they exist. The sweeps
-tolerate a DSM without Container Manager.
+tolerate a DSM without Container Manager. The Surveillance Station tests (`internal/dsm/surveillancestation`,
+`internal/service/surveillancestation`) need the Surveillance Station package and a free camera licence:
+a virtual DSM comes with none, and the tests skip there, naming the licence. They create cameras
+on documentation addresses (192.0.2.0/24), which no camera answers on, of the models
+`HIKVISION DS-2CD2043G0-I` and `D-Link DCS-4602EV`, which Surveillance Station's device pack must
+have, and time lapse tasks of those cameras, which make no video, and delete both with their folders. The notification filters tests need only the package: they are
+settings tests, which change which events send a push notification and put the filters back.
 
 Tests that find the test DSM in another state skip or fail before writing. It should have:
 
@@ -441,8 +447,10 @@ Write tests touch only objects they create:
   `ContainerNetworks`, `ContainerRegistries`, `Certificates`, `ReverseProxyRules`,
   `AccessControlProfiles`, `ISCSILUNs`, `ISCSITargets`, `ScheduledTasks`, `TriggeredTasks`,
   `RsyncAccounts`, `SharingLinks`, `ISOMounts`, `NotificationWebhooks`, `NotificationTemplates`,
-  `UniversalSearchFolders`, `ResourceMonitorAlarms` and `SmartTestTasks`. A kind's `Before` kinds are swept first,
-  whatever the test asked for: container projects before shared folders and Docker networks (a
+  `UniversalSearchFolders`, `ResourceMonitorAlarms`, `SmartTestTasks`, `SurveillanceStationCameras` and
+  `SurveillanceStationTimeLapses`. A kind's `Before` kinds are swept first,
+  whatever the test asked for: container projects before shared folders and Docker networks, time lapse tasks before cameras (deleting a
+  camera deletes none of its tasks) (a
   network sweep disconnects only `tfacc-` containers, and reports a network that has others),
   reverse proxy rules before certificates and access control profiles (the
   certificate sweep never deletes the default, and moves any remaining service to it first), and

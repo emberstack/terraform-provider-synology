@@ -52,6 +52,7 @@ import (
 	"github.com/emberstack/terraform-provider-synology/internal/service/speedlimit"
 	"github.com/emberstack/terraform-provider-synology/internal/service/storage"
 	"github.com/emberstack/terraform-provider-synology/internal/service/support"
+	"github.com/emberstack/terraform-provider-synology/internal/service/surveillancestation"
 	"github.com/emberstack/terraform-provider-synology/internal/service/systeminfo"
 	"github.com/emberstack/terraform-provider-synology/internal/service/task"
 	"github.com/emberstack/terraform-provider-synology/internal/service/terminal"
@@ -268,6 +269,7 @@ var families = []kit.Family{
 	speedlimit.Family,
 	storage.Family,
 	support.Family,
+	surveillancestation.Family,
 	systeminfo.Family,
 	task.Family,
 	terminal.Family,

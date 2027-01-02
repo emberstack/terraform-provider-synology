@@ -1,0 +1,53 @@
+{
+  "api": "SYNO.SurveillanceStation.Info",
+  "http_status": 200,
+  "method": "GetInfo",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "CMSMinVersion": "string",
+      "DSModelName": "string",
+      "SvsClientMinVersion": "string",
+      "VS360HDLoginMinVersion": "string",
+      "VS960HDMinVersion": "string",
+      "cameraNumber": "number",
+      "defaultWallpaperCount": "number",
+      "enableVideoRelay": "bool",
+      "hostname": "string",
+      "inaAdvancedPriv": "number",
+      "isBeta": "bool",
+      "isLicenseEnough": "number",
+      "is_beta": "bool",
+      "liscenseNumber": "number",
+      "maxCameraSupport": "number",
+      "maxlanport": "string",
+      "path": "string",
+      "pluginHelperVersion": "string",
+      "productName": "string",
+      "remindQuickconnectTunnel": "bool",
+      "reportURL": "string",
+      "serial": "string",
+      "serviceVolSize": "number",
+      "strInaAdvancedPriv": "string",
+      "timezone": "string",
+      "timezoneTZDB": "string",
+      "uid": "number",
+      "unique": "string",
+      "userPriv": "number",
+      "version": {
+        "build": "string",
+        "major": "string",
+        "minor": "string",
+        "small": "string"
+      },
+      "webPluginVersion": "string"
+    },
+    "success": "bool"
+  },
+  "version": 8
+}

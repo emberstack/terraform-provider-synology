@@ -1,0 +1,35 @@
+{
+  "api": "SYNO.SurveillanceStation.TimeLapse",
+  "error_code": 400,
+  "http_status": 200,
+  "method": "SaveTask",
+  "request_keys": [
+    "_sid",
+    "api",
+    "blLimitByDate",
+    "blLimitBySize",
+    "blReduceTimeFactor",
+    "compressFactor",
+    "dayLimit",
+    "detectMode",
+    "enabled",
+    "id",
+    "method",
+    "name",
+    "schedule",
+    "trucateMinute",
+    "version",
+    "videoSmooth"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "param1": "string",
+        "param2": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,45 @@
+{
+  "api": "SYNO.SurveillanceStation.Camera",
+  "error_code": 420,
+  "http_status": 200,
+  "method": "Save",
+  "request_keys": [
+    "_sid",
+    "api",
+    "channel",
+    "connectionOverSSL",
+    "custom1DIDetect",
+    "custom1DetectArr",
+    "custom2DIDetect",
+    "custom2DetectArr",
+    "enableRecordingKeepDays",
+    "enableRecordingKeepSize",
+    "fov",
+    "ip",
+    "method",
+    "model",
+    "newName",
+    "password",
+    "port",
+    "postRecordTime",
+    "preRecordTime",
+    "recordSchedule",
+    "recordTime",
+    "recordingKeepDays",
+    "rtspProtocol",
+    "userName",
+    "vendor",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "param1": "string",
+        "param2": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 9
+}

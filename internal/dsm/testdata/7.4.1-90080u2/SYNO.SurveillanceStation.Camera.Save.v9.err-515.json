@@ -1,0 +1,26 @@
+{
+  "api": "SYNO.SurveillanceStation.Camera",
+  "error_code": 515,
+  "http_status": 200,
+  "method": "Save",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "method",
+    "preRecordTime",
+    "stream1",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "param1": "string",
+        "param2": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 9
+}

@@ -1,0 +1,45 @@
+{
+  "api": "SYNO.SurveillanceStation.TimeLapse",
+  "error_code": 419,
+  "http_status": 200,
+  "method": "SaveTask",
+  "request_keys": [
+    "_sid",
+    "api",
+    "blCustomFolder",
+    "blLimitByDate",
+    "blLimitBySize",
+    "blReduceTimeFactor",
+    "blRotateFile",
+    "cameraId",
+    "cameraName",
+    "compressFactor",
+    "customFolder",
+    "dayLimit",
+    "detectMode",
+    "enabled",
+    "method",
+    "name",
+    "recStartTime",
+    "reducedCompType",
+    "reducedCompressFactor",
+    "schedule",
+    "sizeLimitGB",
+    "streamProfType",
+    "trucateMinute",
+    "type",
+    "version",
+    "videoSmooth"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "param1": "string",
+        "param2": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -1,0 +1,18 @@
+{
+  "api": "SYNO.SurveillanceStation.Camera",
+  "http_status": 200,
+  "method": "Delete",
+  "request_keys": [
+    "_sid",
+    "api",
+    "blIncludeDeletedCam",
+    "idList",
+    "keepRecording",
+    "method",
+    "version"
+  ],
+  "response": {
+    "success": "bool"
+  },
+  "version": 9
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -396,5 +397,25 @@ func TestCloseForgetsTheClientWithItsSession(t *testing.T) {
 
 	if _, ok := registry.clients[c]; ok {
 		t.Error("a closed client is still registered")
+	}
+}
+
+func TestRequestKeysOfKeyedParams(t *testing.T) {
+	t.Parallel()
+
+	form := url.Values{"3": {"5"}, "17": {"1"}}
+
+	plain := requestKeys(Method{}, form)
+	if !slices.Contains(plain, "3") || !slices.Contains(plain, "17") || slices.Contains(plain, "*") {
+		t.Errorf("keys of a plain method = %v; want its parameter names", plain)
+	}
+
+	keyed := requestKeys(Method{KeyedParams: true}, form)
+	if slices.Contains(keyed, "3") || slices.Contains(keyed, "17") || !slices.Contains(keyed, "*") || !slices.Contains(keyed, "_sid") {
+		t.Errorf("keys of a method with keyed parameters = %v; want one name, *, and the envelope", keyed)
+	}
+
+	if bare := requestKeys(Method{KeyedParams: true}, url.Values{}); slices.Contains(bare, "*") {
+		t.Errorf("keys of a keyed method without parameters = %v; want the envelope only", bare)
 	}
 }

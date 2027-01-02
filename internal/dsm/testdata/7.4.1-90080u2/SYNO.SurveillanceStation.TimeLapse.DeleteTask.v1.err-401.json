@@ -1,0 +1,25 @@
+{
+  "api": "SYNO.SurveillanceStation.TimeLapse",
+  "error_code": 401,
+  "http_status": 200,
+  "method": "DeleteTask",
+  "request_keys": [
+    "_sid",
+    "api",
+    "id",
+    "keepRec",
+    "method",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number",
+      "errors": {
+        "param1": "string",
+        "param2": "string"
+      }
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

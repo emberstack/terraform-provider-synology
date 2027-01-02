@@ -1,0 +1,60 @@
+{
+  "api": "SYNO.SurveillanceStation.TimeLapse",
+  "http_status": 200,
+  "method": "ListTask",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "task": [
+        {
+          "blCustomFolder": "bool",
+          "blLimitByDate": "bool",
+          "blLimitBySize": "bool",
+          "blReduceTimeFactor": "bool",
+          "blRotateFile": "bool",
+          "cameraId": "number",
+          "cameraName": "string",
+          "compressFactor": "number",
+          "configuring": "bool",
+          "customFolder": "string",
+          "dayLimit": "number",
+          "deleted": "bool",
+          "detectMode": "string",
+          "enabled": "bool",
+          "endLapseEvtId": "number",
+          "expectLapseEvtNum": "number",
+          "id": "number",
+          "lastLapseEvtId": "number",
+          "lastLapseTime": "number",
+          "migrating": "bool",
+          "name": "string",
+          "occupiedSize": "number",
+          "progressPercent": "number",
+          "recEndTime": "number",
+          "recStartTime": "number",
+          "reducedCompType": "number",
+          "reducedCompressFactor": "number",
+          "schedule": "string",
+          "shareUpdating": "bool",
+          "sizeLimitGB": "number",
+          "status": "number",
+          "storageAvailable": "bool",
+          "storagePath": "string",
+          "streamProfType": "number",
+          "trucateMinute": "number",
+          "type": "number",
+          "videoSmooth": "number",
+          "writingRecPath": "string"
+        }
+      ],
+      "total": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

@@ -51,4 +51,8 @@ type Method struct {
 	// one key, "*", holding the merge of its values, so recordings compare
 	// across runs and never keep the ids.
 	KeyedShapes []string
+	// KeyedParams marks a method whose parameter names are ids or names
+	// rather than fields, such as one filter per event type. The reply-shape
+	// recorder records them as one name, "*", for the same reason.
+	KeyedParams bool
 }
