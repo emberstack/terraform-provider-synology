@@ -10,6 +10,7 @@ import (
 var Family = kit.Family{
 	Resources: []func() resource.Resource{
 		NewSurveillanceStationCameraResource,
+		NewSurveillanceStationLicenseResource,
 		NewSurveillanceStationNotificationFiltersResource,
 		NewSurveillanceStationTimeLapseTaskResource,
 	},

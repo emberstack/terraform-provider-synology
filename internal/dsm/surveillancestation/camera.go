@@ -164,14 +164,15 @@ type Listed struct {
 
 // Cameras returns every camera, those deleted with their recordings kept
 // included, sorted by id. Every camera is registered with the write guard
-// under its name.
+// under its name. A list answered codeNoPrivilege is read again, as GetCamera
+// reads a camera.
 func Cameras(ctx context.Context, c *client.Client) ([]Listed, error) {
 	var data struct {
 		Cameras []dsm.Object `json:"cameras"`
 	}
 
 	p := client.Params{"blIncludeDeletedCam": true, "privCamType": 1, "basic": true}
-	if err := c.Call(ctx, MethodCameraList, p, &data); err != nil {
+	if err := readRetrying(ctx, c, MethodCameraList, p, &data); err != nil {
 		return nil, err
 	}
 
@@ -268,15 +269,34 @@ type Camera struct {
 	Folder *string
 }
 
-// codeNoPrivilege is the code every API shares for an account that lacks a
-// privilege. Surveillance Station was seen to answer it, now and then and to
-// one read only, for a camera it has and an account that may read it; the
-// cause is not known.
-const codeNoPrivilege = 105
-
-// getInfoWaits are the waits before a GetInfo that was answered
+// refusedWaits are the waits before a camera-scoped read that was answered
 // codeNoPrivilege is sent again.
-var getInfoWaits = []time.Duration{time.Second, 2 * time.Second, 3 * time.Second}
+var refusedWaits = []time.Duration{time.Second, 2 * time.Second, 3 * time.Second}
+
+// readRetrying sends the camera-scoped read m, and sends it again after each
+// of refusedWaits while Surveillance Station answers codeNoPrivilege: in the
+// same session, since the session is shared and a write on it may be under
+// way, and the last time with codeNoPrivilege as a SessionCode, so that the
+// client tries a fresh session once if that read is refused too.
+func readRetrying(ctx context.Context, c *client.Client, m client.Method, p client.Params, out any) error {
+	for attempt := 0; ; attempt++ {
+		send := m
+		if attempt == len(refusedWaits) {
+			send.SessionCodes = []int{codeNoPrivilege}
+		}
+
+		err := c.Call(ctx, send, p, out)
+		if err == nil || client.ErrorCode(err) != codeNoPrivilege || attempt >= len(refusedWaits) {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(refusedWaits[attempt]):
+		}
+	}
+}
 
 // GetCamera reads the camera id. It returns found=false when Surveillance
 // Station has none under the id. A read answered codeNoPrivilege is sent
@@ -288,21 +308,8 @@ func GetCamera(ctx context.Context, c *client.Client, id int64) (Camera, bool, e
 
 	p := client.Params{"cameraIds": strconv.FormatInt(id, 10), "privCamType": 1, "blIncludeDeletedCam": true, "basic": true, "camAppInfo": true}
 
-	for attempt := 0; ; attempt++ {
-		err := c.Call(ctx, MethodCameraGetInfo, p, &data)
-		if err == nil {
-			break
-		}
-
-		if client.ErrorCode(err) != codeNoPrivilege || attempt >= len(getInfoWaits) {
-			return Camera{}, false, err
-		}
-
-		select {
-		case <-ctx.Done():
-			return Camera{}, false, err
-		case <-time.After(getInfoWaits[attempt]):
-		}
+	if err := readRetrying(ctx, c, MethodCameraGetInfo, p, &data); err != nil {
+		return Camera{}, false, err
 	}
 
 	if len(data.Cameras) == 0 {

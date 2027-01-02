@@ -81,6 +81,103 @@ func TestOtherErrorsAreNotReplayed(t *testing.T) {
 	}
 }
 
+// thingListRenewing is thingList with 105 as a code DSM answers a session
+// it otherwise serves, as Surveillance Station does on its camera APIs.
+var thingListRenewing = client.Method{
+	API: thingList.API, Name: thingList.Name, Versions: thingList.Versions, Format: thingList.Format, Kind: thingList.Kind,
+	SessionCodes: []int{105},
+}
+
+// A read answered one of its SessionCodes is sent once more, in a fresh
+// session; once only, so a code the new session gets too is reported.
+func TestSessionCodesRenewTheSessionOnce(t *testing.T) {
+	f := thingFake(t)
+	c := fakeClient(t, f)
+	ctx := context.Background()
+
+	f.FailOnce("SYNO.Test.Thing.list", 105)
+
+	if err := c.Call(ctx, thingListRenewing, nil, nil); err != nil {
+		t.Fatalf("the read after 105: %v", err)
+	}
+
+	if f.Logins() != 2 || f.Calls("SYNO.Test.Thing.list") != 2 {
+		t.Fatalf("logins = %d, calls = %d; want 2 and 2", f.Logins(), f.Calls("SYNO.Test.Thing.list"))
+	}
+
+	f.FailOnce("SYNO.Test.Thing.list", 105)
+	f.FailOnce("SYNO.Test.Thing.list", 105)
+
+	if err := c.Call(ctx, thingListRenewing, nil, nil); client.ErrorCode(err) != 105 {
+		t.Fatalf("error = %v, want code 105 from the fresh session too", err)
+	}
+
+	if f.Logins() != 3 || f.Calls("SYNO.Test.Thing.list") != 4 {
+		t.Fatalf("logins = %d, calls = %d; want 3 and 4", f.Logins(), f.Calls("SYNO.Test.Thing.list"))
+	}
+}
+
+// A renewed session is not a lost one: however often the code comes, the
+// client never latches, and an account that lacks the permission keeps
+// getting the code itself.
+func TestSessionCodesAreNotLatched(t *testing.T) {
+	f := thingFake(t)
+	c := fakeClient(t, f)
+	ctx := context.Background()
+
+	for range 12 {
+		f.FailOnce("SYNO.Test.Thing.list", 105)
+	}
+
+	for range 6 {
+		if err := c.Call(ctx, thingListRenewing, nil, nil); client.ErrorCode(err) != 105 {
+			t.Fatalf("error = %v, want code 105", err)
+		}
+	}
+
+	if err := c.Call(ctx, thingListRenewing, nil, nil); err != nil {
+		t.Fatalf("the read once DSM serves the session: %v", err)
+	}
+}
+
+// Close signs out the session a SessionCode renewed as well as the current
+// one: DSM still holds it.
+func TestCloseSignsOutRenewedSessions(t *testing.T) {
+	f := thingFake(t)
+	c := fakeClient(t, f)
+	ctx := context.Background()
+
+	f.FailOnce("SYNO.Test.Thing.list", 105)
+
+	if err := c.Call(ctx, thingListRenewing, nil, nil); err != nil {
+		t.Fatalf("the read after 105: %v", err)
+	}
+
+	if err := c.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if f.Logins() != 2 || f.Logouts() != 2 {
+		t.Fatalf("logins = %d, logouts = %d; want 2 and 2", f.Logins(), f.Logouts())
+	}
+}
+
+// A write answered one of its SessionCodes is never sent again.
+func TestSessionCodesDoNotReplayWrites(t *testing.T) {
+	f := dsmfake.New(t)
+	c := fakeClient(t, f)
+
+	create := groupCreate
+	create.SessionCodes = []int{105}
+
+	f.FailOnce("SYNO.Core.Group.create", 105)
+
+	err := c.Call(context.Background(), create, client.Params{"name": "tfacc-g", "description": ""}, nil)
+	if client.ErrorCode(err) != 105 || f.Calls("SYNO.Core.Group.create") != 1 {
+		t.Fatalf("error = %v after %d creates, want code 105 after one", err, f.Calls("SYNO.Core.Group.create"))
+	}
+}
+
 func TestRejectedSignInIsLatched(t *testing.T) {
 	f := thingFake(t)
 	c := newClient(t, client.Config{

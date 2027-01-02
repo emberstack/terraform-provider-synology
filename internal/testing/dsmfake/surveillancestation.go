@@ -28,6 +28,7 @@ const (
 	surveillanceStationInfoAPI = "SYNO.SurveillanceStation.Info"
 	timeLapseAPI               = "SYNO.SurveillanceStation.TimeLapse"
 	notificationFilterAPI      = "SYNO.SurveillanceStation.Notification.Filter"
+	licenseAPI                 = "SYNO.SurveillanceStation.License"
 
 	// cameraLicenses is how many licences the fake says it has. It does not
 	// count them: Surveillance Station's refusal of a camera beyond its
@@ -135,12 +136,24 @@ type surveillanceStationState struct {
 
 	// filters holds how each event the fake lists notifies, by event type.
 	filters map[int64]int64
+
+	licenses    map[int64]*fakeLicense
+	lastLicense int64
+	// issued holds the keys the fake's activation server knows, with the
+	// cameras each allows; verified, the keys a VerifyKey took and no AddKey
+	// has added since.
+	issued   map[string]int64
+	verified map[string]bool
 }
 
 // surveillanceStation returns Surveillance Station's state. Callers hold f.mu.
 func (f *Fake) surveillanceStation() *surveillanceStationState {
 	return familyState(f, "surveillancestation", func() *surveillanceStationState {
-		s := &surveillanceStationState{cameras: map[int64]*fakeCamera{}, timeLapses: map[int64]*fakeTimeLapse{}, filters: map[int64]int64{}}
+		s := &surveillanceStationState{
+			cameras: map[int64]*fakeCamera{}, timeLapses: map[int64]*fakeTimeLapse{}, filters: map[int64]int64{},
+			licenses: map[int64]*fakeLicense{0: {key: defaultLicenseKey, quota: defaultLicenseQuota}},
+			issued:   map[string]int64{}, verified: map[string]bool{},
+		}
 		for _, e := range notificationFilterDefaults {
 			s.filters[e[1]] = e[2]
 		}
@@ -171,6 +184,7 @@ func init() {
 		surveillanceStationInfoAPI: {Path: "entry.cgi", MinVersion: 1, MaxVersion: 8, RequestFormat: "JSON"},
 		timeLapseAPI:               {Path: "entry.cgi", MinVersion: 1, MaxVersion: 1, RequestFormat: "JSON"},
 		notificationFilterAPI:      {Path: "entry.cgi", MinVersion: 1, MaxVersion: 2, RequestFormat: "JSON"},
+		licenseAPI:                 {Path: "entry.cgi", MinVersion: 1, MaxVersion: 2, RequestFormat: "JSON"},
 	}, func(f *Fake, w http.ResponseWriter, key, _ string, form url.Values) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -196,6 +210,11 @@ func init() {
 
 		if method, ok := strings.CutPrefix(key, notificationFilterAPI+"."); ok {
 			f.notificationFilter(w, method, form)
+			return true
+		}
+
+		if method, ok := strings.CutPrefix(key, licenseAPI+"."); ok {
+			f.license(w, method, form)
 			return true
 		}
 
@@ -1165,4 +1184,243 @@ func (f *Fake) SetNotificationFilter(eventType, filter int64) {
 	}
 
 	s.filters[eventType] = filter
+}
+
+// Surveillance Station's camera licences (SYNO.SurveillanceStation.License).
+// The fake starts with the entry of the licences the model comes with, and
+// its activation server knows only the keys a test issues. It answers as
+// Surveillance Station 9.3.0 was seen answering: Load leaves the list out
+// while there is no key, VerifyKey gives a key the activation server does not
+// know a quota of 0, AddKey answers 105 to a key no VerifyKey took first, as
+// the one add sent without a verification was answered (whether Surveillance
+// Station needs it is not known), and AddKey and DeleteKey answer with the
+// list. The fake fails the test on what
+// it would have to guess an error for: an AddKey of a key it holds, and a
+// delete of the licences the model comes with or of an id it does not have.
+
+const (
+	defaultLicenseKey   = "default"
+	defaultLicenseQuota = 2
+)
+
+type fakeLicense struct {
+	key       string
+	quota     int64
+	installed int64
+}
+
+// license serves one method of the licence API. Callers hold f.mu.
+func (f *Fake) license(w http.ResponseWriter, method string, form url.Values) {
+	s := f.surveillanceStation()
+
+	switch method {
+	case "Load":
+		replyOK(w, licenseLoad(s))
+	case "VerifyKey", "AddKey":
+		keys, ok := jsonValue[[]string](form, "licenseList")
+		server, hasServer := jsonValue[int64](form, "serverId")
+
+		if !ok || len(keys) == 0 || !hasServer || server != 0 {
+			f.t.Errorf("dsmfake: %s.%s without licenseList as a list of keys and serverId 0", licenseAPI, method)
+			replyFault(w, 101)
+
+			return
+		}
+
+		if method == "VerifyKey" {
+			f.verifyLicenses(w, s, keys)
+			return
+		}
+
+		for _, key := range keys {
+			if !s.verified[key] {
+				replyFail(w, 105)
+				return
+			}
+
+			if s.licenseWithKey(key) != nil {
+				f.t.Errorf("dsmfake: %s.AddKey of a key the fake holds; what Surveillance Station answers was never recorded", licenseAPI)
+				replyFault(w, licenseActivationFailed)
+
+				return
+			}
+		}
+
+		for _, key := range keys {
+			delete(s.verified, key)
+			s.lastLicense++
+			s.licenses[s.lastLicense] = &fakeLicense{key: key, quota: s.issued[key], installed: 1767225600 + s.lastLicense}
+		}
+
+		load := licenseLoad(s)
+
+		replyOK(w, map[string]any{
+			"activationErrorList": "", "activationInvalidList": "", "activationWarningList": "",
+			"license": licenseList(s), "license_num": load["license_num"], "key_total": load["key_total"], "key_used": load["key_used"],
+			"key_max": load["key_max"], "localKeyTotal": load["localKeyTotal"], "keyPostponedCnt": 0,
+		})
+	case "DeleteKey":
+		ids, ok := cameraIDs(form, "lic_list")
+		if !ok {
+			f.t.Errorf("dsmfake: %s.DeleteKey without lic_list as ids joined by commas", licenseAPI)
+			replyFault(w, 101)
+
+			return
+		}
+
+		for _, id := range ids {
+			if l, found := s.licenses[id]; !found || l.key == defaultLicenseKey {
+				f.t.Errorf("dsmfake: %s.DeleteKey of the licence %d, which the fake does not have or which the model comes "+
+					"with; what Surveillance Station answers was never recorded", licenseAPI, id)
+				replyFault(w, 400)
+
+				return
+			}
+		}
+
+		for _, id := range ids {
+			delete(s.licenses, id)
+		}
+
+		load := licenseLoad(s)
+
+		replyOK(w, map[string]any{
+			"license": licenseList(s), "license_num": load["license_num"], "key_total": load["key_total"], "key_used": load["key_used"],
+			"key_max": load["key_max"], "localKeyTotal": load["localKeyTotal"], "keyPostponedCnt": 0,
+		})
+	default:
+		replyFail(w, 103)
+	}
+}
+
+// licenseActivationFailed is Surveillance Station's answer to a key the
+// activation server refuses, as its page names it.
+const licenseActivationFailed = 441
+
+// verifyLicenses answers VerifyKey: how many cameras the keys allow, each
+// key's quota (0 for one the activation server does not know), and no key
+// activated too often. A known key is verified for the next AddKey.
+func (f *Fake) verifyLicenses(w http.ResponseWriter, s *surveillanceStationState, keys []string) {
+	total := int64(0)
+	info := []map[string]any{}
+
+	for _, key := range keys {
+		quota, issued := s.issued[key]
+		if issued {
+			s.verified[key] = true
+		}
+
+		total += quota
+		info = append(info, map[string]any{"quota": quota})
+	}
+
+	replyOK(w, map[string]any{"verify_key": total, "keyInfo": info, "blacklist": ""})
+}
+
+// licenseList is every licence as Load lists it.
+func licenseList(s *surveillanceStationState) []map[string]any {
+	list := []map[string]any{}
+
+	for _, id := range slices.Sorted(maps.Keys(s.licenses)) {
+		l := s.licenses[id]
+
+		list = append(list, map[string]any{
+			"id": id, "key": l.key, "quota": l.quota, "install_date": l.installed, "expired_date": 0,
+			"isExpired": false, "isMigrated": false, "ownerDsId": 0,
+		})
+	}
+
+	return list
+}
+
+func (s *surveillanceStationState) licenseWithKey(key string) *fakeLicense {
+	for _, l := range s.licenses {
+		if strings.EqualFold(l.key, key) {
+			return l
+		}
+	}
+
+	return nil
+}
+
+// licenseLoad is Load's answer: every licence, and the counts Surveillance
+// Station keeps beside them.
+func licenseLoad(s *surveillanceStationState) map[string]any {
+	list := licenseList(s)
+	total := int64(0)
+
+	for _, l := range s.licenses {
+		total += l.quota
+	}
+
+	used := 0
+
+	for _, c := range s.cameras {
+		if !c.deleted {
+			used++
+		}
+	}
+
+	reply := map[string]any{
+		"license_num": len(list), "key_total": total, "key_used": used, "key_max": 40,
+		"localKeyTotal": total, "localCamCnt": used, "keyPostponedCnt": 0, "blCMSLosthost": true,
+	}
+
+	if len(list) > 1 {
+		reply["license"] = list
+	}
+
+	return reply
+}
+
+// IssueLicenseKey makes key one the fake's activation server knows, allowing
+// quota cameras. key is what the provider sends: capitals and digits.
+func (f *Fake) IssueLicenseKey(key string, quota int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.surveillanceStation().issued[key] = quota
+}
+
+// AddLicense adds key as Surveillance Station's page does, and returns its
+// id. The key need not be issued.
+func (f *Fake) AddLicense(key string, quota int64) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	s := f.surveillanceStation()
+	s.lastLicense++
+	s.licenses[s.lastLicense] = &fakeLicense{key: key, quota: quota, installed: 1767225600 + s.lastLicense}
+
+	return s.lastLicense
+}
+
+// LicenseIDs returns the ids of the licences the fake holds, the one the model
+// comes with included, ascending.
+func (f *Fake) LicenseIDs() []int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(f.surveillanceStation().licenses))
+}
+
+// LicenseKey returns the key of the licence id, or "" for an id the fake does
+// not have.
+func (f *Fake) LicenseKey(id int64) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if l, found := f.surveillanceStation().licenses[id]; found {
+		return l.key
+	}
+
+	return ""
+}
+
+// RemoveLicense deletes the licence id as Surveillance Station's page does.
+func (f *Fake) RemoveLicense(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.surveillanceStation().licenses, id)
 }

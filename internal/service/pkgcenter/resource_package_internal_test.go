@@ -79,24 +79,39 @@ func TestQueueRefusal(t *testing.T) {
 func TestChooseVolume(t *testing.T) {
 	t.Parallel()
 
+	system, hidden, none := dsmpkgcenter.InstallTypeSystem, dsmpkgcenter.InstallTypeSystemHidden, ""
+	several := []string{"/volume1", "/volume2"}
+
 	for _, tc := range []struct {
-		name       string
-		configured types.String
-		offered    []string
-		volume     string
-		want       string
+		name        string
+		installType *string
+		configured  types.String
+		offered     []string
+		volume      string
+		want        string
 	}{
-		{"the only one", types.StringUnknown(), []string{"/volume1"}, "/volume1", ""},
-		{"configured", types.StringValue("/volume2"), []string{"/volume1", "/volume2"}, "/volume2", ""},
-		{"several", types.StringUnknown(), []string{"/volume1", "/volume2"}, "", "DSM offers /volume1, /volume2 for packages"},
-		{"not offered", types.StringValue("/volume2"), []string{"/volume1"}, "", "DSM does not offer /volume2 for packages; it offers /volume1."},
-		{"none", types.StringNull(), nil, "", "No volume for packages"},
-		{"none, configured", types.StringValue("/volume1"), nil, "", "No volume for packages"},
+		{"the only one", nil, types.StringUnknown(), []string{"/volume1"}, "/volume1", ""},
+		{"configured", nil, types.StringValue("/volume2"), several, "/volume2", ""},
+		{"several", nil, types.StringUnknown(), several, "", "DSM offers /volume1, /volume2 for packages"},
+		{"several, empty install type", &none, types.StringUnknown(), several, "", "DSM offers /volume1, /volume2 for packages"},
+		{"not offered", nil, types.StringValue("/volume2"), []string{"/volume1"}, "", "DSM does not offer /volume2 for packages; it offers /volume1."},
+		{"none", nil, types.StringNull(), nil, "", "No volume for packages"},
+		{"none, configured", nil, types.StringValue("/volume1"), nil, "", "No volume for packages"},
+		// DSM installs a system package with DSM itself, whatever volume it is
+		// sent, so it needs no choice among several.
+		{"system, several", &system, types.StringUnknown(), several, "/volume1", ""},
+		{"system, the only one", &system, types.StringNull(), []string{"/volume2"}, "/volume2", ""},
+		{"hidden system, several", &hidden, types.StringUnknown(), several, "/volume1", ""},
+		{"system, configured", &system, types.StringValue("/volume1"), several, "", `package "A" with DSM itself and lists it on no volume`},
+		{"system, configured elsewhere", &system, types.StringValue("/volume9"), several, "", "leave volume unset"},
+		{"system, none", &system, types.StringUnknown(), nil, "", "No volume for packages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			volume, d := chooseVolume(tc.configured, tc.offered)
+			entry := dsmpkgcenter.CatalogEntry{ID: "A", InstallType: tc.installType}
+
+			volume, d := chooseVolume(entry, tc.configured, tc.offered)
 			if volume != tc.volume {
 				t.Errorf("volume = %q, want %q", volume, tc.volume)
 			}

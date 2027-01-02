@@ -156,13 +156,14 @@ type TimeLapse struct {
 
 // TimeLapses returns every time lapse task, those deleted with their
 // recordings kept included, sorted by id. Every task is registered with the
-// write guard under its name.
+// write guard under its name. A list answered codeNoPrivilege is read again,
+// as GetCamera reads a camera.
 func TimeLapses(ctx context.Context, c *client.Client) ([]TimeLapse, error) {
 	m := MethodTimeLapseList
 
 	var data json.RawMessage
 
-	if err := c.Call(ctx, m, client.Params{}, &data); err != nil {
+	if err := readRetrying(ctx, c, m, client.Params{}, &data); err != nil {
 		return nil, err
 	}
 

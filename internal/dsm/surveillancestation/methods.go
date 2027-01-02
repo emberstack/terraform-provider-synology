@@ -1,8 +1,9 @@
 // Package surveillancestation is Surveillance Station's cameras,
 // SYNO.SurveillanceStation.Camera, its time lapse tasks,
 // SYNO.SurveillanceStation.TimeLapse, how it notifies of each event,
-// SYNO.SurveillanceStation.Notification.Filter, and the count of its camera
-// licences, read from SYNO.SurveillanceStation.Info.
+// SYNO.SurveillanceStation.Notification.Filter, its camera licence keys,
+// SYNO.SurveillanceStation.License, and the count of its camera licences,
+// read from SYNO.SurveillanceStation.Info.
 package surveillancestation
 
 import (
@@ -14,9 +15,28 @@ import (
 const (
 	cameraAPI    = "SYNO.SurveillanceStation.Camera"
 	infoAPI      = "SYNO.SurveillanceStation.Info"
+	licenseAPI   = "SYNO.SurveillanceStation.License"
 	timeLapseAPI = "SYNO.SurveillanceStation.TimeLapse"
 
 	notificationFilterAPI = "SYNO.SurveillanceStation.Notification.Filter"
+)
+
+// codeNoPrivilege is the code every API shares for an account that lacks a
+// privilege. Surveillance Station answers it now and then for an account that
+// has the privilege: to one read, or to every camera and time lapse call of a
+// session while its other APIs serve that session. The family therefore
+// reads again after a wait, and the last time in a fresh session, before it
+// reports one.
+const codeNoPrivilege = 105
+
+// refusedMeaning is what codeNoPrivilege means on Surveillance Station's
+// camera and licence APIs, and timeLapseRefusedMeaning on its time lapse API,
+// where a create names a camera.
+const (
+	refusedMeaning = "Surveillance Station refused the session, as it does now and then for an account that has the permission; " +
+		"run again, and check that the provider's account is an administrator if it persists"
+	timeLapseRefusedMeaning = "Surveillance Station refused the request, as it does for a camera it does not have, and now and then " +
+		"for a session it otherwise serves; run again, and check that the provider's account is an administrator if it persists"
 )
 
 // Codes Surveillance Station answers on the camera API.
@@ -47,6 +67,7 @@ const (
 )
 
 var cameraCodes = map[int]string{
+	codeNoPrivilege:         refusedMeaning,
 	CodeExecuteFailed:       "Surveillance Station could not carry out the request, such as for a camera it does not have or a field of view the model does not have",
 	CodeInsufficientLicense: "no camera licence is free",
 	CodeNotFound:            "Surveillance Station has no such camera",
@@ -107,8 +128,12 @@ var cameraIDChecks = []client.Check{{Param: "idList", Is: client.IsSeenID}}
 // without it, and with blIncludeDeletedCam, the camera, deleted or not, goes
 // with its recordings.
 var (
-	MethodCameraList    = client.Method{API: cameraAPI, Name: "List", Versions: []int{9}, Format: client.FormatJSON, Kind: client.KindRead}
-	MethodCameraGetInfo = client.Method{API: cameraAPI, Name: "GetInfo", Versions: []int{8}, Format: client.FormatJSON, Kind: client.KindRead}
+	MethodCameraList = client.Method{
+		API: cameraAPI, Name: "List", Versions: []int{9}, Format: client.FormatJSON, Kind: client.KindRead, Codes: cameraCodes,
+	}
+	MethodCameraGetInfo = client.Method{
+		API: cameraAPI, Name: "GetInfo", Versions: []int{8}, Format: client.FormatJSON, Kind: client.KindRead, Codes: cameraCodes,
+	}
 
 	MethodCameraCreate = client.Method{
 		API: cameraAPI, Name: "Save", Versions: []int{9}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: cameraCodes, Timeout: saveTimeout,
@@ -153,6 +178,7 @@ const (
 )
 
 var timeLapseCodes = map[int]string{
+	codeNoPrivilege:        timeLapseRefusedMeaning,
 	CodeTimeLapseNotFound:  "Surveillance Station has no such time lapse task",
 	CodeTimeLapseRefused:   "Surveillance Station refused the request, such as for a time lapse task it does not have",
 	CodeTimeLapseNameTaken: "another time lapse task has the name",
@@ -182,7 +208,9 @@ var timeLapseCodes = map[int]string{
 // holds its recordings and its name. Deleting a camera deletes none of its
 // tasks.
 var (
-	MethodTimeLapseList = client.Method{API: timeLapseAPI, Name: "ListTask", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
+	MethodTimeLapseList = client.Method{
+		API: timeLapseAPI, Name: "ListTask", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: timeLapseCodes,
+	}
 
 	MethodTimeLapseCreate = client.Method{
 		API: timeLapseAPI, Name: "SaveTask", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: timeLapseCodes,
@@ -215,10 +243,97 @@ var (
 	}
 )
 
+// Codes Surveillance Station answers on the licence API, with the numbers its
+// own page gives them. None has been recorded: the page's code is all that
+// shows when it answers each.
+const (
+	// CodeLicenseServerConnFailed answers a licence write while a recording
+	// server Surveillance Station manages cannot be reached.
+	CodeLicenseServerConnFailed = 406
+	// CodeLicenseActivationServerUnreachable answers an AddKey while
+	// Synology's activation server cannot be reached.
+	CodeLicenseActivationServerUnreachable = 440
+	// CodeLicenseActivationFailed answers an AddKey whose key Synology's
+	// activation server refused, naming it in errors.activationInvalidList.
+	CodeLicenseActivationFailed = 441
+	// CodeLicenseActivationTLSFailed answers an AddKey while Surveillance
+	// Station cannot verify the activation server's certificate.
+	CodeLicenseActivationTLSFailed = 448
+)
+
+var licenseCodes = map[int]string{
+	codeNoPrivilege:                        refusedMeaning,
+	CodeLicenseServerConnFailed:            "a recording server Surveillance Station manages cannot be reached",
+	CodeLicenseActivationServerUnreachable: "Synology's activation server cannot be reached",
+	CodeLicenseActivationFailed:            "Synology's activation server refused the licence key",
+	CodeLicenseActivationTLSFailed:         "Surveillance Station could not verify the certificate of Synology's activation server",
+}
+
+// licenseTimeout bounds one licence write: Surveillance Station answers only
+// once Synology's activation server has.
+const licenseTimeout = 2 * time.Minute
+
+// The camera licences (Licence), v1, as Surveillance Station's own page calls
+// them. They were recorded on Surveillance Station 9.3.0, when a real key was
+// added, deleted and added again outside the tests. Load answers {license, license_num, key_total, key_used, key_max,
+// localKeyTotal, and more}, where license holds every licence, each with id,
+// key (in clear, in capitals), quota (the cameras it allows), install_date
+// and expired_date (epoch seconds, 0 for none), isExpired, isMigrated and
+// ownerDsId. The licences the model comes with are one entry, id 0, whose key
+// is "default"; without a key, license is sometimes left out, and license_num
+// counts that entry alone. AddKey and DeleteKey answer the same list, AddKey
+// with activationErrorList, activationInvalidList and activationWarningList.
+// A deleted licence's id is not given again.
+//
+// VerifyKey takes licenseList and serverId as AddKey does, and changes
+// nothing: it answers {verify_key, keyInfo, blacklist}, where verify_key is
+// how many cameras the keys allow (0 for a key that is not one), keyInfo holds
+// the quota of each key, and blacklist names, joined by commas, keys activated
+// more often than Synology allows. AddKey takes licenseList, a list of keys,
+// and serverId, the recording server (0 for this one). The one AddKey sent
+// without a VerifyKey first was answered 105, which Surveillance Station also
+// answers now and then to a session it serves: whether it needs the
+// verification is not known, and the page always sends one first, in the same
+// session, as the family does. Surveillance Station activates the keys with
+// Synology's activation server, which binds each to this NAS; a reply that
+// names keys in activationErrorList did not add them. DeleteKey takes
+// lic_list, licence ids joined by commas, and gives the keys back to the
+// activation server. Surveillance Station's page tests the activation server
+// (TestActivation) before a delete and warns that one it cannot reach keeps
+// the key bound. The page encrypts licenseList; the provider sends it as it
+// is, which Surveillance Station takes.
+//
+// Neither write names anything the acceptance tests' prefix can mark, so the
+// write guard admits neither: both check for ids seen on prefixed objects,
+// and no licence is ever registered with it. That check's refusal never
+// quotes the value, which for AddKey is the key. No acceptance test adds or
+// deletes a licence.
+var (
+	MethodLicenseList = client.Method{API: licenseAPI, Name: "Load", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead}
+	// MethodLicenseVerify changes nothing, but sends the key to Synology's
+	// activation server: AddLicense runs the guard on the add before it.
+	MethodLicenseVerify = client.Method{
+		API: licenseAPI, Name: "VerifyKey", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindRead, Codes: licenseCodes,
+		Timeout: licenseTimeout,
+	}
+
+	MethodLicenseAdd = client.Method{
+		API: licenseAPI, Name: "AddKey", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: licenseCodes,
+		Timeout: licenseTimeout,
+		Checks:  []client.Check{{Param: "licenseList", At: "[]", Is: client.IsSeenID}},
+	}
+	MethodLicenseDelete = client.Method{
+		API: licenseAPI, Name: "DeleteKey", Versions: []int{1}, Format: client.FormatJSON, Kind: client.KindWrite, Codes: licenseCodes,
+		Timeout: licenseTimeout,
+		Checks:  []client.Check{{Param: "lic_list", Is: client.IsSeenID}},
+	}
+)
+
 // Methods lists every method the family calls.
 var Methods = []client.Method{
 	MethodInfo,
 	MethodCameraList, MethodCameraGetInfo, MethodCameraCreate, MethodCameraSet, MethodCameraEnable, MethodCameraDisable, MethodCameraDelete,
+	MethodLicenseList, MethodLicenseVerify, MethodLicenseAdd, MethodLicenseDelete,
 	MethodTimeLapseList, MethodTimeLapseCreate, MethodTimeLapseSet, MethodTimeLapseDelete,
 	MethodNotificationFilterGet, MethodNotificationFilterSet,
 }

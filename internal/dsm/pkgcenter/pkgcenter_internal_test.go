@@ -30,6 +30,34 @@ func TestFromSynology(t *testing.T) {
 	}
 }
 
+// Package Center asks no volume for a package whose catalogue install type is
+// system or system_hidden; the installed list is read the same way.
+func TestSystemInstallType(t *testing.T) {
+	t.Parallel()
+
+	system, hidden, none, other := InstallTypeSystem, InstallTypeSystemHidden, "", "System"
+
+	for _, tc := range []struct {
+		name        string
+		installType *string
+		want        bool
+	}{
+		{"system", &system, true},
+		{"system_hidden", &hidden, true},
+		{"empty", &none, false},
+		{"another case", &other, false},
+		{"without one", nil, false},
+	} {
+		if got := (CatalogEntry{InstallType: tc.installType}).System(); got != tc.want {
+			t.Errorf("a catalogue entry with install type %s: System() = %v, want %v", tc.name, got, tc.want)
+		}
+
+		if got := (Package{InstallType: tc.installType}).System(); got != tc.want {
+			t.Errorf("an installed package with install type %s: System() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestUntilDeadline(t *testing.T) {
 	t.Parallel()
 

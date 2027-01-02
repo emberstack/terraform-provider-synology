@@ -12,9 +12,10 @@ import (
 // Package Center (SYNO.Core.Package and its sub-APIs). The catalogue holds a
 // few packages, among them PDFViewer, which conflicts with DocumentViewer;
 // Contacts, which needs two packages that are not installed; a paid package,
-// one that needs the installation wizard and one with a licence agreement.
-// File Station (a system package), Text Editor and Container Manager are
-// installed. An install answers a task, which finishes on its first status
+// one that needs the installation wizard, one with a licence agreement and a
+// system package, which DSM installs with DSM itself, off every volume,
+// whatever volume the install names. File Station (a system package), Text
+// Editor and Container Manager are installed. An install answers a task, which finishes on its first status
 // poll or package list, as a small package does; HoldInstall makes it take
 // longer.
 
@@ -171,6 +172,7 @@ func (f *Fake) packages() *pkgState {
 				catalogueEntry("EulaPackage", "Licensed Package", "1.0.0-0001", nil),
 				catalogueEntry("OtherSource", "Other Source Package", "1.0.0-0001", map[string]any{"source": "other"}),
 				catalogueEntry("Orphan", "Orphan Package", "1.0.0-0001", map[string]any{"deppkgs": map[string]any{"Withdrawn": ""}}),
+				catalogueEntry("SystemPackage", "System Package", "1.0.0-0001", map[string]any{"install_type": "system"}),
 			},
 		}
 
@@ -540,15 +542,22 @@ func (f *Fake) installPackage(w http.ResponseWriter, s *pkgState, form url.Value
 }
 
 // fromCatalogue returns the catalogue's package id installed on volume, with
-// status. Callers hold f.mu.
+// status; a system package goes where DSM puts File Station instead. Callers
+// hold f.mu.
 func (s *pkgState) fromCatalogue(id, volume, status string) *fakePackage {
 	e := s.entry(id)
 	dname, _ := e["dname"].(string)
 	version, _ := e["version"].(string)
+	installType, _ := e["install_type"].(string)
+
+	root := volume
+	if installType == "system" {
+		root = "/usr/local/packages"
+	}
 
 	return &fakePackage{
-		id: id, name: dname, version: version, status: status, path: volume + "/@appstore/" + id, startable: true, ctlUninstall: true,
-		dsmApps: "SYNO.SDS." + id + ".Application", deps: keysOfAny(e["deppkgs"]),
+		id: id, name: dname, version: version, status: status, installType: installType, path: root + "/@appstore/" + id, startable: true,
+		ctlUninstall: true, dsmApps: "SYNO.SDS." + id + ".Application", deps: keysOfAny(e["deppkgs"]),
 	}
 }
 

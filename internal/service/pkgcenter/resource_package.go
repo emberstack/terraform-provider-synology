@@ -104,8 +104,9 @@ func (r *packageResource) Schema(ctx context.Context, _ resource.SchemaRequest, 
 			},
 			"volume": schema.StringAttribute{
 				Description: "The volume to install the package on, such as `/volume1`. Unset, DSM's only volume for packages is used; " +
-					"with several, set it. Null for a package installed with DSM itself. DSM cannot move a package, so " +
-					"changing it is refused.",
+					"with several, set it. A package DSM installs with DSM itself, whose `install_type` is `system`, goes on no volume " +
+					"whatever volume it is sent: leave volume unset for one, and it is null. DSM cannot move a package, so changing it " +
+					"is refused.",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
@@ -276,7 +277,12 @@ func (r *packageResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 
-	plan.Volume = types.StringValue(volume)
+	// A system package is not on the volume it is sent: state takes what DSM
+	// lists.
+	if !entry.System() {
+		plan.Volume = types.StringValue(volume)
+	}
+
 	run := !kit.Known(plan.Running) || plan.Running.ValueBool()
 
 	task, err := dsmpkgcenter.Install(ctx, c, entry, volume, run)
@@ -417,7 +423,7 @@ func (r *packageResource) prepareInstall(ctx context.Context, c *client.Client, 
 		return refuse(d)
 	}
 
-	volume, d := chooseVolume(plan.Volume, env.Volumes)
+	volume, d := chooseVolume(entry, plan.Volume, env.Volumes)
 	if d != nil {
 		return refuse(d)
 	}
@@ -498,9 +504,11 @@ func queueRefusal(name string, queue dsmpkgcenter.Queue) diag.Diagnostic {
 	return nil
 }
 
-// chooseVolume returns the volume to install on: the configured one, or DSM's
-// only one. offered are the volumes DSM offers for packages.
-func chooseVolume(configured types.String, offered []string) (string, diag.Diagnostic) {
+// chooseVolume returns the volume to install entry on: the configured one, or
+// DSM's only one. offered are the volumes DSM offers for packages. A system
+// package takes none: DSM installs it with DSM itself whatever volume the
+// install names, and Package Center asks none for it, so it is sent the first.
+func chooseVolume(entry dsmpkgcenter.CatalogEntry, configured types.String, offered []string) (string, diag.Diagnostic) {
 	volumeError := func(summary, detail string) (string, diag.Diagnostic) {
 		return "", diag.NewAttributeErrorDiagnostic(path.Root("volume"), summary, detail)
 	}
@@ -510,6 +518,11 @@ func chooseVolume(configured types.String, offered []string) (string, diag.Diagn
 	switch {
 	case len(offered) == 0:
 		return volumeError("No volume for packages", "DSM offers no volume to install packages on. Create a volume in Storage Manager first.")
+	case entry.System() && kit.Known(configured):
+		return volumeError("Package takes no volume",
+			fmt.Sprintf("DSM installs package %q with DSM itself and lists it on no volume, whatever volume the install names; leave volume unset.", entry.ID))
+	case entry.System():
+		return offered[0], nil
 	case kit.Known(configured) && !slices.Contains(offered, volume):
 		return volumeError("Volume cannot hold packages",
 			fmt.Sprintf("DSM does not offer %s for packages; it offers %s.", volume, strings.Join(offered, ", ")))

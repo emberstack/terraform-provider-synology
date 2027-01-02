@@ -25,6 +25,12 @@ type Method struct {
 	Kind     Kind
 	// NoSession marks methods that run without a sign-in.
 	NoSession bool
+	// SessionCodes are codes DSM answers a read of this method now and then
+	// for a session it otherwise serves, such as Surveillance Station's 105
+	// on its camera APIs. A read answered one is sent once more in a fresh
+	// session, as after a lost session, but the old session does not count as
+	// lost: an account that lacks the permission still gets the code.
+	SessionCodes []int
 	// Codes gives the meaning of the method's own DSM error codes. The
 	// client knows the codes every API shares.
 	Codes map[int]string

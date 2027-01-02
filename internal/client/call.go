@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -101,12 +102,18 @@ func (c *Client) send(ctx context.Context, ex exchange, accept func(*http.Respon
 			return err
 		}
 
-		if !isSessionCode(ErrorCode(err)) {
+		code := ErrorCode(err)
+
+		switch {
+		case isSessionCode(code):
+			c.dropSession(s.gen)
+		case ex.m.Kind == KindRead && attempt == 0 && slices.Contains(ex.m.SessionCodes, code):
+			c.renewSession(s.gen)
+			continue
+		default:
 			c.sessionWorked(s.gen)
 			return err
 		}
-
-		c.dropSession(s.gen)
 
 		if ex.m.Kind != KindRead || attempt > 0 {
 			return err

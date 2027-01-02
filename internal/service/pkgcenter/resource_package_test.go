@@ -32,7 +32,7 @@ func packageConfig(f *dsmfake.Fake, body string) string {
 func factories(f *dsmfake.Fake) map[string]func() (tfprotov6.ProviderServer, error) {
 	return acctest.Factories(acctest.FakeEnv(f,
 		provider.EnvAccWritePrefix, "tfacc-",
-		provider.EnvAccWriteAllow, "package=PDFViewer,DocumentViewer,Contacts,TextEditor,ContainerManager,FileStation,PaidPackage,WizardPackage,Missing,Node.js_v22,OtherSource,Orphan",
+		provider.EnvAccWriteAllow, "package=PDFViewer,DocumentViewer,Contacts,TextEditor,ContainerManager,FileStation,PaidPackage,WizardPackage,Missing,Node.js_v22,OtherSource,Orphan,SystemPackage",
 	))
 }
 
@@ -502,6 +502,10 @@ func TestPackageCreateEnvironment(t *testing.T) {
 	}{
 		{"busy", unprotected, func(f *dsmfake.Fake) { f.SetPackageCenterBusy(true) }, `Package Center is busy`},
 		{"several volumes", unprotected, func(f *dsmfake.Fake) { f.AddPackageVolume("/volume2") }, `Choose a volume[\s\S]*/volume1, /volume2`},
+		{
+			"volume of a system package", "  name = \"SystemPackage\"\n  volume = \"/volume1\"\n", func(f *dsmfake.Fake) { f.AddPackageVolume("/volume2") },
+			`Package takes no volume[\s\S]*on\s+no\s+volume[\s\S]*leave\s+volume\s+unset`,
+		},
 		{"other source", "  name = \"OtherSource\"\n", nil, `Package is not from Synology`},
 		{"missing dependency", "  name = \"Orphan\"\n", nil, `DSM cannot install the package[\s\S]*Withdrawn`},
 	} {
@@ -541,6 +545,61 @@ func TestPackageChosenVolume(t *testing.T) {
 			Check:  resource.TestCheckResourceAttr(res, "volume", "/volume2"),
 		}},
 	})
+}
+
+// DSM installs a system package with DSM itself, whatever volume it is sent,
+// and Package Center asks none for it. On a DSM with several volumes one
+// installs with volume unset, state shows it on no volume as DSM lists it, and
+// the next plan is empty; also when the wait ends before the install does.
+func TestPackageSystemPackageOnSeveralVolumes(t *testing.T) {
+	t.Parallel()
+
+	const body = `  name = "SystemPackage"
+  deletion_protection = false
+`
+
+	for _, tc := range []struct {
+		name   string
+		hold   int
+		status string
+	}{
+		{"installed", 0, "running"},
+		{"still installing", 1000, "installing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := dsmfake.New(t)
+			f.AddPackageVolume("/volume2")
+			f.HoldInstall("SystemPackage", tc.hold)
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories(f),
+				CheckDestroy:             status(f, "SystemPackage", ""),
+				Steps: []resource.TestStep{
+					{
+						Config: packageConfig(f, body),
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(res, "install_type", "system"),
+							resource.TestCheckResourceAttr(res, "status", tc.status),
+							resource.TestCheckNoResourceAttr(res, "volume"),
+							status(f, "SystemPackage", tc.status),
+							calls(f, "SYNO.Core.Package.Installation.install", 1),
+						),
+					},
+					{
+						PreConfig:        func() { f.SetPackageStatus("SystemPackage", "running") },
+						Config:           packageConfig(f, body),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckNoResourceAttr(res, "volume"),
+							calls(f, "SYNO.Core.Package.Installation.install", 1),
+						),
+					},
+				},
+			})
+		})
+	}
 }
 
 func TestPackageInstallOutcomes(t *testing.T) {

@@ -1,0 +1,43 @@
+{
+  "api": "SYNO.SurveillanceStation.License",
+  "http_status": 200,
+  "method": "Load",
+  "request_keys": [
+    "_sid",
+    "api",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "blCMSLosthost": "bool",
+      "keyPostponedCnt": "number",
+      "key_max": "number",
+      "key_total": "number",
+      "key_used": "number",
+      "license": [
+        {
+          "expired_date": "number",
+          "id": "number",
+          "install_date": "number",
+          "isExpired": "bool",
+          "isMigrated": "bool",
+          "key": "string",
+          "ownerDsId": "number",
+          "quota": "number"
+        }
+      ],
+      "license_num": "number",
+      "localAcsCnt": "number",
+      "localCamCnt": "number",
+      "localIOCnt": "number",
+      "localKeyTotal": "number",
+      "localSpeakerCnt": "number",
+      "localTransCnt": "number",
+      "slaveDsCnt": "number",
+      "success": "bool"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

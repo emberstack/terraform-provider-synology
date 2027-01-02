@@ -22,7 +22,7 @@ func TestPackageCatalogDataSource(t *testing.T) {
 			{
 				Config: acctest.FakeConfig(f, `data "synology_package_catalog" "all" {}`),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(ds, "packages.#", "12"),
+					resource.TestCheckResourceAttr(ds, "packages.#", "13"),
 					resource.TestCheckResourceAttr(ds, "packages.0.name", "Contacts"),
 					resource.TestCheckResourceAttr(ds, "packages.0.depends_on.#", "2"),
 					resource.TestCheckResourceAttr(ds, "packages.0.depends_on.0", "Node.js_v22"),
@@ -40,8 +40,11 @@ func TestPackageCatalogDataSource(t *testing.T) {
 					resource.TestCheckResourceAttr(ds, "packages.7.depends_on.#", "0"),
 					resource.TestCheckResourceAttr(ds, "packages.8.name", "PaidPackage"),
 					resource.TestCheckResourceAttr(ds, "packages.8.paid", "true"),
-					resource.TestCheckResourceAttr(ds, "packages.11.name", "WizardPackage"),
-					resource.TestCheckResourceAttr(ds, "packages.11.quick_install", "false"),
+					resource.TestCheckNoResourceAttr(ds, "packages.8.install_type"),
+					resource.TestCheckResourceAttr(ds, "packages.10.name", "SystemPackage"),
+					resource.TestCheckResourceAttr(ds, "packages.10.install_type", "system"),
+					resource.TestCheckResourceAttr(ds, "packages.12.name", "WizardPackage"),
+					resource.TestCheckResourceAttr(ds, "packages.12.quick_install", "false"),
 				),
 			},
 			{

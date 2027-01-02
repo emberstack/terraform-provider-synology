@@ -32,7 +32,7 @@ resource "synology_package" "pdf_viewer" {
 - `deletion_protection` (Boolean) While true, Terraform refuses to uninstall the package, which can delete its data. Defaults to true; an imported package is protected. Even when false, a package is not uninstalled when Package Center does not offer it, asks questions first (an uninstall wizard), or would uninstall other packages too.
 - `running` (Boolean) Whether the package runs. Unset, the package is started once installed and its run state is not managed afterwards. Only packages that can be started and stopped (`startable`) take it, and a start or stop that would start or stop other packages too is refused.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
-- `volume` (String) The volume to install the package on, such as `/volume1`. Unset, DSM's only volume for packages is used; with several, set it. Null for a package installed with DSM itself. DSM cannot move a package, so changing it is refused.
+- `volume` (String) The volume to install the package on, such as `/volume1`. Unset, DSM's only volume for packages is used; with several, set it. A package DSM installs with DSM itself, whose `install_type` is `system`, goes on no volume whatever volume it is sent: leave volume unset for one, and it is null. DSM cannot move a package, so changing it is refused.
 
 ### Read-Only
 

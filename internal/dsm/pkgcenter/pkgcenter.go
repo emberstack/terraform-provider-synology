@@ -27,8 +27,20 @@ var broken = []string{
 	"broken", "volume_unmounted", "version_limit", "non_support", "license_error", "broken_by_other", "stopped_by_dep_limit", "start_failed",
 }
 
-// InstallTypeSystem marks packages DSM itself depends on.
-const InstallTypeSystem = "system"
+// InstallTypeSystem marks packages DSM itself depends on. DSM installs one
+// with DSM itself, on no volume, whatever volume the install names. Package
+// Center's script takes InstallTypeSystemHidden for one as well; no DSM was
+// seen reporting it.
+const (
+	InstallTypeSystem       = "system"
+	InstallTypeSystemHidden = "system_hidden"
+)
+
+// systemInstallType reports an install type of a package DSM installs with DSM
+// itself.
+func systemInstallType(t *string) bool {
+	return t != nil && (*t == InstallTypeSystem || *t == InstallTypeSystemHidden)
+}
 
 // listAdditional are the fields Package list is asked for.
 var listAdditional = []string{"status", "startable", "install_type", "installed_info", "ctl_uninstall", "is_uninstall_pages", "beta", "autoupdate", "dsm_apps"}
@@ -87,7 +99,7 @@ func (p Package) Running() bool {
 
 // System reports a package DSM itself depends on.
 func (p Package) System() bool {
-	return p.InstallType != nil && *p.InstallType == InstallTypeSystem
+	return systemInstallType(p.InstallType)
 }
 
 // Volume returns the volume the package is installed on, such as /volume1,
@@ -220,6 +232,12 @@ type CatalogEntry struct {
 // no other source, so an entry without one is Synology's too.
 func (e CatalogEntry) FromSynology() bool {
 	return e.Source == nil || *e.Source == "syno"
+}
+
+// System reports a package DSM installs with DSM itself, as Package Center
+// decides it from the catalogue: it asks no volume for one.
+func (e CatalogEntry) System() bool {
+	return systemInstallType(e.InstallType)
 }
 
 // keysOf returns the sorted keys of the object in o's field key; none when the

@@ -512,14 +512,15 @@ func TestSurveillanceStationCameraReadRetried(t *testing.T) {
 				Check:     cameraIs(f, "tfacc-a", map[string]any{"camRotByDate": 45}),
 			},
 			{
-				// A read refused every time is reported.
+				// A read refused every time, the last one also in a fresh
+				// session, is reported.
 				PreConfig: func() {
-					for range 4 {
+					for range 5 {
 						f.FailOnce(getInfo, 105)
 					}
 				},
 				Config:      cameraConfig(f, cameraBasic("tfacc-a", `  keep_days = 60`)),
-				ExpectError: wrapped("lacks permission"),
+				ExpectError: wrapped("refused the session"),
 			},
 		},
 	})

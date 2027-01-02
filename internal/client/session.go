@@ -39,6 +39,9 @@ type session struct {
 	// account (AuthError), or dropped the session too often (SessionLostError).
 	refusal error
 	drops   int
+	// renewed are sessions renewSession left that DSM still holds: Close
+	// signs them out, since other calls may still be running on them.
+	renewed []signedIn
 }
 
 // signedIn is one session with DSM: the zero value is none. gen numbers the
@@ -183,6 +186,20 @@ func (c *Client) dropSession(gen uint64) {
 	}
 }
 
+// renewSession forgets the session of generation gen, so that the next call
+// signs in afresh, without counting it as dropped: DSM refused a read on it,
+// and may serve a new one. A later generation means another caller already
+// signed in again.
+func (c *Client) renewSession(gen uint64) {
+	c.sess.mu.Lock()
+	defer c.sess.mu.Unlock()
+
+	if c.sess.current.gen == gen && !c.sess.current.sid.IsZero() {
+		c.sess.renewed = append(c.sess.renewed, c.sess.current)
+		c.endSession()
+	}
+}
+
 // sessionWorked records that a call on generation gen got an answer that was
 // not a session error, which ends a run of drops.
 func (c *Client) sessionWorked(gen uint64) {
@@ -243,8 +260,9 @@ func (c *Client) Close(ctx context.Context) error {
 	}
 
 	c.sess.mu.Lock()
-	s, name := c.sess.current, c.sess.name
+	s, name, renewed := c.sess.current, c.sess.name, c.sess.renewed
 	c.endSession()
+	c.sess.renewed = nil
 	if !s.sid.IsZero() {
 		// Under the lock: a sign-in that starts after it registers the client
 		// again, and that has to last.
@@ -252,10 +270,22 @@ func (c *Client) Close(ctx context.Context) error {
 	}
 	c.sess.mu.Unlock()
 
-	if s.sid.IsZero() {
-		return nil
+	var err error
+	if !s.sid.IsZero() {
+		err = c.logout(ctx, name, s)
 	}
 
+	// A renewed session is signed out as a courtesy: DSM ends it in time
+	// anyway, so its answer is not reported.
+	for _, old := range renewed {
+		_ = c.logout(ctx, name, old)
+	}
+
+	return err
+}
+
+// logout signs the session s, of the client's session name, out.
+func (c *Client) logout(ctx context.Context, name string, s signedIn) error {
 	path, version, err := c.resolve(ctx, methodLogout)
 	if err != nil {
 		return err

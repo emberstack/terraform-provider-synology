@@ -52,7 +52,7 @@ The provider's types are grouped in families. Each family is a service package, 
 | `upgrade` | `synology_dsm_update` | | |
 | `configbackup` | | `synology_config_backup` | |
 | `storage` | `synology_storage_scrubbing_schedule`, `synology_storage_space_reclamation_schedule`, `synology_storage_dedupe_schedule`, `synology_storage_smart_test_task` | `synology_storage_volumes`, `synology_storage_volume`, `synology_storage_pools`, `synology_storage_disks` | |
-| `surveillancestation` | `synology_surveillancestation_camera`, `synology_surveillancestation_time_lapse_task`, `synology_surveillancestation_notification_filters` | | |
+| `surveillancestation` | `synology_surveillancestation_camera`, `synology_surveillancestation_time_lapse_task`, `synology_surveillancestation_notification_filters`, `synology_surveillancestation_license` | | |
 | `iscsi` | `synology_iscsi_lun`, `synology_iscsi_target` | `synology_iscsi_luns`, `synology_iscsi_targets` | |
 | `systeminfo` | | `synology_system_info` | |
 | `apiinfo` | | `synology_api_info` | |
@@ -131,6 +131,7 @@ A `client.Method` describes one Web API method. Each DSM family package declares
 | `Format` | `FormatJSON` or `FormatRaw`, which must match DSM's advertised request format |
 | `Kind` | `KindRead` may be sent again after a new sign-in; `KindWrite` never is. `KindWrite` is the zero value, so a descriptor that leaves out its kind is guarded and never repeated |
 | `NoSession` | The method runs without a sign-in |
+| `SessionCodes` | Codes DSM answers a read of the method now and then for a session it otherwise serves, such as Surveillance Station's 105 on its camera APIs. A read answered one is sent once more in a fresh session, without counting as a lost session; `Close` signs the old one out |
 | `Codes` | Meanings of the method's own error codes; the client knows the codes every API shares |
 | `Checks` | The write guard's rules ([Write guard](#write-guard)) |
 | `Settings` | A write to a setting group DSM keeps once; the guard admits it only with `WriteSettings` |
@@ -201,7 +202,7 @@ A `TransportError` keeps a cause category only (`x509-hostname`, `x509-unknown-a
 - **Auth v7.** `SYNO.API.Auth` `login` v7, raw format, with `account`, `passwd`, `session`, `format=sid` and `enable_syno_token=yes`. The reply's `sid` and `synotoken` become `Secret` values; the `device_id` DSM returns unasked is never kept. A DSM that does not offer v7 is refused with `UnsupportedAPIError`.
 - **Session name.** Each client signs in with its own session name, `terraform-provider-synology-<8 hex digits>`, so sessions of parallel Terraform processes never interrupt each other.
 - **Rejected sign-in latch.** Codes 400 to 411 and 499 become an `AuthError`, which the client keeps: every later call fails with it without contacting DSM, so a wrong password costs one failed sign-in per configured provider, not one per resource. Other sign-in failures, such as a transport error, are not latched. When a write replaced the password while the sign-in was being refused, one more sign-in with the new one is made.
-- **Session loss.** When DSM answers 106, 107 or 119, the client drops that session. A read is sent once more after a new sign-in; a write is not, and its outcome is unknown. A call that gets any other answer ends a run of drops. The fourth drop in a row, after three new sign-ins with no successful call between them, latches a `SessionLostError`, so a session that dies on every call cannot become a sign-in storm.
+- **Session loss.** When DSM answers 106, 107 or 119, the client drops that session. A read is sent once more after a new sign-in; a write is not, and its outcome is unknown. A call that gets any other answer ends a run of drops. The fourth drop in a row, after three new sign-ins with no successful call between them, latches a `SessionLostError`, so a session that dies on every call cannot become a sign-in storm. A read answered one of its method's `SessionCodes` is sent once more in a fresh session too, once per call; that renewal is not a drop, so an account that lacks the permission keeps getting the code rather than a latched client. The old session is left to calls still running on it, and `Close` signs it out with the current one.
 - **Sign-out.** Clients that signed in are registered process-wide. `client.CloseAll` signs them out in parallel with `SYNO.API.Auth` `logout` v7 and ignores errors.
 
 | Sign-in code | Meaning |
@@ -357,6 +358,7 @@ Each family package has three parts:
 | `SYNO.SurveillanceStation.Info` | `entry.cgi` | 1-8 | JSON | 8 |
 | `SYNO.SurveillanceStation.TimeLapse` | `entry.cgi` | 1 | JSON | 1 |
 | `SYNO.SurveillanceStation.Notification.Filter` | `entry.cgi` | 1-2 | JSON | 1 |
+| `SYNO.SurveillanceStation.License` | `entry.cgi` | 1-2 | JSON | 1 |
 | `SYNO.Entry.Request.Polling` | `entry.cgi` | 1 | JSON | 1 (`list` only, for image pull tasks) |
 | `SYNO.Core.TaskScheduler`, `.TaskScheduler.Root` | `entry.cgi` | 1-4 | JSON | `list` 3; `get`, `create`, `set` 4; `delete`, `run` 2; `get_history_status_list` 1 |
 | `SYNO.Core.EventScheduler`, `.EventScheduler.Root` | `entry.cgi` | 1 | JSON | 1 |
@@ -711,7 +713,7 @@ A write sends back what DSM holds and the provider does not manage (`SmartTestKe
 | Code | Meaning | Provider |
 |---|---|---|
 | 400 | `Enable`, `Disable` and `Delete` of an id Surveillance Station does not have; a `Save` with a field of view the model does not have, and a create of a model the device pack does not have when a field of view is sent with it | Reads decide absence first; the rest is reported |
-| 105 | The shared code for a missing privilege. `GetInfo` was seen to answer it, now and then and to one read only, for a camera it has and an account that may read it; the cause is not known | `GetCamera` sends the read again three times, six seconds in all, before it reports the code |
+| 105 | The shared code for a missing privilege. Surveillance Station answers it now and then for an account that has the privilege: to one `GetInfo`, and once to every camera and time lapse call of a fresh session while its notification and licence calls in that session worked; the cause is not known | The family reads again after 1, 2 and 3 s in the same session, the last time with 105 as a `SessionCode`, so that a refused last read is sent once more in a fresh session; then it reports the code, saying to run again |
 | 403 | A create while no camera licence is free | Reported; a virtual DSM has no licence |
 | 418 | `Save` of an id Surveillance Station does not have | Reads decide absence first |
 | 420 | `Save` of a name another camera has, a deleted camera that kept its recordings included. Nothing is created or changed | A create and a rename refuse a taken name from the list, before sending |
@@ -736,7 +738,7 @@ Surveillance Station stores a camera it cannot reach, and answers a create or a 
 
 | Code | Meaning | Provider |
 |---|---|---|
-| 105 | A create for a camera Surveillance Station does not have: its code for a missing privilege | The camera is read first |
+| 105 | A create for a camera Surveillance Station does not have: its code for a missing privilege. `ListTask` answered it too, once, with the camera calls of the same session | The camera is read first; `ListTask` is read again as the camera reads are |
 | 400 | `SaveTask` of an id Surveillance Station does not have | Reads decide absence first |
 | 401 | `DeleteTask` of an id Surveillance Station does not have; a `SaveTask` of an existing task that names a camera | Reads decide absence first; the camera is never sent for an existing task |
 | 419 | `SaveTask` of a name another task has, a deleted task that kept its videos included. Nothing is created or changed | A create and a rename refuse a taken name from the list, before sending |
@@ -746,6 +748,27 @@ A create that lacks a setting stores a zero for it, so the family sends everythi
 ### Surveillance Station notification filters: `SYNO.SurveillanceStation.Notification.Filter`
 
 `synology_surveillancestation_notification_filters` manages Notification > Rules through `SYNO.SurveillanceStation.Notification.Filter` (1, JSON), on the shared settings engine. `Get` answers `{list}`, one entry for every event this install lists, each with `eventGroupType`, `eventType` and `filter`: a bit for each way it notifies, 1 by e-mail, 2 by SMS, 4 by a push to its mobile applications and 32 by a webhook. `Set` takes filters by event type, each type a parameter of its own (`KeyedParams`), changes those and leaves the others, and answers without data; it is a settings write. It takes any bits, and ignores a type it does not list: an install lists only the events of what it runs, so the resource refuses, before the write, an event the list does not have. The family names the event types after Surveillance Station's own page (`notificationEvents`, by type from 1). The resource holds one set of events for each way of notifying; a set is the whole of its way, and a write sends only the events whose filter changes, with the bits of the ways the configuration leaves unset as they are. The version 2 of `Get`, which adds the page's titles, is not used.
+
+### Surveillance Station licences: `SYNO.SurveillanceStation.License`
+
+`synology_surveillancestation_license` manages one camera licence key of Surveillance Station (Licence) through `SYNO.SurveillanceStation.License` (1, JSON), as that application's own page calls it. A test DSM may not hold a real key, since adding one binds it to that NAS, so the four methods were recorded on Surveillance Station 9.3.0 when a real key was added, deleted and added again outside the tests.
+
+| Method | Parameters | Answer | Guard |
+|---|---|---|---|
+| `Load` | none | `{license, license_num, key_total, key_used, key_max, ...}`: every licence, each with `id`, `key` (in clear, in capitals), `quota` (cameras it allows), `install_date` and `expired_date` (epoch seconds, 0 for none), `isExpired`, `isMigrated` and `ownerDsId`. The licences the model comes with are one entry, id 0, key `default`; without a key, `license` is sometimes left out and `license_num` counts that entry alone | |
+| `VerifyKey` | `licenseList` (keys), `serverId` 0 | `{verify_key, keyInfo, blacklist}`: the cameras the keys allow (0 for a key that is not one), each key's `quota`, and the keys activated more often than Synology allows. It changes nothing, but sends the key to the activation server | a read; `AddLicense` runs the add's guard first |
+| `AddKey` | `licenseList`, `serverId` 0 | the `Load` list, with `activationErrorList`, `activationInvalidList` and `activationWarningList`. The one add sent without a `VerifyKey` first was answered 105 | each key, as a seen id: never admitted |
+| `DeleteKey` | `lic_list` (ids joined by commas) | the `Load` list, without `activation*` lists. A deleted licence's id is not given again | `lic_list`, a seen id: never admitted |
+
+| Code | Meaning | Handling |
+|---|---|---|
+| 105 | Seen once on an `AddKey` no `VerifyKey` preceded; Surveillance Station also answers it now and then to a session it serves, so whether it needs the verification is not known | The family always verifies first, as the page does |
+| 406 | A recording server Surveillance Station manages cannot be reached (from the page) | Reported |
+| 440 | Synology's activation server cannot be reached (from the page) | Reported |
+| 441 | The activation server refused a key, in `errors.activationInvalidList` (from the page) | Reported |
+| 448 | Surveillance Station cannot verify the activation server's certificate (from the page) | Reported |
+
+`AddKey` has Surveillance Station activate the key with Synology's activation server, which binds it to the NAS, and `DeleteKey` gives it back there. The family verifies a key first, as the page does, and does not send `AddKey` for a key the verification blacklists or gives no cameras. The page runs `TestActivation` before a delete and warns that a delete the activation server does not hear of leaves the key bound; the provider does not, and lets Surveillance Station decide. The page encrypts `licenseList`; the provider sends it as it is, which Surveillance Station takes. The answer to an add names no new id, so the family holds one lock for every licence write, refuses a key `Load` already lists, and finds the new licence by its key, compared without regard to case as the page does. The resource is bound to the licence's id, and takes an id that holds another key for a licence deleted outside Terraform. A key carries nothing the acceptance tests' prefix can mark, and no licence is registered with the write guard, so the guard refuses both writes, without quoting the key; the acceptance contract only reads.
 
 ### iSCSI: `SYNO.Core.ISCSI.LUN`, `SYNO.Core.ISCSI.Target`
 
@@ -1338,7 +1361,7 @@ A time lapse create holds the `surveillancestation-time-lapse` lock from the lis
 | Operation | Steps |
 |---|---|
 | Plan | A changed `name` replaces; a changed `volume` is refused (DSM cannot move a package); `running` on a package that is not startable is refused; destroy is refused for `deletion_protection`. Unset `running` keeps what state shows; one not known yet leaves `running` and `status` unknown |
-| Create | Under the in-process Package Center lock: refuses an installed package (import it), one missing from the stable catalogue, one whose catalogue `type` is not 0 (taken for a paid one), one not from `syno`, one with `qinst: false`, one whose install queue conflicts, misses packages or holds more than the package; waits for a busy Package Center within the create timeout, then checks again that the package is not installed, and refuses a volume DSM does not offer (unset: DSM's only volume); runs `install_check`; installs with `installrunpackage` unless `running = false`; follows the task with `status` and `list` until DSM lists the package and is not working on it; reloads the API list; starts or stops it when the result differs from `running`, and a start or stop that fails then is a warning, not a taint, since a taint would uninstall and reinstall the package (state keeps the planned `running` with DSM's status, and the next refresh reads `running` from DSM, so the next plan starts or stops it again). A task that finishes with `success: false` and leaves no package is an error with its code, and a warning when DSM lists the package anyway; a package listed in a broken status is saved with an error, so it is tainted |
+| Create | Under the in-process Package Center lock: refuses an installed package (import it), one missing from the stable catalogue, one whose catalogue `type` is not 0 (taken for a paid one), one not from `syno`, one with `qinst: false`, one whose install queue conflicts, misses packages or holds more than the package; waits for a busy Package Center within the create timeout, then checks again that the package is not installed, and refuses a volume DSM does not offer (unset: DSM's only volume), and any volume for a system package (catalogue `install_type` `system` or `system_hidden`), which is sent the first volume DSM offers and saved with DSM's null; runs `install_check`; installs with `installrunpackage` unless `running = false`; follows the task with `status` and `list` until DSM lists the package and is not working on it; reloads the API list; starts or stops it when the result differs from `running`, and a start or stop that fails then is a warning, not a taint, since a taint would uninstall and reinstall the package (state keeps the planned `running` with DSM's status, and the next refresh reads `running` from DSM, so the next plan starts or stops it again). A task that finishes with `success: false` and leaves no package is an error with its code, and a warning when DSM lists the package anyway; a package listed in a broken status is saved with an error, so it is tainted |
 | Read | Finds the package in `list`; gone is removed from state. An import is protected |
 | Update | For a `running` change, waits while DSM works on the package, refuses an operation whose queue touches other packages, runs `start_check` or `stop_check`, starts or stops, and reads until `running` or `stop`. Only a configured `running` is acted on: unset, an update for another attribute never starts or stops the package, and the plan shows `status` as known after apply, since DSM may start or stop the package meanwhile |
 | Delete | Refuses protection, `ctl_uninstall: false`, packages with an uninstall wizard (`is_uninstall_pages`; the wizard's answers are not sent) and a queue that would uninstall dependents; runs `uninstall_check`, uninstalls, reads until DSM no longer lists it, reloads the API list. A package that disappears while it is waited for counts as uninstalled |
@@ -1523,6 +1546,7 @@ These are the DSM 7.4.1-90080 Update 2 behaviours the code relies on, and what t
 | A v7 sign-in reply carries `account`, `device_id`, `ik_message`, `is_portal_port`, `sid` and `synotoken`; `device_id` comes unasked | Keeps `sid` and `synotoken` only |
 | DSM checks a password before refusing an account that may not sign in: a wrong password answers 400, a right one 402 | Treats 400 to 411 as a rejected sign-in and latches it |
 | 106, 107 and 119 mean the session is gone | Repeats a read after a new sign-in; reconciles a write by reading |
+| Surveillance Station answers 105 now and then to its camera-scoped calls, once to one read, or to every camera and time lapse call of a session whose other Surveillance Station calls it serves | The family sends its camera-scoped reads again after 1, 2 and 3 s, the last time with 105 as a `SessionCode`, so that the client tries one fresh session; the code's meaning says to run again |
 | A crashed Web API handler answers with an HTML page | `CrashError`, an unknown outcome for a write |
 | `SYNO.Core.User.PasswordConfirm` `auth` v2 takes the password as a plain JSON string and answers `{SynoConfirmPWToken}`; the code for a wrong password is unrecorded | `ConfirmPassword` sends it so, never caches the token, and latches any refusal |
 
@@ -1695,6 +1719,7 @@ These are the DSM 7.4.1-90080 Update 2 behaviours the code relies on, and what t
 | The Auto-update tab shows *Disable auto-update* only while `get` reports `show_disable_autoupdate`, which the test DSM does | `off` is written like the other policies; untested where the option is hidden |
 | A `set` of `off` (false, false, false) keeps `autoupdateimportant` as it was: true after `important`, false after `all`; `important` and `all` are stored as sent | `off` is read from `enable_autoupdate` alone |
 | A default volume cannot be set on the test DSM (a Virtual DSM whose one volume holds the packages): `Setting` `set` `default_vol` and `Setting.Volume` `set` both answer 4502, `Setting.Volume` `get` 4501 (`volume_status: unknown`); clearing with `default_vol: ""` succeeds | No `default_volume` |
+| A system package installed with `volume_path` `/volume1` on a DSM with two volumes is listed on no volume (its `installed_info.path` is not under `/volume…`). Package Center's script, not a recording, says how its quick install picks a volume: the `volume_path` of the `check` reply when it has one, the only volume, or none for a package whose catalogue `install_type` is `system` or `system_hidden`; otherwise it asks | A system package takes no `volume` and is sent the first volume DSM offers. `check`'s `volume_path` is not read: no DSM was recorded answering it |
 | `get_queue` of start, stop or uninstall of PDF Viewer is one step | Refuses more than one |
 
 ### Certificates and login portal

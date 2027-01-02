@@ -1,0 +1,21 @@
+{
+  "api": "SYNO.SurveillanceStation.License",
+  "error_code": 105,
+  "http_status": 200,
+  "method": "AddKey",
+  "request_keys": [
+    "_sid",
+    "api",
+    "licenseList",
+    "method",
+    "serverId",
+    "version"
+  ],
+  "response": {
+    "error": {
+      "code": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

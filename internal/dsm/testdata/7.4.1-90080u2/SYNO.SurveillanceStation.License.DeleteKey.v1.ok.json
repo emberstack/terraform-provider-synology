@@ -1,0 +1,36 @@
+{
+  "api": "SYNO.SurveillanceStation.License",
+  "http_status": 200,
+  "method": "DeleteKey",
+  "request_keys": [
+    "_sid",
+    "api",
+    "lic_list",
+    "method",
+    "version"
+  ],
+  "response": {
+    "data": {
+      "keyPostponedCnt": "number",
+      "key_max": "number",
+      "key_total": "number",
+      "key_used": "number",
+      "license": [
+        {
+          "expired_date": "number",
+          "id": "number",
+          "install_date": "number",
+          "isExpired": "bool",
+          "isMigrated": "bool",
+          "key": "string",
+          "ownerDsId": "number",
+          "quota": "number"
+        }
+      ],
+      "license_num": "number",
+      "localKeyTotal": "number"
+    },
+    "success": "bool"
+  },
+  "version": 1
+}

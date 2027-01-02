@@ -626,3 +626,94 @@ func TestAccSurveillanceStationNotificationContract(t *testing.T) {
 
 	notificationContract(t, c)
 }
+
+// licenseReads is how Surveillance Station lists its licences, the one part
+// of the licence contract a test DSM can run: none may hold a real key.
+func licenseReads(t *testing.T, c *client.Client) []surveillancestation.License {
+	t.Helper()
+
+	all, err := surveillancestation.ListLicenses(context.Background(), c)
+	if err != nil {
+		t.Fatalf("ListLicenses: %v", err)
+	}
+
+	for _, l := range all {
+		if l.Default() != (l.ID == 0) {
+			t.Errorf("licence %d: default = %v", l.ID, l.Default())
+		}
+	}
+
+	return all
+}
+
+// TestSurveillanceStationLicenseContract runs the licence calls against the
+// fake, compared with what Surveillance Station answered when a real key was
+// added, deleted and added again, outside the tests: the one add no
+// verification preceded was answered 105, one after a verification added the
+// key, and a delete removed it. Its client has no write guard, which refuses every
+// licence write.
+func TestSurveillanceStationLicenseContract(t *testing.T) {
+	t.Parallel()
+
+	const key = "TESTKEY0000000000006"
+
+	f := dsmfake.New(t)
+	f.IssueLicenseKey(key, 8)
+
+	recordings := t.TempDir()
+
+	c, err := client.New(client.Config{
+		Endpoint:           f.URL(),
+		Username:           f.Username,
+		Password:           client.NewSecret(f.Password),
+		InsecureSkipVerify: true,
+		ShapeDir:           recordings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
+	if all := licenseReads(t, c); len(all) != 0 {
+		t.Fatalf("licences before the add = %+v, want none: there is no key", all)
+	}
+
+	unverified := c.Call(ctx, surveillancestation.MethodLicenseAdd, client.Params{"licenseList": []string{key}, "serverId": 0}, nil)
+	if code := client.ErrorCode(unverified); code != 105 {
+		t.Fatalf("AddKey before VerifyKey: code %d (%v), want 105", code, unverified)
+	}
+
+	if err := surveillancestation.AddLicense(ctx, c, key); err != nil {
+		t.Fatalf("AddLicense: %v", err)
+	}
+
+	all := licenseReads(t, c)
+
+	l, found := surveillancestation.LicenseWithKey(all, key)
+	if !found || l.Quota != 8 || l.InstalledAt == nil {
+		t.Fatalf("licences after the add = %+v", all)
+	}
+
+	if err := surveillancestation.DeleteLicense(ctx, c, l.ID); err != nil {
+		t.Fatalf("DeleteLicense: %v", err)
+	}
+
+	if _, found := surveillancestation.LicenseWithKey(licenseReads(t, c), key); found {
+		t.Fatal("the licence is still there after the delete")
+	}
+
+	if err := c.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	dsmtest.CheckShapes(t, recordings, "SYNO.SurveillanceStation.License.")
+}
+
+// TestAccSurveillanceStationLicenseContract only reads: no test DSM may hold
+// a real key, and the write guard refuses every licence write.
+func TestAccSurveillanceStationLicenseContract(t *testing.T) {
+	acctest.PreCheck(t)
+
+	licenseReads(t, acctest.Client(t))
+}
