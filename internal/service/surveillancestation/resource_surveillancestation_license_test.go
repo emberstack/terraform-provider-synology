@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	licenseAddr = "synology_surveillancestation_license.test"
-	licenseAdd  = "SYNO.SurveillanceStation.License.AddKey"
+	licenseAddr   = "synology_surveillancestation_license.test"
+	licenseAdd    = "SYNO.SurveillanceStation.License.AddKey"
+	licenseDelete = "SYNO.SurveillanceStation.License.DeleteKey"
 
 	// Made-up keys in the form Surveillance Station lists them.
 	licenseKeyA = "TESTKEY0000000000001"
@@ -154,6 +156,130 @@ func TestSurveillanceStationLicenseProtected(t *testing.T) {
 				Config: licenseConfig(f, `  key                 = "`+licenseKeyA+`"
   deletion_protection = false`),
 				Check: licenseHeld(f, licenseKeyA),
+			},
+		},
+	})
+}
+
+// A replacement is no destroy plan, so the plan does not refuse it: the delete
+// does, before it sends anything.
+func TestSurveillanceStationLicenseReplaceKeepsProtected(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.IssueLicenseKey(licenseKeyA, 4)
+
+	config := licenseConfig(f, `  key = "`+licenseKeyA+`"`)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.Factories(licenseEnv(t, f)),
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				Taint:       []string{licenseAddr},
+				Config:      config,
+				ExpectError: regexp.MustCompile(`Deletion protection is on`),
+			},
+			{
+				// Gone in Surveillance Station, so that the test has nothing
+				// to destroy.
+				PreConfig: func() {
+					ids := f.LicenseIDs()
+					if n := f.Calls(licenseDelete); n != 0 || len(ids) != 2 || f.LicenseKey(ids[1]) != licenseKeyA {
+						t.Errorf("after the refused replace: %d deletes sent, licences %v; want none and the key kept", n, ids)
+						return
+					}
+
+					f.RemoveLicense(ids[1])
+				},
+				Config: acctest.FakeConfig(f, ""),
+			},
+		},
+	})
+}
+
+// A key that comes from another resource is not known until apply, and only
+// the apply can tell whether it is the key the licence has. A protected
+// licence plans no replace for one: the same key keeps the licence, without
+// giving the key back and activating it again, and another key is refused
+// before anything is sent. Without protection, the licence is replaced.
+func TestSurveillanceStationLicenseKeyKnownAtApply(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	f.IssueLicenseKey(licenseKeyA, 4)
+	f.IssueLicenseKey(licenseKeyB, 8)
+
+	// The output of a terraform_data is unknown in the plan that replaces it
+	// or changes its input.
+	config := func(key, round, body string) string {
+		return acctest.FakeConfig(f, `
+resource "terraform_data" "key" {
+  input            = "`+key+`"
+  triggers_replace = "`+round+`"
+}
+
+resource "synology_surveillancestation_license" "test" {
+  key = terraform_data.key.output
+`+body+`
+}
+`)
+	}
+
+	sent := func(adds, deletes int) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			if a, d := f.Calls(licenseAdd), f.Calls(licenseDelete); a != adds || d != deletes {
+				return fmt.Errorf("AddKey sent %d times and DeleteKey %d, want %d and %d", a, d, adds, deletes)
+			}
+
+			return nil
+		}
+	}
+
+	planned := func(action plancheck.ResourceActionType) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(licenseAddr, action)}}
+	}
+
+	const unprotected = `  deletion_protection = false`
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.Factories(licenseEnv(t, f)),
+		CheckDestroy:             licenseHeld(f),
+		Steps: []resource.TestStep{
+			{
+				Config: config(licenseKeyA, "1", ""),
+				Check:  resource.ComposeAggregateTestCheckFunc(licenseHeld(f, licenseKeyA), sent(1, 0)),
+			},
+			{
+				// The same key, known at apply only: the licence stays.
+				Config:           config(licenseKeyA, "2", ""),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(licenseAddr, "key", licenseKeyA),
+					licenseHeld(f, licenseKeyA), sent(1, 0),
+				),
+			},
+			{
+				// Another key, known at apply only: refused there.
+				Config:           config(licenseKeyB, "2", ""),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				ExpectError:      wrapped("does not replace for a new key"),
+			},
+			{
+				// Nothing was sent for it. Protection is turned off in place,
+				// with the key unknown again.
+				Config:           config(licenseKeyA, "3", unprotected),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(licenseAddr, "deletion_protection", "false"),
+					licenseHeld(f, licenseKeyA), sent(1, 0),
+				),
+			},
+			{
+				// Unprotected, a key that is not known replaces the licence.
+				Config:           config(licenseKeyB, "3", unprotected),
+				ConfigPlanChecks: planned(plancheck.ResourceActionReplace),
+				Check:            resource.ComposeAggregateTestCheckFunc(licenseHeld(f, licenseKeyB), sent(2, 1)),
 			},
 		},
 	})

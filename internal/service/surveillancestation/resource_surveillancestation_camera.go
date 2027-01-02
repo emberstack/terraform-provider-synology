@@ -115,9 +115,10 @@ func (r *surveillanceStationCameraResource) Schema(_ context.Context, _ resource
 			"camera is bound to Surveillance Station's id: one deleted there is created again. Surveillance Station stores a camera it " +
 			"cannot reach all the same, and answers a create or a change of model only when it has tried to reach it, which can take " +
 			"minutes. The password is write-only: it never enters state or plan, and is sent on create and whenever " +
-			"`password_wo_version` changes; Surveillance Station never returns it. One recording mode applies to the whole week: a " +
-			"camera whose schedule differs by time of day, or uses advanced continuous recording, is not managed, and importing one " +
-			"is refused. Not managed either: a camera defined by a stream path instead of a vendor and model, the live view and " +
+			"`password_wo_version` changes; Surveillance Station never returns it. One recording mode applies to the whole week: " +
+			"importing a camera whose schedule differs by time of day, or uses advanced continuous recording, is refused, and a " +
+			"managed camera given such a schedule in Surveillance Station is put back to `recording_mode` by the next apply. " +
+			"Not managed: a camera defined by a stream path instead of a vendor and model, the live view and " +
 			"mobile streams, detection settings, PTZ presets and patrols, and which shared folder holds the recordings. Destroying " +
 			"deletes the camera with its recordings, unless `keep_recordings_on_destroy` is set.",
 		Attributes: map[string]schema.Attribute{
@@ -264,7 +265,11 @@ func (r *surveillanceStationCameraResource) Schema(_ context.Context, _ resource
 			},
 			"recording_mode": schema.StringAttribute{
 				Description: "When the camera records, all week: `continuous`, `motion` (on motion detection), `custom_1` or `custom_2` " +
-					"(on the events of `custom_1_events` or `custom_2_events`), or `none`. Defaults to `continuous`.",
+					"(on the events of `custom_1_events` or `custom_2_events`), or `none`. Defaults to `continuous`. For a schedule " +
+					"changed in Surveillance Station, state reads `mixed` (it differs by time of day) or `other` (a mode the provider " +
+					"does not write, such as advanced continuous recording); neither can be set, so the next apply writes the " +
+					"configured mode for the whole week. To keep such a schedule, ignore changes of `recording_mode` " +
+					"(`lifecycle { ignore_changes = [recording_mode] }`): the schedule is then left as it is.",
 				Optional:   true,
 				Computed:   true,
 				Default:    stringdefault.StaticString("continuous"),
@@ -425,9 +430,13 @@ func nameOf(n int64, names map[string]int64) (string, bool) {
 }
 
 // cameraSpec builds what a write sends from the plan. A setting that is not
-// known is left to Surveillance Station.
+// known is left to Surveillance Station. A plan holds modeMixed or modeOther
+// only when the configuration ignores changes of recording_mode, which keeps
+// what state read: the schedule is then left as the camera has it.
 func cameraSpec(ctx context.Context, plan surveillanceStationCameraResourceModel) (dsmsurveillancestation.CameraSpec, diag.Diagnostics) {
 	var diags diag.Diagnostics
+
+	mode, written := dsmsurveillancestation.Modes[plan.RecordingMode.ValueString()]
 
 	spec := dsmsurveillancestation.CameraSpec{
 		Name:              plan.Name.ValueString(),
@@ -450,7 +459,8 @@ func cameraSpec(ctx context.Context, plan surveillanceStationCameraResourceModel
 		PostRecordSeconds: plan.PostRecordSeconds.ValueInt64(),
 		KeepDays:          plan.KeepDays.ValueInt64(),
 		KeepSizeGB:        plan.KeepSizeGB.ValueInt64(),
-		Mode:              dsmsurveillancestation.Modes[plan.RecordingMode.ValueString()],
+		Mode:              mode,
+		KeepSchedule:      !written,
 	}
 
 	for set, dst := range map[*types.Set]**dsmsurveillancestation.Triggers{&plan.Custom1Events: &spec.Custom1, &plan.Custom2Events: &spec.Custom2} {
@@ -470,10 +480,40 @@ func cameraSpec(ctx context.Context, plan surveillanceStationCameraResourceModel
 	return spec, diags
 }
 
+// What recording_mode reads for a schedule that is not one mode the provider
+// writes for the whole week: modeMixed for one that differs by time of day,
+// modeOther for a mode without a name, such as advanced continuous recording.
+// No configuration can name either, so each is a change the next apply puts
+// back.
+const (
+	modeMixed = "mixed"
+	modeOther = "other"
+)
+
+// recordingMode returns what recording_mode reads for cam's schedule, and
+// whether that is a mode the provider writes.
+func recordingMode(cam dsmsurveillancestation.Camera) (string, bool) {
+	name, named := nameOf(cam.Mode, dsmsurveillancestation.Modes)
+
+	switch {
+	case !cam.Uniform:
+		return modeMixed, false
+	case !named:
+		return modeOther, false
+	default:
+		return name, true
+	}
+}
+
 // cameraUnmanaged says why Surveillance Station's camera is not one the
-// resource manages, or returns "".
-func cameraUnmanaged(cam dsmsurveillancestation.Camera) string {
-	_, mode := nameOf(cam.Mode, dsmsurveillancestation.Modes)
+// resource manages, or returns "". A schedule the provider does not write
+// counts only for a camera that is being imported: the apply after the import
+// would replace a schedule someone made by hand. On a managed camera it is
+// drift, which state shows and the next apply puts back.
+func cameraUnmanaged(cam dsmsurveillancestation.Camera, importing bool) string {
+	_, mode := recordingMode(cam)
+	mode = mode || !importing
+
 	_, protocol := nameOf(cam.RTSPProtocol, dsmsurveillancestation.RTSPProtocols)
 	_, control := nameOf(cam.BitrateControl, dsmsurveillancestation.BitrateControls)
 	_, custom1 := cam.Custom1.Names()
@@ -482,7 +522,7 @@ func cameraUnmanaged(cam dsmsurveillancestation.Camera) string {
 	var what string
 
 	switch {
-	case !cam.Uniform:
+	case !mode && !cam.Uniform:
 		what = "records in different modes at different times of the week"
 	case !mode:
 		what = fmt.Sprintf("records in the mode %d, such as advanced continuous recording, which the provider does not manage", cam.Mode)
@@ -842,21 +882,22 @@ func (r *surveillanceStationCameraResource) ImportState(ctx context.Context, req
 
 // setState writes an observed camera to state and identity, and reports
 // whether it did. prior gives what Surveillance Station does not hold: the
-// version of the password and what a destroy does. Only its own errors stop
-// it: the caller's diagnostics may already hold the error of a write
-// Surveillance Station applied, and state must follow it all the same.
+// version of the password and what a destroy does; a prior without a name is
+// an import, which has the id alone. Only its own errors stop it: the
+// caller's diagnostics may already hold the error of a write Surveillance
+// Station applied, and state must follow it all the same.
 func (r *surveillanceStationCameraResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity, cam dsmsurveillancestation.Camera,
 	prior surveillanceStationCameraResourceModel, diags *diag.Diagnostics,
 ) bool {
 	var own diag.Diagnostics
 	defer func() { diags.Append(own...) }()
 
-	if detail := cameraUnmanaged(cam); detail != "" {
+	if detail := cameraUnmanaged(cam, prior.Name.IsNull()); detail != "" {
 		own.AddError("Camera is not one this resource manages", detail)
 		return false
 	}
 
-	mode, _ := nameOf(cam.Mode, dsmsurveillancestation.Modes)
+	mode, _ := recordingMode(cam)
 	protocol, _ := nameOf(cam.RTSPProtocol, dsmsurveillancestation.RTSPProtocols)
 	control, _ := nameOf(cam.BitrateControl, dsmsurveillancestation.BitrateControls)
 	custom1, _ := cam.Custom1.Names()

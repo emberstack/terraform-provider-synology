@@ -479,10 +479,15 @@ type CameraSpec struct {
 	KeepDays   int64
 	KeepSizeGB int64
 
-	// Mode is the recording mode of every half hour of the week.
-	Mode    int64
-	Custom1 *Triggers
-	Custom2 *Triggers
+	// Mode is the recording mode of every half hour of the week. With
+	// KeepSchedule, a change leaves the schedule as the camera has it,
+	// whatever Mode is: for a camera whose schedule is not one mode the
+	// provider writes, which the configuration says to keep. A create writes
+	// Mode all the same.
+	Mode         int64
+	KeepSchedule bool
+	Custom1      *Triggers
+	Custom2      *Triggers
 }
 
 func differs[T comparable](want *T, have T) bool {
@@ -584,7 +589,7 @@ func (s CameraSpec) changes(cam Camera) client.Params {
 		s.keepSize(p)
 	}
 
-	if !cam.Uniform || cam.Mode != s.Mode {
+	if !s.KeepSchedule && (!cam.Uniform || cam.Mode != s.Mode) {
 		p["recordSchedule"] = s.schedule()
 	}
 

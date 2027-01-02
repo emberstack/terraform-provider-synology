@@ -65,8 +65,18 @@ type surveillanceStationTimeLapseTaskResourceModel struct {
 	Events                  types.Set    `tfsdk:"events"`
 	KeepDays                types.Int64  `tfsdk:"keep_days"`
 	KeepSizeGB              types.Int64  `tfsdk:"keep_size_gb"`
+	ScheduleMode            types.String `tfsdk:"schedule_mode"`
 	KeepRecordingsOnDestroy types.Bool   `tfsdk:"keep_recordings_on_destroy"`
 }
+
+// What schedule_mode reads: scheduleAllWeek for a task that runs every half hour
+// of the week, the only schedule the provider writes, and schedulePartWeek
+// for one that leaves some out. No configuration can name the second, so it
+// is a change the next apply puts back.
+const (
+	scheduleAllWeek  = "all_week"
+	schedulePartWeek = "part_week"
+)
 
 type surveillanceStationTimeLapseTaskIdentityModel struct {
 	ID types.Int64 `tfsdk:"id"`
@@ -81,8 +91,10 @@ func (r *surveillanceStationTimeLapseTaskResource) Schema(_ context.Context, _ r
 		Description: "A time lapse task of Surveillance Station (Time Lapse): it condenses a camera's recordings into short videos, " +
 			"all week. The task is bound to Surveillance Station's id: one deleted there is created again. Surveillance Station " +
 			"cannot create a task without a limit by days, so a task with `keep_days` 0 is created with one and changed at once. A " +
-			"task that makes one video of a time range, and one that runs only part of the week, are not managed: importing one is " +
-			"refused. Not managed either: the stream the videos are made from and the folder they are stored in. Deleting a camera " +
+			"task that makes one video of a time range is not managed: importing one is refused, and so is reading a managed " +
+			"task changed into one. Importing a task that runs only part of the week is refused too; a managed task changed to " +
+			"run only part of the week is put back to all week by the next apply (see `schedule_mode`). " +
+			"Not managed either: the stream the videos are made from and the folder they are stored in. Deleting a camera " +
 			"deletes none of its tasks. Destroying deletes the task with its videos, unless `keep_recordings_on_destroy` is set.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
@@ -154,6 +166,16 @@ func (r *surveillanceStationTimeLapseTaskResource) Schema(_ context.Context, _ r
 				Computed:    true,
 				Default:     int64default.StaticInt64(0),
 			},
+			"schedule_mode": schema.StringAttribute{
+				Description: "When the task runs: `all_week`, the only value that can be set, and the default. For a task changed " +
+					"in Surveillance Station to run only part of the week, state reads `part_week`, so the next apply makes it run " +
+					"all week again. To keep such a schedule, ignore changes of `schedule_mode` " +
+					"(`lifecycle { ignore_changes = [schedule_mode] }`): it is then left as it is.",
+				Optional:   true,
+				Computed:   true,
+				Default:    stringdefault.StaticString(scheduleAllWeek),
+				Validators: []validator.String{kit.OneOf{scheduleAllWeek}},
+			},
 			"keep_recordings_on_destroy": schema.BoolAttribute{
 				Description: "Whether destroying keeps the videos. Surveillance Station then keeps the task as a deleted task that " +
 					"holds them, and its name: a new task cannot take the name until that one is deleted in Surveillance Station. " +
@@ -202,7 +224,10 @@ func (r *surveillanceStationTimeLapseTaskResource) ValidateConfig(ctx context.Co
 	}
 }
 
-// timeLapseSpec builds what a write sends from the plan.
+// timeLapseSpec builds what a write sends from the plan. A plan holds
+// schedulePartWeek only when the configuration ignores changes of
+// schedule_mode, which keeps what state read: the schedule is then left as
+// the task has it.
 func timeLapseSpec(ctx context.Context, plan surveillanceStationTimeLapseTaskResourceModel) (dsmsurveillancestation.TimeLapseSpec, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
@@ -222,12 +247,16 @@ func timeLapseSpec(ctx context.Context, plan surveillanceStationTimeLapseTaskRes
 		Events:          events,
 		KeepDays:        plan.KeepDays.ValueInt64(),
 		KeepSizeGB:      plan.KeepSizeGB.ValueInt64(),
+		KeepSchedule:    plan.ScheduleMode.ValueString() == schedulePartWeek,
 	}, diags
 }
 
 // timeLapseUnmanaged says why Surveillance Station's task is not one the
-// resource manages, or returns "".
-func timeLapseUnmanaged(t dsmsurveillancestation.TimeLapse) string {
+// resource manages, or returns "". A task that runs only part of the week
+// counts only while it is being imported: the apply after the import would
+// replace a schedule someone made by hand. On a managed task it is drift,
+// which state shows and the next apply puts back.
+func timeLapseUnmanaged(t dsmsurveillancestation.TimeLapse, importing bool) string {
 	_, rate := nameOf(t.FrameRate, dsmsurveillancestation.TimeLapseFrameRates)
 	_, events := dsmsurveillancestation.TimeLapseEventsOf(t.Events)
 
@@ -236,7 +265,7 @@ func timeLapseUnmanaged(t dsmsurveillancestation.TimeLapse) string {
 	switch {
 	case !t.Scheduled:
 		what = "makes one video of a time range"
-	case !t.AllWeek:
+	case !t.AllWeek && importing:
 		what = "runs only part of the week"
 	case !rate:
 		what = fmt.Sprintf("holds the frame rate %d, which the provider has no name for", t.FrameRate)
@@ -583,18 +612,23 @@ func (r *surveillanceStationTimeLapseTaskResource) ImportState(ctx context.Conte
 
 // setState writes an observed task to state and identity, and reports whether
 // it did. prior gives what Surveillance Station does not hold: what a destroy
-// does. Only its own errors stop it: the caller's diagnostics may already hold
-// the error of a write Surveillance Station applied, and state must follow it
-// all the same.
+// does; a prior without a name is an import, which has the id alone. Only its
+// own errors stop it: the caller's diagnostics may already hold the error of
+// a write Surveillance Station applied, and state must follow it all the same.
 func (r *surveillanceStationTimeLapseTaskResource) setState(ctx context.Context, state *tfsdk.State, identity *tfsdk.ResourceIdentity,
 	t dsmsurveillancestation.TimeLapse, prior surveillanceStationTimeLapseTaskResourceModel, diags *diag.Diagnostics,
 ) bool {
 	var own diag.Diagnostics
 	defer func() { diags.Append(own...) }()
 
-	if detail := timeLapseUnmanaged(t); detail != "" {
+	if detail := timeLapseUnmanaged(t, prior.Name.IsNull()); detail != "" {
 		own.AddError("Time lapse task is not one this resource manages", detail)
 		return false
+	}
+
+	schedule := scheduleAllWeek
+	if !t.AllWeek {
+		schedule = schedulePartWeek
 	}
 
 	rate, _ := nameOf(t.FrameRate, dsmsurveillancestation.TimeLapseFrameRates)
@@ -617,6 +651,7 @@ func (r *surveillanceStationTimeLapseTaskResource) setState(ctx context.Context,
 		Events:                  kit.StringSet(events),
 		KeepDays:                types.Int64Value(t.KeepDays),
 		KeepSizeGB:              types.Int64Value(t.KeepSizeGB),
+		ScheduleMode:            types.StringValue(schedule),
 		KeepRecordingsOnDestroy: prior.KeepRecordingsOnDestroy,
 	})...)
 

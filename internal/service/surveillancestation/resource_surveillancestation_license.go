@@ -90,10 +90,14 @@ func (r *surveillanceStationLicenseResource) Schema(_ context.Context, _ resourc
 			"key": schema.StringAttribute{
 				Description: "The licence key, as Surveillance Station lists it: its capitals and digits, without dashes or spaces, " +
 					"such as `upper(replace(var.key, \"-\", \"\"))` of a key written in groups. Sensitive, and stored in state: " +
-					"Surveillance Station returns it to any administrator. Changing it replaces the licence.",
-				Required:      true,
-				Sensitive:     true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+					"Surveillance Station returns it to any administrator. Changing it replaces the licence. While " +
+					"`deletion_protection` is on, a key that is not known until apply plans no replace: the apply keeps the licence " +
+					"when the key turns out the same, and refuses a new one.",
+				Required:  true,
+				Sensitive: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplaceIf(licenseKeyReplaces, licenseKeyReplacesDescription, licenseKeyReplacesDescription),
+				},
 			},
 			"quota": schema.Int64Attribute{
 				Description:   "How many cameras the licence allows.",
@@ -191,6 +195,33 @@ func (r *surveillanceStationLicenseResource) ModifyPlan(ctx context.Context, req
 
 func licenseProtected(state surveillanceStationLicenseResourceModel) bool {
 	return state.DeletionProtection.IsNull() || state.DeletionProtection.ValueBool()
+}
+
+const licenseKeyReplacesDescription = "A changed key replaces the licence. While deletion_protection is on, a key that is not known " +
+	"until apply plans no replace."
+
+// licenseKeyReplaces decides whether a key that differs from state replaces
+// the licence. A key that is not known until apply counts as changed, as the
+// framework's RequiresReplace has it, and a replace gives the key back to the
+// activation server and activates it again, also when it turns out the same.
+// A protected licence therefore plans no replace for one: the apply plans
+// again with the key known, where ModifyPlan refuses another key and the same
+// one changes nothing.
+func licenseKeyReplaces(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+	resp.RequiresReplace = true
+
+	if !req.PlanValue.IsUnknown() {
+		return
+	}
+
+	var protection types.Bool
+
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("deletion_protection"), &protection)...)
+
+	// Null, which an import leaves until the next read, protects too.
+	if protection.IsNull() || protection.ValueBool() {
+		resp.RequiresReplace = false
+	}
 }
 
 // licenseProtectionDetail explains a refused destroy of the licence id. It
@@ -355,6 +386,14 @@ func (r *surveillanceStationLicenseResource) Delete(ctx context.Context, req res
 
 	c := r.data.Client
 	id := state.ID.ValueInt64()
+
+	// ModifyPlan refuses a destroy and a new key, but not the delete of a
+	// replace Terraform was told to make (a tainted licence, -replace): that
+	// one stops here, before anything is sent.
+	if licenseProtected(state) {
+		resp.Diagnostics.AddError("Deletion protection is on", licenseProtectionDetail(id, "destroy"))
+		return
+	}
 
 	defer dsm.Serialize(c, licenseLock)()
 

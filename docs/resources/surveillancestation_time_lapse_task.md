@@ -3,12 +3,12 @@
 page_title: "synology_surveillancestation_time_lapse_task Resource - Synology DSM"
 subcategory: ""
 description: |-
-  A time lapse task of Surveillance Station (Time Lapse): it condenses a camera's recordings into short videos, all week. The task is bound to Surveillance Station's id: one deleted there is created again. Surveillance Station cannot create a task without a limit by days, so a task with keep_days 0 is created with one and changed at once. A task that makes one video of a time range, and one that runs only part of the week, are not managed: importing one is refused. Not managed either: the stream the videos are made from and the folder they are stored in. Deleting a camera deletes none of its tasks. Destroying deletes the task with its videos, unless keep_recordings_on_destroy is set.
+  A time lapse task of Surveillance Station (Time Lapse): it condenses a camera's recordings into short videos, all week. The task is bound to Surveillance Station's id: one deleted there is created again. Surveillance Station cannot create a task without a limit by days, so a task with keep_days 0 is created with one and changed at once. A task that makes one video of a time range is not managed: importing one is refused, and so is reading a managed task changed into one. Importing a task that runs only part of the week is refused too; a managed task changed to run only part of the week is put back to all week by the next apply (see schedule_mode). Not managed either: the stream the videos are made from and the folder they are stored in. Deleting a camera deletes none of its tasks. Destroying deletes the task with its videos, unless keep_recordings_on_destroy is set.
 ---
 
 # synology_surveillancestation_time_lapse_task (Resource)
 
-A time lapse task of Surveillance Station (Time Lapse): it condenses a camera's recordings into short videos, all week. The task is bound to Surveillance Station's id: one deleted there is created again. Surveillance Station cannot create a task without a limit by days, so a task with `keep_days` 0 is created with one and changed at once. A task that makes one video of a time range, and one that runs only part of the week, are not managed: importing one is refused. Not managed either: the stream the videos are made from and the folder they are stored in. Deleting a camera deletes none of its tasks. Destroying deletes the task with its videos, unless `keep_recordings_on_destroy` is set.
+A time lapse task of Surveillance Station (Time Lapse): it condenses a camera's recordings into short videos, all week. The task is bound to Surveillance Station's id: one deleted there is created again. Surveillance Station cannot create a task without a limit by days, so a task with `keep_days` 0 is created with one and changed at once. A task that makes one video of a time range is not managed: importing one is refused, and so is reading a managed task changed into one. Importing a task that runs only part of the week is refused too; a managed task changed to run only part of the week is put back to all week by the next apply (see `schedule_mode`). Not managed either: the stream the videos are made from and the folder they are stored in. Deleting a camera deletes none of its tasks. Destroying deletes the task with its videos, unless `keep_recordings_on_destroy` is set.
 
 ## Example Usage
 
@@ -62,6 +62,7 @@ resource "synology_surveillancestation_time_lapse_task" "entrance_events" {
 - `keep_days` (Number) Days videos are kept; older ones are deleted. 0 turns the limit off. Defaults to 180.
 - `keep_recordings_on_destroy` (Boolean) Whether destroying keeps the videos. Surveillance Station then keeps the task as a deleted task that holds them, and its name: a new task cannot take the name until that one is deleted in Surveillance Station. Defaults to false: destroying deletes the videos.
 - `keep_size_gb` (Number) Size the videos may take, in GB; the oldest are deleted beyond it. 0 turns the limit off. Defaults to 0.
+- `schedule_mode` (String) When the task runs: `all_week`, the only value that can be set, and the default. For a task changed in Surveillance Station to run only part of the week, state reads `part_week`, so the next apply makes it run all week again. To keep such a schedule, ignore changes of `schedule_mode` (`lifecycle { ignore_changes = [schedule_mode] }`): it is then left as it is.
 
 ### Read-Only
 

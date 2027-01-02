@@ -44,7 +44,7 @@ resource "synology_surveillancestation_camera" "entrance" {
 
 ### Required
 
-- `key` (String, Sensitive) The licence key, as Surveillance Station lists it: its capitals and digits, without dashes or spaces, such as `upper(replace(var.key, "-", ""))` of a key written in groups. Sensitive, and stored in state: Surveillance Station returns it to any administrator. Changing it replaces the licence.
+- `key` (String, Sensitive) The licence key, as Surveillance Station lists it: its capitals and digits, without dashes or spaces, such as `upper(replace(var.key, "-", ""))` of a key written in groups. Sensitive, and stored in state: Surveillance Station returns it to any administrator. Changing it replaces the licence. While `deletion_protection` is on, a key that is not known until apply plans no replace: the apply keeps the licence when the key turns out the same, and refuses a new one.
 
 ### Optional
 

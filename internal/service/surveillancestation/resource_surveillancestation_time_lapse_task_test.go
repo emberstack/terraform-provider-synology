@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -248,6 +249,100 @@ func TestSurveillanceStationTimeLapseTaskLostReply(t *testing.T) {
 	})
 }
 
+// Importing a task takes it over as it is, and the apply after it would make
+// a task that runs part of the week run all week: the import is refused, and
+// no configuration can ask for part of the week.
+func TestSurveillanceStationTimeLapseTaskPartWeekNotWritten(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	camera := f.AddCamera("tfacc-cam", "HIKVISION", "DS-2CD2043G0-I")
+	task := f.AddTimeLapse("tfacc-part", camera)
+
+	f.ChangeTimeLapse(task, map[string]any{"schedule": strings.Repeat("0", 48) + strings.Repeat("1", 288)})
+
+	body := func(name, more string) string {
+		return `  name             = "` + name + `"
+  compression_rate = 240
+` + more
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:        timeLapseConfig(f, camera, body("tfacc-part", "")),
+			ResourceName:  timeLapseAddr,
+			ImportState:   true,
+			ImportStateId: strconv.FormatInt(task, 10),
+			ExpectError:   wrapped("runs only part of the week"),
+		}},
+	})
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		Steps: []resource.TestStep{{
+			Config:      timeLapseConfig(f, camera, body("tfacc-new", `  schedule_mode = "part_week"`)),
+			PlanOnly:    true,
+			ExpectError: wrapped("Invalid schedule_mode"),
+		}},
+	})
+
+	if n := f.Calls(timeLapseSave); n != 0 {
+		t.Fatalf("SaveTask sent %d times, want none", n)
+	}
+}
+
+// A configuration that ignores changes of schedule_mode keeps the half hours
+// a task was given in Surveillance Station: the plan then holds what state
+// read, and a change of anything else must leave the schedule alone.
+func TestSurveillanceStationTimeLapseTaskKeepsIgnoredSchedule(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	camera := f.AddCamera("tfacc-cam", "HIKVISION", "DS-2CD2043G0-I")
+
+	id := func() int64 { return f.TimeLapseIDs("tfacc-a")[0] }
+
+	const ignored = `
+  lifecycle {
+    ignore_changes = [schedule_mode]
+  }`
+
+	byHand := strings.Repeat("0", 48) + strings.Repeat("1", 288)
+
+	config := func(rate, more string) string {
+		return timeLapseConfig(f, camera, `  name             = "tfacc-a"
+  compression_rate = `+rate+more)
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             timeLapseGone(f, "tfacc-a"),
+		Steps: []resource.TestStep{
+			{
+				Config: config("240", ignored),
+				Check:  resource.TestCheckResourceAttr(timeLapseAddr, "schedule_mode", "all_week"),
+			},
+			{
+				PreConfig: func() { f.ChangeTimeLapse(id(), map[string]any{"schedule": byHand}) },
+				Config:    config("480", ignored),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(timeLapseAddr, "schedule_mode", "part_week"),
+					timeLapseIs(f, "tfacc-a", map[string]any{"compressFactor": 480, "schedule": byHand}),
+				),
+			},
+			{
+				// No longer ignored, the task runs all week again.
+				Config: config("480", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(timeLapseAddr, "schedule_mode", "all_week"),
+					timeLapseIs(f, "tfacc-a", map[string]any{"compressFactor": 480, "schedule": strings.Repeat("1", 336)}),
+				),
+			},
+		},
+	})
+}
+
 func TestSurveillanceStationTimeLapseTaskChangedOutside(t *testing.T) {
 	t.Parallel()
 
@@ -276,15 +371,28 @@ func TestSurveillanceStationTimeLapseTaskChangedOutside(t *testing.T) {
 				}),
 			},
 			{
-				// A task that runs only part of the week is not managed.
+				// A task that runs only part of the week is one no
+				// configuration can describe: state reads it as such.
 				PreConfig: func() {
 					f.ChangeTimeLapse(id(), map[string]any{"schedule": strings.Repeat("0", 48) + strings.Repeat("1", 288)})
 				},
-				Config:      config,
-				ExpectError: wrapped("runs only part of the week"),
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              resource.TestCheckResourceAttr(timeLapseAddr, "schedule_mode", "part_week"),
 			},
 			{
-				// Nor is one that makes one video of a time range.
+				// The apply makes it run all week again.
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(timeLapseAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(timeLapseAddr, "schedule_mode", "all_week"),
+					timeLapseIs(f, "tfacc-a", map[string]any{"schedule": strings.Repeat("1", 336)}),
+				),
+			},
+			{
+				// A task that makes one video of a time range is not managed.
 				PreConfig: func() {
 					f.ChangeTimeLapse(id(), map[string]any{"schedule": strings.Repeat("1", 336), "type": 1})
 				},

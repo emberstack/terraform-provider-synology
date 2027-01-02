@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/emberstack/terraform-provider-synology/internal/testing/acctest"
@@ -445,12 +446,41 @@ func TestSurveillanceStationCameraChangedOutside(t *testing.T) {
 				}),
 			},
 			{
-				// A schedule that differs by time of day is not managed.
+				// A schedule that differs by time of day has no mode to show:
+				// state reads it as one no configuration can name.
 				PreConfig: func() {
 					f.ChangeCamera(id(), map[string]any{"schedule": strings.Repeat("1", 300) + strings.Repeat("2", 36)})
 				},
-				Config:      cameraConfig(f, cameraBasic("tfacc-a", `  keep_recordings_on_destroy = true`)),
-				ExpectError: wrapped("records in different modes at different times of the week"),
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              resource.TestCheckResourceAttr(cameraAddr, "recording_mode", "mixed"),
+			},
+			{
+				// The apply writes the configured mode for the whole week.
+				Config: cameraConfig(f, cameraBasic("tfacc-a", `  keep_recordings_on_destroy = true`)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(cameraAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cameraAddr, "recording_mode", "continuous"),
+					cameraIs(f, "tfacc-a", map[string]any{"camSchedule": fmt.Sprint(week(1))}),
+				),
+			},
+			{
+				// So does a mode the provider does not write, such as
+				// advanced continuous recording.
+				PreConfig:          func() { f.ChangeCamera(id(), map[string]any{"schedule": strings.Repeat("9", 336)}) },
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              resource.TestCheckResourceAttr(cameraAddr, "recording_mode", "other"),
+			},
+			{
+				Config: cameraConfig(f, cameraBasic("tfacc-a", `  keep_recordings_on_destroy = true
+  recording_mode             = "motion"`)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cameraAddr, "recording_mode", "motion"),
+					cameraIs(f, "tfacc-a", map[string]any{"camSchedule": fmt.Sprint(week(2))}),
+				),
 			},
 			{
 				// A camera deleted in Surveillance Station is created again.
@@ -471,6 +501,105 @@ func TestSurveillanceStationCameraChangedOutside(t *testing.T) {
 			}
 
 			return nil
+		},
+	})
+}
+
+// Importing a camera takes it over as it is, and the apply after it would
+// replace a schedule someone made by hand with one mode: the import of a
+// camera whose schedule the provider does not write is refused, and neither
+// name state has for one can be configured.
+func TestSurveillanceStationCameraScheduleNotWritten(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+	mixed := f.AddCamera("tfacc-mixed", "HIKVISION", "DS-2CD2043G0-I")
+	other := f.AddCamera("tfacc-other", "HIKVISION", "DS-2CD2043G0-I")
+
+	f.ChangeCamera(mixed, map[string]any{"schedule": strings.Repeat("1", 300) + strings.Repeat("2", 36)})
+	f.ChangeCamera(other, map[string]any{"schedule": strings.Repeat("9", 336)})
+
+	for name, tc := range map[string]struct {
+		id   int64
+		want string
+	}{
+		"tfacc-mixed": {mixed, "records in different modes at different times of the week"},
+		"tfacc-other": {other, "records in the mode 9"},
+	} {
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: acctest.FakeFactories(f),
+			Steps: []resource.TestStep{{
+				Config:        cameraConfig(f, cameraBasic(name, "")),
+				ResourceName:  cameraAddr,
+				ImportState:   true,
+				ImportStateId: strconv.FormatInt(tc.id, 10),
+				ExpectError:   wrapped(tc.want),
+			}},
+		})
+	}
+
+	for _, mode := range []string{"mixed", "other"} {
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: acctest.FakeFactories(f),
+			Steps: []resource.TestStep{{
+				Config:      cameraConfig(f, cameraBasic("tfacc-new", `  recording_mode = "`+mode+`"`)),
+				PlanOnly:    true,
+				ExpectError: wrapped("Invalid recording_mode"),
+			}},
+		})
+	}
+
+	if n := f.Calls(cameraSave); n != 0 {
+		t.Fatalf("Save sent %d times, want none", n)
+	}
+}
+
+// A configuration that ignores changes of recording_mode keeps a schedule
+// made in Surveillance Station: the plan then holds what state read, which is
+// no mode, and a change of anything else must not write a schedule for it.
+func TestSurveillanceStationCameraKeepsIgnoredSchedule(t *testing.T) {
+	t.Parallel()
+
+	f := dsmfake.New(t)
+
+	id := func() int64 { return f.CameraIDs("tfacc-a")[0] }
+
+	const ignored = `
+  lifecycle {
+    ignore_changes = [recording_mode]
+  }`
+
+	// Six days recorded all the time, and the last on motion from 06:00.
+	byHand := week(1)
+	for slot := 12; slot < 48; slot++ {
+		byHand[6][slot] = 2
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: acctest.FakeFactories(f),
+		CheckDestroy:             cameraGone(f, "tfacc-a"),
+		Steps: []resource.TestStep{
+			{
+				Config: cameraConfig(f, cameraBasic("tfacc-a", ignored)),
+			},
+			{
+				PreConfig: func() {
+					f.ChangeCamera(id(), map[string]any{"schedule": strings.Repeat("1", 300) + strings.Repeat("2", 36)})
+				},
+				Config: cameraConfig(f, cameraBasic("tfacc-a", `  keep_days = 45`+ignored)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cameraAddr, "recording_mode", "mixed"),
+					cameraIs(f, "tfacc-a", map[string]any{"camRotByDate": 45, "camSchedule": fmt.Sprint(byHand)}),
+				),
+			},
+			{
+				// No longer ignored, the configured mode is written.
+				Config: cameraConfig(f, cameraBasic("tfacc-a", `  keep_days = 45`)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cameraAddr, "recording_mode", "continuous"),
+					cameraIs(f, "tfacc-a", map[string]any{"camRotByDate": 45, "camSchedule": fmt.Sprint(week(1))}),
+				),
+			},
 		},
 	})
 }

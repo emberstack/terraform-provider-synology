@@ -338,13 +338,17 @@ type TimeLapseSpec struct {
 	// KeepDays and KeepSizeGB turn their limit off when zero.
 	KeepDays   int64
 	KeepSizeGB int64
+	// KeepSchedule leaves the half hours the task runs in as the task has
+	// them: for a task that runs only part of the week, which the
+	// configuration says to keep. A create runs all week all the same.
+	KeepSchedule bool
 }
 
 // Matches reports whether t is what s describes.
 func (s TimeLapseSpec) Matches(t TimeLapse) bool {
 	sameRate := (s.EventRate == nil) == (t.EventRate == nil) && (s.EventRate == nil || *s.EventRate == *t.EventRate)
 
-	return s.Name == t.Name && s.CameraID == t.CameraID && s.Enabled == t.Enabled && t.Scheduled && t.AllWeek &&
+	return s.Name == t.Name && s.CameraID == t.CameraID && s.Enabled == t.Enabled && t.Scheduled && (t.AllWeek || s.KeepSchedule) &&
 		s.CompressionRate == t.CompressionRate && s.FrameRate == t.FrameRate && s.FileMinutes == t.FileMinutes &&
 		t.EventRateKnown && sameRate && slices.Equal(s.Events, t.Events) && s.KeepDays == t.KeepDays && s.KeepSizeGB == t.KeepSizeGB
 }
@@ -353,7 +357,8 @@ func (s TimeLapseSpec) Matches(t TimeLapse) bool {
 // new task when create is set. Only a new task is sent its type: a SaveTask
 // that names the type keeps the limit by days on. A limit that is off keeps the number Surveillance
 // Station has, and so does the rate of an event that does not change the
-// speed: an existing task is not sent them, a new one gets the form's.
+// speed: an existing task is not sent them, a new one gets the form's. Nor is
+// an existing task sent its schedule when KeepSchedule says to leave it.
 func (s TimeLapseSpec) settings(create bool) client.Params {
 	events := make([]string, 0, len(s.Events))
 	for _, id := range s.Events {
@@ -361,10 +366,14 @@ func (s TimeLapseSpec) settings(create bool) client.Params {
 	}
 
 	p := client.Params{
-		"name": s.Name, "enabled": s.Enabled, "schedule": strings.Repeat("1", scheduleSlots),
+		"name": s.Name, "enabled": s.Enabled,
 		"compressFactor": s.CompressionRate, "videoSmooth": s.FrameRate, "trucateMinute": s.FileMinutes,
 		"blReduceTimeFactor": s.EventRate != nil, "detectMode": strings.Join(events, ","),
 		"blLimitByDate": s.KeepDays != 0, "blLimitBySize": s.KeepSizeGB != 0,
+	}
+
+	if create || !s.KeepSchedule {
+		p["schedule"] = strings.Repeat("1", scheduleSlots)
 	}
 
 	switch {
@@ -421,7 +430,7 @@ func CreateTimeLapse(ctx context.Context, c *client.Client, spec TimeLapseSpec, 
 
 // SetTimeLapse writes the provider's settings of the task current, which the
 // caller read, as spec describes them: all of them, so that none is left to
-// what another of them implies. It never names the camera, which Surveillance
+// what another of them implies, but for a schedule spec says to keep. It never names the camera, which Surveillance
 // Station refuses for an existing task. It reports whether it sent anything.
 func SetTimeLapse(ctx context.Context, c *client.Client, current TimeLapse, spec TimeLapseSpec) (bool, error) {
 	if spec.Matches(current) {
